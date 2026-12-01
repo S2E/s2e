@@ -129,6 +129,9 @@ void cpu_enable_ticks(void) {
             timers_state.cpu_clock_prev = cur_clock + timers_state.cpu_clock_offset;
             timers_state.cpu_clock_prev_scaled = timers_state.cpu_clock_prev;
         }
+
+        /* The virtual clock did not advance while stopped, so its deadlines moved later in host time */
+        libcpu_clock_notify(vm_clock);
     }
 }
 
@@ -157,7 +160,13 @@ void cpu_enable_scaling(int scale) {
         timers_state.cpu_clock_prev_scaled = timers_state.cpu_clock_prev;
     }
 
+    int old_scale = timers_state.cpu_clock_scale_factor;
     timers_state.cpu_clock_scale_factor = scale;
+
+    /* The scale converts the deadlines of the virtual clock to host time */
+    if (scale != old_scale) {
+        libcpu_clock_notify(vm_clock);
+    }
 }
 
 void cpu_synchronize_all_post_init(void) {

@@ -34,6 +34,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <cpu/cpus.h>
 #include "timer.h"
 
 /***********************************************************/
@@ -50,6 +51,11 @@ struct CPUClock {
     CPUTimer *active_timers;
 
     int64_t last;
+
+    /* Called when the first timer of active_timers changes, when the clock scale
+       changes, and when the virtual clock resumes. */
+    CPUClockNotifyCB *notify_cb;
+    void *notify_opaque;
 };
 
 struct CPUTimer {
@@ -97,22 +103,29 @@ void libcpu_free_timer(CPUTimer *ts) {
     g_free(ts);
 }
 
-/* stop a timer, but do not dealloc it */
-void libcpu_del_timer(CPUTimer *ts) {
+/* Removes the timer from the active list of its clock. Returns true if it
+   was the first one, i.e., if the next deadline of the clock changed. */
+static bool timer_unlink(CPUTimer *ts) {
     CPUTimer **pt, *t;
 
-    /* NOTE: this code must be signal safe because
-       libcpu_timer_expired() can be called from a signal. */
     pt = &ts->clock->active_timers;
     for (;;) {
         t = *pt;
-        if (!t)
-            break;
+        if (!t) {
+            return false;
+        }
         if (t == ts) {
             *pt = t->next;
-            break;
+            return pt == &ts->clock->active_timers;
         }
         pt = &t->next;
+    }
+}
+
+/* stop a timer, but do not dealloc it */
+void libcpu_del_timer(CPUTimer *ts) {
+    if (timer_unlink(ts)) {
+        libcpu_clock_notify(ts->clock);
     }
 }
 
@@ -121,11 +134,9 @@ void libcpu_del_timer(CPUTimer *ts) {
 void libcpu_mod_timer_ns(CPUTimer *ts, int64_t expire_time) {
     CPUTimer **pt, *t;
 
-    libcpu_del_timer(ts);
+    bool was_first = timer_unlink(ts);
 
     /* add the timer in the sorted list */
-    /* NOTE: this code must be signal safe because
-       libcpu_timer_expired() can be called from a signal. */
     pt = &ts->clock->active_timers;
     for (;;) {
         t = *pt;
@@ -137,6 +148,11 @@ void libcpu_mod_timer_ns(CPUTimer *ts, int64_t expire_time) {
     ts->expire_time = expire_time;
     ts->next = *pt;
     *pt = ts;
+
+    /* Notify once, even if the timer was the first one before and after */
+    if (was_first || pt == &ts->clock->active_timers) {
+        libcpu_clock_notify(ts->clock);
+    }
 }
 
 void libcpu_mod_timer(CPUTimer *ts, int64_t expire_time) {
@@ -151,11 +167,13 @@ void libcpu_run_timers(CPUClock *clock) {
     CPUTimer **ptimer_head, *ts;
     int64_t current_time;
 
-    if (!clock->enabled)
+    if (!clock->enabled) {
         return;
+    }
 
     current_time = libcpu_get_clock_ns(clock);
     ptimer_head = &clock->active_timers;
+    bool expired = false;
     for (;;) {
         ts = *ptimer_head;
         if (!libcpu_timer_expired_ns(ts, current_time)) {
@@ -164,9 +182,15 @@ void libcpu_run_timers(CPUClock *clock) {
         /* remove timer from the list before calling the callback */
         *ptimer_head = ts->next;
         ts->next = NULL;
+        expired = true;
 
         /* run the callback (the timer list can be modified) */
         ts->cb(ts->opaque);
+    }
+
+    /* The expired timers left the list without libcpu_del_timer() */
+    if (expired) {
+        libcpu_clock_notify(clock);
     }
 }
 
@@ -199,6 +223,21 @@ void libcpu_run_all_timers(void) {
     libcpu_run_timers(host_clock);
 }
 
+void libcpu_set_clock_notify(CPUClockNotifyCB *cb, void *opaque) {
+    CPUClock *clocks[] = {vm_clock, rt_clock, host_clock};
+
+    for (unsigned i = 0; i < sizeof(clocks) / sizeof(clocks[0]); ++i) {
+        clocks[i]->notify_cb = cb;
+        clocks[i]->notify_opaque = opaque;
+    }
+}
+
+void libcpu_clock_notify(CPUClock *clock) {
+    if (clock && clock->notify_cb) {
+        clock->notify_cb(clock->notify_opaque);
+    }
+}
+
 int64_t libcpu_get_next_timer_delay_ns(void) {
     CPUClock *clocks[] = {vm_clock, rt_clock, host_clock};
     int64_t ret = -1;
@@ -212,6 +251,11 @@ int64_t libcpu_get_next_timer_delay_ns(void) {
         int64_t delay = clock->active_timers->expire_time - libcpu_get_clock_ns(clock);
         if (delay < 0) {
             delay = 0;
+        }
+
+        int64_t scale = timers_state.cpu_clock_scale_factor;
+        if (clock == vm_clock && scale > 1) {
+            delay = delay > INT64_MAX / scale ? INT64_MAX : delay * scale;
         }
 
         if (ret < 0 || delay < ret) {
