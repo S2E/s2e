@@ -964,8 +964,10 @@ void hw_breakpoint_insert(CPUX86State *env, int index) {
         case 3:
             type = BP_CPU | BP_MEM_ACCESS;
         insert_wp:
-            err = cpu_watchpoint_insert(env, env->dr[index], hw_breakpoint_len(env->dr[7], index), type,
-                                        &env->cpu_watchpoint[index]);
+            if (hw_breakpoint_enabled(env->dr[7], index)) {
+                err = cpu_watchpoint_insert(env, env->dr[index], hw_breakpoint_len(env->dr[7], index), type,
+                                            &env->cpu_watchpoint[index]);
+            }
             break;
     }
     if (err)
@@ -977,8 +979,7 @@ void hw_breakpoint_remove(CPUX86State *env, int index) {
         return;
     switch (hw_breakpoint_type(env->dr[7], index)) {
         case 0:
-            if (hw_breakpoint_enabled(env->dr[7], index))
-                cpu_breakpoint_remove_by_ref(env, env->cpu_breakpoint[index]);
+            cpu_breakpoint_remove_by_ref(env, env->cpu_breakpoint[index]);
             break;
         case 1:
         case 3:
@@ -988,6 +989,7 @@ void hw_breakpoint_remove(CPUX86State *env, int index) {
             /* No support for I/O watchpoints yet */
             break;
     }
+    env->cpu_breakpoint[index] = NULL;
 }
 
 int check_hw_breakpoints(CPUX86State *env, int force_dr6_update) {
