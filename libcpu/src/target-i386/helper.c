@@ -992,6 +992,48 @@ void hw_breakpoint_remove(CPUX86State *env, int index) {
     env->cpu_breakpoint[index] = NULL;
 }
 
+/*
+ * S2E: frees the breakpoint and watchpoint objects that the debug registers
+ * armed. The slot pointers and watchpoint_hit keep their values, which
+ * cpu_x86_arm_hw_breakpoints() compares but does not dereference.
+ */
+void cpu_x86_free_hw_breakpoints(CPUX86State *env) {
+    cpu_breakpoint_remove_all(env, BP_CPU);
+    cpu_watchpoint_remove_all(env, BP_CPU);
+}
+
+/*
+ * S2E: arms the breakpoints and watchpoints that DR7 enables. The objects that
+ * the lists, the slots and watchpoint_hit point to may have been freed, so they
+ * are replaced without being read. A watchpoint hit that the CPU loop has not
+ * handled yet moves to the new watchpoint of the same slot.
+ */
+void cpu_x86_arm_hw_breakpoints(CPUX86State *env) {
+    CPUState *cs = env_cpu(env);
+    int hit_slot = -1;
+
+    for (int i = 0; i < 4; i++) {
+        if (cs->watchpoint_hit && env->cpu_watchpoint[i] == cs->watchpoint_hit) {
+            hit_slot = i;
+        }
+    }
+
+    QTAILQ_INIT(&cs->breakpoints);
+    QTAILQ_INIT(&cs->watchpoints);
+    cs->watchpoint_hit = NULL;
+    for (int i = 0; i < 4; i++) {
+        env->cpu_breakpoint[i] = NULL;
+    }
+    for (int i = 0; i < 4; i++) {
+        hw_breakpoint_insert(env, i);
+    }
+
+    if (hit_slot >= 0 && (hw_breakpoint_type(env->dr[7], hit_slot) & 1) && env->cpu_watchpoint[hit_slot]) {
+        cs->watchpoint_hit = env->cpu_watchpoint[hit_slot];
+        cs->watchpoint_hit->flags |= BP_WATCHPOINT_HIT;
+    }
+}
+
 int check_hw_breakpoints(CPUX86State *env, int force_dr6_update) {
     target_ulong dr6;
     int reg, type;

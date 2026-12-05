@@ -771,6 +771,10 @@ void S2EExecutor::doStateSwitch(S2EExecutionStatePtr oldState, S2EExecutionState
         oldState->getTlb()->clearRamTlb();
 #endif
 
+        // libcpu's breakpoint and watchpoint objects are shared by all states.
+        // Only the active state has them, and the next state arms its own.
+        cpu_x86_free_hw_breakpoints(env);
+
         oldState->m_registers.saveConcreteState();
         oldState->m_active = false;
     }
@@ -807,6 +811,10 @@ void S2EExecutor::doStateSwitch(S2EExecutionStatePtr oldState, S2EExecutionState
         s2e_kvm_restore_device_state();
 
         newState->restoreSharedConcreteMemory();
+
+        // Inserting an instruction breakpoint reads the guest page tables, so the
+        // breakpoints are armed once the state and its memory are active.
+        cpu_x86_arm_hw_breakpoints(env);
     }
 
     s2e_kvm_end_state_switch();

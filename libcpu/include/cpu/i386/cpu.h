@@ -235,6 +235,8 @@ int check_hw_breakpoints(CPUX86State *env, int force_dr6_update);
 
 void hw_breakpoint_insert(CPUX86State *env, int index);
 void hw_breakpoint_remove(CPUX86State *env, int index);
+void cpu_x86_free_hw_breakpoints(CPUX86State *env);
+void cpu_x86_arm_hw_breakpoints(CPUX86State *env);
 
 /* will be suppressed */
 void cpu_x86_update_cr0(CPUX86State *env, uint32_t new_cr0);

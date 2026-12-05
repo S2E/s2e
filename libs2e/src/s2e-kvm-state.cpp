@@ -536,11 +536,14 @@ int VCPU::getMSRs(kvm_msrs *msrs) {
 }
 
 int VCPU::setDebugRegs(kvm_debugregs *dregs) {
+    // libcpu's breakpoints and watchpoints must follow the new registers
+    cpu_x86_free_hw_breakpoints(m_env);
     for (int i = 0; i < 4; ++i) {
         m_env->dr[i] = dregs->db[i];
     }
     m_env->dr[6] = dregs->dr6;
     m_env->dr[7] = dregs->dr7;
+    cpu_x86_arm_hw_breakpoints(m_env);
     return 0;
 }
 
