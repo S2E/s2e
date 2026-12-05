@@ -197,6 +197,18 @@ static void x86_cpu_exec_reset(CPUState *cs) {
     cs->exception_index = EXCP_HALTED;
 }
 
+/*
+ * S2E: delays a #DB after mov ss or pop ss, see breakpoint_handler().
+ * Makes the CPU loop run the next instruction alone and then call
+ * breakpoint_handler() again, before it handles any interrupt. CF_NOIRQ keeps the
+ * loop from handling CPU_INTERRUPT_DEBUG before that instruction, and
+ * CF_NO_GOTO_TB returns to the loop right after it.
+ */
+void x86_cpu_delay_debug_excp(CPUState *cs) {
+    cs->cflags_next_tb = 1 | CF_NO_GOTO_TB | CF_NOIRQ | curr_cflags(cs);
+    cpu_interrupt(cs, CPU_INTERRUPT_DEBUG);
+}
+
 /* The RF flag disables all architectural breakpoints. */
 static bool x86_debug_check_breakpoint(CPUState *cs) {
     return !(cpu_env(cs)->mflags & RF_MASK);

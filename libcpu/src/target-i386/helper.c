@@ -1015,17 +1015,52 @@ int check_hw_breakpoints(CPUX86State *env, int force_dr6_update) {
 void breakpoint_handler(CPUState *cs) {
     CPUX86State *env = cpu_env(cs);
     CPUBreakpoint *bp;
+    /*
+     * S2E: the DR6 bits of a #DB that waited for the last instruction to complete,
+     * see the HF_INHIBIT_IRQ_MASK case below. This function then runs through
+     * CPU_INTERRUPT_DEBUG, or before that instruction through an instruction
+     * breakpoint on it. In both cases it raises only the delayed #DB. An
+     * instruction breakpoint gets its own #DB when the CPU loop reaches it again.
+     */
+    target_ulong delayed_hits = env->delayed_db;
+
+    if (delayed_hits) {
+        env->delayed_db = 0;
+        cpu_reset_interrupt(cs, CPU_INTERRUPT_DEBUG);
+    }
 
     if (cs->watchpoint_hit) {
         if (cs->watchpoint_hit->flags & BP_CPU) {
+            target_ulong dr6 = env->dr[6];
+
             cs->watchpoint_hit = NULL;
             if (check_hw_breakpoints(env, 0)) {
+                /*
+                 * S2E: after mov ss or pop ss, the processor delays the #DB until
+                 * the next instruction completes, so that a stack switch made of mov
+                 * ss and mov esp cannot be interrupted. When that instruction is
+                 * syscall, sysenter or a software interrupt, the #DB arrives at the
+                 * first instruction of the handler. HF_INHIBIT_IRQ_MASK is set here
+                 * only if the instruction that just completed set it, because
+                 * gen_eob() clears the flag at the end of an instruction that starts
+                 * with it. Only mov ss, pop ss and sti set it, and sti does not
+                 * access memory. DR6 keeps its value until the #DB is raised. A data
+                 * breakpoint hit by the next instruction joins the delayed #DB.
+                 */
+                if (env->hflags & HF_INHIBIT_IRQ_MASK) {
+                    env->delayed_db = (env->dr[6] & 0xf) | delayed_hits;
+                    env->dr[6] = dr6;
+                    x86_cpu_delay_debug_excp(cs);
+                    cpu_loop_exit_noexc(cs);
+                }
+
+                env->dr[6] |= delayed_hits;
                 raise_exception(env, EXCP01_DB);
-            } else {
+            } else if (!delayed_hits) {
                 cpu_loop_exit_noexc(cs);
             }
         }
-    } else {
+    } else if (!delayed_hits) {
         QTAILQ_FOREACH (bp, &cs->breakpoints, entry) {
             if (bp->pc == env->eip) {
                 if (bp->flags & BP_CPU) {
@@ -1035,6 +1070,12 @@ void breakpoint_handler(CPUState *cs) {
                 break;
             }
         }
+    }
+
+    /* S2E: raises the delayed #DB, see above. */
+    if (delayed_hits) {
+        env->dr[6] = (env->dr[6] & ~0xf) | delayed_hits;
+        raise_exception(env, EXCP01_DB);
     }
 }
 

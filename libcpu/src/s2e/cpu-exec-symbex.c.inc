@@ -59,7 +59,10 @@ static bool se_tb_lacks_llvm_function(CPUState *cpu, const TranslationBlock *tb)
 static bool se_interrupt_window_opened(CPUState *cpu) {
     CPUArchState *env = cpu_env(cpu);
 
-    if (env->kvm_request_interrupt_window && (env->mflags & IF_MASK) && !(env->hflags & HF_INHIBIT_IRQ_MASK)) {
+    /* A pending CPU_INTERRUPT_DEBUG is handled first, so that a delayed #DB (see
+       breakpoint_handler()) does not stay pending while the KVM client runs. */
+    if (env->kvm_request_interrupt_window && (env->mflags & IF_MASK) && !(env->hflags & HF_INHIBIT_IRQ_MASK) &&
+        !cpu_test_interrupt(cpu, CPU_INTERRUPT_DEBUG)) {
         env->kvm_request_interrupt_window = 0;
         return true;
     }

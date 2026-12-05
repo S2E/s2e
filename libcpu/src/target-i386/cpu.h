@@ -465,6 +465,7 @@ void raise_exception_err_ra(CPUX86State *env, int exception_index, int error_cod
 
 /* tcg-cpu.c */
 extern const CPUClass g_x86_cpu_class;
+void x86_cpu_delay_debug_excp(CPUState *cs);
 
 /* helper.c */
 void breakpoint_handler(CPUState *cs);
