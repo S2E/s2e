@@ -47,9 +47,10 @@ static void breakpoint_invalidate(CPUArchState *env, target_ulong pc) {
 int cpu_watchpoint_insert(CPUArchState *env, target_ulong addr, target_ulong len, int flags,
                           CPUWatchpoint **watchpoint) {
     CPUWatchpoint *wp;
+    target_ulong in_page;
 
-    /* sanity checks: allow power-of-2 lengths, deny unaligned watchpoints */
-    if ((len & (len - 1)) || (addr & (len - 1)) || len == 0 || len > TARGET_PAGE_SIZE) {
+    /* forbid ranges which are empty or run off the end of the address space */
+    if (len == 0 || (addr + len - 1) < addr) {
         fprintf(stderr, "qemu: tried to set invalid watchpoint at " TARGET_FMT_lx ", len=" TARGET_FMT_lu "\n", addr,
                 len);
         return -EINVAL;
@@ -66,7 +67,12 @@ int cpu_watchpoint_insert(CPUArchState *env, target_ulong addr, target_ulong len
     else
         QTAILQ_INSERT_TAIL(&env_cpu(env)->watchpoints, wp, entry);
 
-    tlb_flush_page(env_cpu(env), addr);
+    in_page = -(addr | TARGET_PAGE_MASK);
+    if (len <= in_page) {
+        tlb_flush_page(env_cpu(env), addr);
+    } else {
+        tlb_flush(env_cpu(env));
+    }
 
     if (watchpoint)
         *watchpoint = wp;
