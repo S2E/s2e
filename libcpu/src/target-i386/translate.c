@@ -6732,12 +6732,16 @@ reswitch:
             gen_jmp_im(s, pc_start - s->cs_base);
             gen_helper_into(tcg_constant_i32(s->pc - pc_start));
             break;
-#ifdef WANT_ICEBP
-        case 0xf1: /* icebp (undocumented, exits to external debugger) */
+        case 0xf1: /* icebp, also called int1 */
             gen_svm_check_intercept(s, pc_start, SVM_EXIT_ICEBP);
-            gen_debug(s, pc_start - s->cs_base);
-            break;
+            gen_update_cc_op(s);
+            gen_jmp_im(s, s->pc - s->cs_base);
+#ifdef CONFIG_SYMBEX
+            gen_eob_event(s, 0, 0);
 #endif
+            gen_helper_icebp();
+            s->is_jmp = DISAS_TB_JUMP;
+            break;
         case 0xfa: /* cli */
             if (!s->vm86) {
                 if (s->cpl <= s->iopl) {

@@ -4799,6 +4799,27 @@ void helper_debug(void) {
     cpu_loop_exit(env_cpu(env));
 }
 
+void helper_icebp(void) {
+    CPUState *cs = env_cpu(env);
+
+    /* S2E: upstream's do_end_instruction(). libcpu keeps RF in mflags. */
+    env->hflags &= ~HF_INHIBIT_IRQ_MASK;
+    env->mflags &= ~RF_MASK;
+
+    /*
+     * INT1 aka ICEBP generates a trap-like #DB, but it is pretty special.
+     *
+     * "Although the ICEBP instruction dispatches through IDT vector 1,
+     * that event is not interceptable by means of the #DB exception
+     * intercept".  Instead there is a separate fault-like ICEBP intercept.
+     */
+    cs->exception_index = EXCP01_DB;
+    env->error_code = 0;
+    env->exception_is_int = 0;
+    env->exception_next_eip = env->eip;
+    cpu_loop_exit(cs);
+}
+
 void helper_reset_rf(void) {
     env->mflags &= ~RF_MASK;
 }
