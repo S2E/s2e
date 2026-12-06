@@ -27,5 +27,6 @@ enable_language(ASM_NASM)
 
 add_executable(cgcload main.c loader.c launcher.asm)
 target_link_options(cgcload PUBLIC -T ${CMAKE_CURRENT_SOURCE_DIR}/linker.ld)
+set_target_properties(cgcload PROPERTIES LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/linker.ld)
 
 install(TARGETS cgcload RUNTIME DESTINATION .)
