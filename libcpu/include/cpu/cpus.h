@@ -45,6 +45,13 @@ typedef struct TimersState {
 
     int64_t cpu_clock_prev;
     int64_t cpu_clock_prev_scaled;
+
+    /* The counterparts of cpu_clock_prev and cpu_clock_prev_scaled for cpu_get_ticks() */
+    int64_t cpu_ticks_prev_unscaled;
+    int64_t cpu_ticks_prev_scaled;
+
+    /* cpu_get_tsc() returns cpu_get_ticks() plus this value, see cpu_set_tsc() */
+    uint64_t cpu_tsc_base;
 } TimersState;
 
 extern TimersState timers_state;

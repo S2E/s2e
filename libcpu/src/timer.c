@@ -285,9 +285,16 @@ static void __attribute__((constructor)) init_get_clock(void) {
 }
 
 /* TSC handling */
-uint64_t g_clock_start;
-uint64_t g_clock_offset;
 
+/*
+ * S2E: the TSC comes from the ticks and the TSC base of timers_state, which are
+ * saved with each S2E state. The TSC thus stops and slows down together with
+ * the virtual clock of the active state, which drives the guest timers.
+ */
 uint64_t cpu_get_tsc(void) {
-    return cpu_get_real_ticks() - g_clock_offset + g_clock_start;
+    return (uint64_t) cpu_get_ticks() + timers_state.cpu_tsc_base;
+}
+
+void cpu_set_tsc(uint64_t tsc) {
+    timers_state.cpu_tsc_base = tsc - (uint64_t) cpu_get_ticks();
 }

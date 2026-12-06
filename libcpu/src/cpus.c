@@ -63,6 +63,11 @@ TimersState timers_state = {
 
     .cpu_clock_prev = 0,
     .cpu_clock_prev_scaled = 0,
+
+    .cpu_ticks_prev_unscaled = 0,
+    .cpu_ticks_prev_scaled = 0,
+
+    .cpu_tsc_base = 0,
 };
 
 /* return the host CPU cycle counter and handle stop/restart */
@@ -78,40 +83,57 @@ int64_t cpu_get_ticks(void) {
             timers_state.cpu_ticks_offset += timers_state.cpu_ticks_prev - ticks;
         }
         timers_state.cpu_ticks_prev = ticks;
-        return ticks + timers_state.cpu_ticks_offset;
+
+        /*
+         * S2E: the ticks slow down by the same factor as cpu_get_clock(). The
+         * guest TSC comes from these ticks, so it must keep the rate of the
+         * virtual clock that drives the guest timers.
+         */
+        int64_t cur_ticks = ticks + timers_state.cpu_ticks_offset;
+        int64_t increment = cur_ticks - timers_state.cpu_ticks_prev_unscaled;
+        assert(increment >= 0);
+
+        int64_t scaled = increment / timers_state.cpu_clock_scale_factor;
+        int64_t result = timers_state.cpu_ticks_prev_scaled + scaled;
+
+        /* The remainder of the division counts at the next read */
+        timers_state.cpu_ticks_prev_scaled = result;
+        timers_state.cpu_ticks_prev_unscaled += scaled * timers_state.cpu_clock_scale_factor;
+
+        return result;
     }
 }
 
-/* return the host CPU monotonic timer and handle stop/restart */
+/*
+ * Return the host CPU monotonic timer and handle stop/restart.
+ *
+ * S2E: the clock advances by the elapsed host time divided by the scale factor
+ * that was in effect, at every scale including 1. The time that the scaling
+ * removed is never added back, so the clock does not jump forward when the scale
+ * returns to 1.
+ */
 int64_t cpu_get_clock(void) {
     if (!timers_state.cpu_ticks_enabled) {
-        if (timers_state.cpu_clock_scale_factor > 1) {
-            return timers_state.cpu_clock_prev_scaled;
-        } else {
-            return timers_state.cpu_clock_offset;
-        }
+        return timers_state.cpu_clock_offset;
     } else {
-        if (timers_state.cpu_clock_scale_factor > 1) {
-            /* Compute how much real time elapsed since last request */
-            int64_t cur_clock = get_clock() + timers_state.cpu_clock_offset;
-            int64_t increment = cur_clock - timers_state.cpu_clock_prev;
-            assert(increment > 0);
+        /* Compute how much real time elapsed since last request */
+        int64_t cur_clock = get_clock() + timers_state.cpu_clock_offset;
+        int64_t increment = cur_clock - timers_state.cpu_clock_prev;
+        assert(increment >= 0);
 
-            /* Slow the clock down according to the scale */
-            int64_t result = timers_state.cpu_clock_prev_scaled + increment / timers_state.cpu_clock_scale_factor;
+        /* Slow the clock down according to the scale */
+        int64_t scaled = increment / timers_state.cpu_clock_scale_factor;
+        int64_t result = timers_state.cpu_clock_prev_scaled + scaled;
 
-            /* Check that monotonicity is not violated */
-            assert(cur_clock >= 0 && cur_clock >= timers_state.cpu_clock_prev);
-            assert(result >= 0 && result >= timers_state.cpu_clock_prev_scaled);
+        /* Check that monotonicity is not violated */
+        assert(cur_clock >= 0 && cur_clock >= timers_state.cpu_clock_prev);
+        assert(result >= 0 && result >= timers_state.cpu_clock_prev_scaled);
 
-            /* Save the current time stamp */
-            timers_state.cpu_clock_prev_scaled = result;
-            timers_state.cpu_clock_prev = cur_clock;
+        /* Save the time stamp. The remainder of the division counts at the next read. */
+        timers_state.cpu_clock_prev_scaled = result;
+        timers_state.cpu_clock_prev += scaled * timers_state.cpu_clock_scale_factor;
 
-            return result;
-        } else {
-            return get_clock() + timers_state.cpu_clock_offset;
-        }
+        return result;
     }
 }
 
@@ -119,24 +141,26 @@ int64_t cpu_get_clock(void) {
 void cpu_enable_ticks(void) {
     if (!timers_state.cpu_ticks_enabled) {
         int64_t cur_clock = get_clock();
+        int64_t cur_ticks = cpu_get_real_ticks();
 
-        timers_state.cpu_ticks_offset -= cpu_get_real_ticks();
+        timers_state.cpu_ticks_offset -= cur_ticks;
         timers_state.cpu_clock_offset -= cur_clock;
         timers_state.cpu_ticks_enabled = 1;
 
-        if (timers_state.cpu_clock_scale_factor > 1) {
-            /* Fast-forward suspended clocks */
-            timers_state.cpu_clock_prev = cur_clock + timers_state.cpu_clock_offset;
-            timers_state.cpu_clock_prev_scaled = timers_state.cpu_clock_prev;
-        }
+        /* Restart the host suspend check from the current host ticks, and the scaling from the frozen values */
+        timers_state.cpu_ticks_prev = cur_ticks;
+        timers_state.cpu_clock_prev = cur_clock + timers_state.cpu_clock_offset;
+        timers_state.cpu_clock_prev_scaled = timers_state.cpu_clock_prev;
+        timers_state.cpu_ticks_prev_unscaled = cur_ticks + timers_state.cpu_ticks_offset;
+        timers_state.cpu_ticks_prev_scaled = timers_state.cpu_ticks_prev_unscaled;
 
         /* The virtual clock did not advance while stopped, so its deadlines moved later in host time */
         libcpu_clock_notify(vm_clock);
     }
 }
 
-/* disable cpu_get_ticks() : the clock is stopped. You must not call
-   cpu_get_ticks() after that.  */
+/* disable cpu_get_ticks() : the clock is stopped. Until cpu_enable_ticks(),
+   cpu_get_ticks() and cpu_get_clock() return the values of this point. */
 void cpu_disable_ticks(void) {
     if (timers_state.cpu_ticks_enabled) {
         timers_state.cpu_ticks_offset = cpu_get_ticks();
@@ -146,8 +170,8 @@ void cpu_disable_ticks(void) {
 }
 
 /*
- * Allows symbolic execution engines to slow down the VM clock while
- * executing slow operations (e.g., constraint solving).
+ * Allows symbolic execution engines to slow down the VM clock and the guest
+ * TSC while executing slow operations (e.g., constraint solving).
  *
  * Assumes that rt_clock == vm_clock.
  * scale == 1 is the normal speed.
@@ -155,18 +179,18 @@ void cpu_disable_ticks(void) {
 void cpu_enable_scaling(int scale) {
     assert(scale >= 1);
 
-    if (timers_state.cpu_clock_scale_factor == 1) {
-        timers_state.cpu_clock_prev = cpu_get_clock();
-        timers_state.cpu_clock_prev_scaled = timers_state.cpu_clock_prev;
+    if (scale == timers_state.cpu_clock_scale_factor) {
+        return;
     }
 
-    int old_scale = timers_state.cpu_clock_scale_factor;
+    /* The time elapsed since the last reads counts at the old scale */
+    cpu_get_clock();
+    cpu_get_ticks();
+
     timers_state.cpu_clock_scale_factor = scale;
 
     /* The scale converts the deadlines of the virtual clock to host time */
-    if (scale != old_scale) {
-        libcpu_clock_notify(vm_clock);
-    }
+    libcpu_clock_notify(vm_clock);
 }
 
 void cpu_synchronize_all_post_init(void) {
