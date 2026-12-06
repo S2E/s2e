@@ -35,7 +35,14 @@ SEARCH_DIR("=/usr/local/lib/x86_64-linux-gnu"); SEARCH_DIR("=/lib/x86_64-linux-g
 */
 SECTIONS
 {
-  PROVIDE (__executable_start = SEGMENT_START("text-segment", 0xbf000000)); . = SEGMENT_START("text-segment", 0xbf000000) + SIZEOF_HEADERS;
+  /* The loader must stay inside the syscall dispatch exclusion range
+     (INTERCEPT_EXCLUSION_START in loader.h) so that its own system calls
+     are not intercepted. It starts at the bottom of that range because
+     the kernel puts the heap start at a random page up to 32 MB after the
+     end of the program. Near the top of the range, the heap start can land
+     on the stack or above the 3 GB user limit. The first brk() call of
+     glibc then fails before TLS is set up, and the loader crashes. */
+  PROVIDE (__executable_start = SEGMENT_START("text-segment", 0xb0000000)); . = SEGMENT_START("text-segment", 0xb0000000) + SIZEOF_HEADERS;
   .interp         : { *(.interp) }
   .note.gnu.build-id  : { *(.note.gnu.build-id) }
   .hash           : { *(.hash) }

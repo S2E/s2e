@@ -214,15 +214,41 @@ int VM::setIdentityMapAddress(uint64_t *addr) {
     return 0;
 }
 
+/// Stops the cpu loop and takes the cpu lock, because reading the ticks updates
+/// the timer state of the cpu loop. A call made while the process exits may come
+/// from the cpu loop, which already holds the lock (see getDirtyLog()).
+///
+/// @return true if the caller must unlock the cpu
+bool VM::lock_for_clock() {
+    if (!m_cpu || m_kvm->exiting()) {
+        return false;
+    }
+
+    m_cpu->request_exit_cpu_loop();
+    m_cpu->lock();
+    return true;
+}
+
 int VM::setClock(kvm_clock_data *clock) {
-    g_clock_start = clock->clock;
-    g_clock_offset = cpu_get_real_ticks();
+    bool locked = lock_for_clock();
+
+    cpu_set_tsc(clock->clock);
+
+    if (locked) {
+        m_cpu->unlock();
+    }
     return 0;
 }
 
 int VM::getClock(kvm_clock_data *clock) {
-    clock->clock = cpu_get_real_ticks() - g_clock_offset + g_clock_start;
+    bool locked = lock_for_clock();
+
+    clock->clock = cpu_get_tsc();
     clock->flags = 0;
+
+    if (locked) {
+        m_cpu->unlock();
+    }
     return 0;
 }
 

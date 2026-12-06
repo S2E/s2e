@@ -1,0 +1,11 @@
+test:
+    description: "Checks that symbolic execution works when S2E spreads 256 paths over 4 processes"
+
+    target_arguments:
+        - ["@@"]
+
+    targets:
+        - windows64-basic18-multiprocess.exe
+        - windows32-basic18-multiprocess.exe
+        - linux32-basic18-multiprocess
+        - linux64-basic18-multiprocess

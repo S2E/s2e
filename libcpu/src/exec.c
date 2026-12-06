@@ -24,6 +24,7 @@
 #include <cpu/memory.h>
 #include <tcg/exec/tswap.h>
 #include <tcg/tcg.h>
+#include <utils/atomic.h>
 #include <utils/osdep.h>
 #include "cpu.h"
 #include "qemu-common.h"
@@ -34,7 +35,6 @@
 #include <cpu/se_libcpu_config.h>
 #endif
 #include "exec-ram.h"
-#include "exec-tb.h"
 #include "exec.h"
 
 // #define DEBUG_TB_INVALIDATE
@@ -52,7 +52,11 @@
 /* TB consistency checks only implemented for usermode emulation.  */
 #undef DEBUG_TB_CHECK
 
-CPUArchState *first_cpu, *cpu_single_env;
+CPUState *first_cpu;
+
+/* S2E: upstream's variable is thread-local. libcpu has one vCPU, and only the CPU
+   loop reads this one. */
+CPUState *current_cpu;
 
 #ifdef CONFIG_SYMBEX
 struct se_libcpu_interface_t g_sqi;
@@ -85,7 +89,7 @@ void cpu_exec_init(CPUArchState *env) {
 
     /* libcpu emulates exactly one CPU. */
     assert(first_cpu == NULL);
-    first_cpu = env;
+    first_cpu = cpu;
 
     cpu->cpu_index = 0;
     cpu->cc = &g_x86_cpu_class;
@@ -98,10 +102,10 @@ void cpu_exec_init(CPUArchState *env) {
 }
 
 void cpu_common_reset(CPUState *cpu) {
-    cpu->current_tb = NULL;
     cpu->se_current_tb = NULL;
+    cpu->cflags_next_tb = -1;
     cpu->mem_io_pc = 0;
-    cpu->translate_single_instruction = 0;
+    qatomic_set(&cpu->neg.icount_decr.u32, 0);
     cpu->halted = 0;
     cpu->interrupt_request = 0;
     cpu->exit_request = 0;
@@ -109,21 +113,31 @@ void cpu_common_reset(CPUState *cpu) {
 }
 
 /* mask must never be zero, except for A20 change call */
-static void tcg_handle_interrupt(CPUArchState *env, int mask) {
-    env_cpu(env)->interrupt_request |= mask;
+void cpu_interrupt(CPUState *cpu, int mask) {
+    cpu->interrupt_request |= mask;
 }
 
-CPUInterruptHandler cpu_interrupt_handler = tcg_handle_interrupt;
-
-void cpu_reset_interrupt(CPUArchState *env, int mask) {
-    env_cpu(env)->interrupt_request &= ~mask;
+void cpu_reset_interrupt(CPUState *cpu, int mask) {
+    cpu->interrupt_request &= ~mask;
 }
 
-void cpu_exit(CPUArchState *env) {
-    env_cpu(env)->exit_request = 1;
+/* S2E: upstream's cpu_exit() followed by tcg_kick_vcpu_thread(), which upstream
+   calls through qemu_cpu_kick(). The FIXME below is about upstream's other
+   accelerators, which libcpu does not have. */
+void cpu_exit(CPUState *cpu) {
+    /*
+     * Ensure cpu_exec will see the reason why the exit request was set.
+     * FIXME: this is not always needed.  Other accelerators instead
+     * read interrupt_request and set exit_request on demand from the
+     * CPU thread; see kvm_arch_pre_run() for example.
+     */
+    qatomic_store_release(&cpu->exit_request, 1);
+
+    /* Ensure cpu_exec will see the exit request after TCG has exited.  */
+    qatomic_store_release(&cpu->neg.icount_decr.u16.high, -1);
 }
 
-void cpu_abort(CPUArchState *env, const char *fmt, ...) {
+void cpu_abort(CPUState *cpu, const char *fmt, ...) {
     va_list ap;
     va_list ap2;
 
@@ -133,18 +147,18 @@ void cpu_abort(CPUArchState *env, const char *fmt, ...) {
     vfprintf(stderr, fmt, ap);
     fprintf(stderr, "\n");
 #ifdef TARGET_I386
-    cpu_dump_state(env, stderr, fprintf, X86_DUMP_ALL);
+    cpu_dump_state(cpu, stderr, X86_DUMP_ALL);
 #else
-    cpu_dump_state(env, stderr, fprintf, 0);
+    cpu_dump_state(cpu, stderr, 0);
 #endif
     if (libcpu_log_enabled()) {
         libcpu_log("qemu: fatal: ");
         libcpu_log_vprintf(fmt, ap2);
         libcpu_log("\n");
 #ifdef TARGET_I386
-        log_cpu_state(env, X86_DUMP_ALL);
+        log_cpu_state(cpu, X86_DUMP_ALL);
 #else
-        log_cpu_state(env, 0);
+        log_cpu_state(cpu, 0);
 #endif
         libcpu_log_flush();
         libcpu_log_close();
@@ -156,7 +170,6 @@ void cpu_abort(CPUArchState *env, const char *fmt, ...) {
 
 /* Note: start and end must be within the same ram block.  */
 void cpu_physical_memory_reset_dirty(ram_addr_t start, ram_addr_t end, int dirty_flags) {
-    CPUArchState *env;
     unsigned long length, start1;
 
     start &= TARGET_PAGE_MASK;
@@ -176,9 +189,8 @@ void cpu_physical_memory_reset_dirty(ram_addr_t start, ram_addr_t end, int dirty
         abort();
     }
 
-    env = first_cpu;
-    if (env) {
-        tlb_reset_dirty(env_cpu(env), start1, length);
+    if (first_cpu) {
+        tlb_reset_dirty(first_cpu, start1, length);
     }
 }
 
@@ -306,7 +318,7 @@ static inline void stl_phys_internal(target_phys_addr_t addr, uint32_t val) {
 
         if (!cpu_physical_memory_is_dirty(addr1)) {
             /* invalidate code */
-            tb_invalidate_phys_page_range(addr1, addr1 + 4, 0);
+            tb_invalidate_phys_range(NULL, addr1, addr1 + 3);
             /* set dirty bit */
             cpu_physical_memory_set_dirty_flags(addr1, (0xff & ~CODE_DIRTY_FLAG));
         }
@@ -340,7 +352,7 @@ static inline void stw_phys_internal(target_phys_addr_t addr, uint32_t val) {
         stw_raw(ptr, val);
         if (!cpu_physical_memory_is_dirty(addr1)) {
             /* invalidate code */
-            tb_invalidate_phys_page_range(addr1, addr1 + 2, 0);
+            tb_invalidate_phys_range(NULL, addr1, addr1 + 1);
             /* set dirty bit */
             cpu_physical_memory_set_dirty_flags(addr1, (0xff & ~CODE_DIRTY_FLAG));
         }

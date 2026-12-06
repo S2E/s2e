@@ -21,8 +21,13 @@
 #define CPUTLB_H
 
 #include <cpu/exec/memattrs.h>
-#include <cpu/exec/vaddr.h>
 #include <cpu/i386/cpu.h>
+#include <tcg/exec/vaddr.h>
+
+/* S2E: libcpu headers are also included from C++. */
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 #ifndef CONFIG_USER_ONLY
 
@@ -238,4 +243,9 @@ static inline void tlb_flush_range_by_mmuidx_all_cpus_synced(CPUState *cpu, vadd
                                                              unsigned bits) {
 }
 #endif /* CONFIG_TCG && !CONFIG_USER_ONLY */
+
+#ifdef __cplusplus
+}
+#endif
+
 #endif /* CPUTLB_H */

@@ -119,7 +119,13 @@ void set_exit_reason(int reason) {
 // Default stack is a few megabytes, it's not enough.
 static const uint64_t S2E_STACK_SIZE = 1024 * 1024 * 1024;
 
-VCPU::VCPU(std::shared_ptr<S2EKVM> &kvm, std::shared_ptr<VM> &vm, kvm_run *buffer) {
+VCPU::VCPU(std::shared_ptr<S2EKVM> &kvm, std::shared_ptr<VM> &vm, kvm_run *buffer)
+    : m_exit_timer([this]() {
+          // An expiry before the libcpu timer is due (e.g., after the virtual clock
+          // stopped) must not make the cpu loop reuse a deadline that has passed.
+          m_exit_deadline_stale = true;
+          request_exit_cpu_loop();
+      }) {
     s_vcpu = this;
     m_kvm = kvm;
     m_vm = vm;
@@ -155,10 +161,16 @@ VCPU::VCPU(std::shared_ptr<S2EKVM> &kvm, std::shared_ptr<VM> &vm, kvm_run *buffe
     do_cpu_init(m_env);
 
     cpu_exec_init_all();
+
+    libcpu_set_clock_notify(on_clock_notify, this);
 }
 
 VCPU::~VCPU() {
     m_onExit.disconnect();
+
+    // The timer callback uses the halt descriptor
+    libcpu_set_clock_notify(nullptr, nullptr);
+    m_exit_timer.stop();
 
     if (m_halt_fd >= 0) {
         close(m_halt_fd);
@@ -325,16 +337,22 @@ void VCPU::coroutineFcn(void *opaque) {
         }
 
         libcpu_run_all_timers();
-
-        assert(env_cpu(env)->current_tb == NULL);
+        vcpu->m_in_cpu_loop = true;
+        if (vcpu->m_exit_deadline_stale) {
+            vcpu->arm_exit_timer();
+        } else {
+            vcpu->m_exit_timer.arm_at(vcpu->m_exit_deadline);
+        }
 
         vcpu->m_cpuStateIsPrecise = false;
         cpu_x86_exec(env);
         vcpu->m_cpuStateIsPrecise = true;
 
-        assert(env_cpu(env)->current_tb == NULL);
+        // The timers run before the next call to cpu_x86_exec. An expiry before
+        // then would only make that call return at once. Disarming costs no system call.
+        vcpu->m_in_cpu_loop = false;
+        vcpu->m_exit_timer.disarm();
 
-        env_cpu(env)->exception_index = 0;
         coroutine_yield();
     }
 }
@@ -447,9 +465,6 @@ int VCPU::run(int vcpu_fd) {
                             m_cpuBuffer->exit_reason == KVM_EXIT_SWITCH_STATE ||
                             m_cpuBuffer->exit_reason == KVM_EXIT_CLONE_PROCESS ||
                             m_cpuBuffer->exit_reason == KVM_EXIT_IOAPIC_EOI;
-
-    // Might not be NULL if resuming from an interrupted I/O
-    // assert(env_cpu(env)->current_tb == NULL);
 
     m_cpuBuffer->if_flag = (m_env->mflags & IF_MASK) != 0;
     m_cpuBuffer->apic_base = get_apic_base();
@@ -662,7 +677,7 @@ void VCPU::flushDisk(void) {
 void VCPU::saveDeviceState(void) {
 #ifdef SE_KVM_DEBUG_DEV_STATE
     libcpu_log("Saving device state\n");
-    log_cpu_state(g_cpu_env, 0);
+    log_cpu_state(env_cpu(g_cpu_env), 0);
 #endif
     run_state_switch_step(KVM_SWITCH_STATE_SAVE_DEV_STATE);
 }
@@ -670,12 +685,18 @@ void VCPU::saveDeviceState(void) {
 void VCPU::restoreDeviceState(void) {
 #ifdef SE_KVM_DEBUG_DEV_STATE
     libcpu_log("Restoring device state\n");
-    log_cpu_state(g_cpu_env, 0);
+    log_cpu_state(env_cpu(g_cpu_env), 0);
 #endif
     run_state_switch_step(KVM_SWITCH_STATE_RESTORE_DEV_STATE);
 }
 
 void VCPU::cloneProcess(void) {
+    // This runs in the child, after fork(). The child gets its own timer before it
+    // returns to the client, so that nothing in the child reprograms the timer of
+    // the parent. S2E forks from a libcpu timer callback, outside the cpu loop, so
+    // coroutineFcn arms the new timer before it calls cpu_x86_exec again.
+    m_exit_timer.restart_after_fork();
+
     set_exit_reason(KVM_EXIT_CLONE_PROCESS);
 
     coroutine_yield();
@@ -686,8 +707,40 @@ void VCPU::cloneProcess(void) {
     init_halt_fd();
 }
 
+///
+/// \brief Arms the exit timer for the next deadline of the libcpu timers
+///
+/// Kernel KVM forces the cpu out of guest mode when its lapic timer expires.
+/// libcpu timers only run when the cpu loop returns, and a guest that does not
+/// halt or trigger an exit request would otherwise never get its timer interrupts.
+///
+void VCPU::arm_exit_timer() {
+    // Cleared before the computation, so that an expiry during it is not lost
+    m_exit_deadline_stale = false;
+    m_exit_deadline = m_exit_timer.arm(libcpu_get_next_timer_delay_ns());
+}
+
+///
+/// \brief Recomputes the exit timer deadline when the next deadline of a libcpu clock may have changed
+///
+/// This happens when the first timer of a libcpu clock changes (e.g., when the
+/// guest programs the lapic timer or when timers expire), when S2E changes the
+/// clock scale, and when the virtual clock resumes. Inside the cpu loop, the
+/// timer is armed again at once. Outside the cpu loop, coroutineFcn arms it
+/// before it calls cpu_x86_exec.
+///
+/// \param opaque the VCPU that registered the callback
+///
+void VCPU::on_clock_notify(void *opaque) {
+    auto vcpu = static_cast<VCPU *>(opaque);
+    vcpu->m_exit_deadline_stale = true;
+    if (vcpu->m_in_cpu_loop) {
+        vcpu->arm_exit_timer();
+    }
+}
+
 void VCPU::request_exit_cpu_loop() {
-    cpu_exit(m_env);
+    cpu_exit(env_cpu(m_env));
 
     // The cpu only needs a wake up when it sleeps in wait_while_halted. In all the other
     // cases, it finds the flag before it goes to sleep. Keep the system call out of
@@ -1003,7 +1056,7 @@ void VCPU::interrupt(int mask, bool reset) {
     libcpu_log_mask(CPU_LOG_KVM, "interrupt: mask=%#x reset=%d scale=%d\n", mask, reset,
                     *g_sqi.exec.clock_scaling_factor);
 #endif
-    cpu_exit(m_env);
+    cpu_exit(env_cpu(m_env));
 
     // The request of an interrupt injected with KVM_INTERRUPT belongs to the kvm client
     assert(!(mask & CPU_INTERRUPT_HARD_EXT));

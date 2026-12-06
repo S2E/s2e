@@ -1,7 +1,7 @@
 # libtcg path <TAB> upstream QEMU path, as of the tag recorded in BASELINE.
 #
 # Only files that track upstream appear here. S2E-original files
-# (tcg-s2e.c, tcg-llvm.cpp, tcg/tb.h, tcg/regs.h,
+# (tcg-s2e.c, tcg-llvm.cpp, tcg/tb-s2e.h, tcg/regs.h,
 # tcg/helper.h, tcg/ops_sse_header.h, tcg/qemu-plugin.h) are deliberately
 # absent: they have no upstream counterpart to merge from.
 #
@@ -59,6 +59,8 @@ include/tcg/exec/helper-proto.h	include/exec/helper-proto.h
 include/tcg/exec/helper-proto.h.inc	include/exec/helper-proto.h.inc
 include/tcg/exec/helper-proto-common.h	include/exec/helper-proto-common.h
 include/tcg/exec/plugin-gen.h	include/exec/plugin-gen.h
+include/tcg/exec/translation-block.h	include/exec/translation-block.h
+include/tcg/exec/vaddr.h	include/exec/vaddr.h
 src/tcg-rt/tcg-runtime.c	accel/tcg/tcg-runtime.c
 src/tcg-rt/tcg-runtime-gvec.c	accel/tcg/tcg-runtime-gvec.c
 # --- target-dependent utilities -----------------------------------------

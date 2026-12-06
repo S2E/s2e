@@ -29,9 +29,9 @@
  * CPUState holds the execution fields that upstream keeps there
  * (exception_index, interrupt_request, halted, jmp_env, the breakpoint and
  * watchpoint lists, ...), the S2E additions that go with them (the current
- * TB, the abort flag, generate_llvm), and the CPU caches: the TLB, the RAM
- * TLB and the TB jump cache. QEMU 1.0 kept all of these inside CPUX86State
- * (CPU_COMMON).
+ * TB, the abort flag, generate_llvm), and the CPU caches: the TLB and the RAM
+ * TLB. QEMU 1.0 kept all of these inside CPUX86State (CPU_COMMON). The TB jump
+ * cache is on the heap, as in upstream, because the bitcode never reads it.
  *
  * libs2ecore registers the structure as two KLEE objects, split at neg:
  *
@@ -71,12 +71,13 @@
 #include <cpu/common.h>
 #include <cpu/exec/memattrs.h>
 #include <cpu/exec/mmu-access-type.h>
-#include <cpu/exec/vaddr.h>
 #include <cpu/i386/defs.h>
 #include <cpu/memory.h>
 #include <cpu/tb.h>
 #include <cpu/tlb.h>
 #include <cpu/types.h>
+#include <tcg/exec/vaddr.h>
+#include <utils/thread.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -92,6 +93,8 @@ struct TranslationBlock;
 /* The part of upstream's CPUClass that accel/tcg reads. */
 typedef struct CPUClass {
     const struct TCGCPUOps *tcg_ops;
+    void (*set_pc)(CPUState *cpu, vaddr value);
+    vaddr (*get_pc)(CPUState *cpu);
 } CPUClass;
 
 typedef uint32_t MMUIdxMap;
@@ -181,9 +184,11 @@ typedef struct CPUTLBDesc {
  * Data elements that are shared between all MMU modes.
  */
 typedef struct CPUTLBCommon {
-    /* Upstream serializes TLB updates with this lock. libcpu has one vCPU
-       and never takes it. */
-    int lock;
+    /*
+     * @lock serializes changes to the TLB. The bitcode build does not take it,
+     * see src/s2e/accel-deps.h.
+     */
+    QemuSpin lock;
     /*
      * Within dirty, for each bit N, modifications have been made to
      * mmu_idx N since the last time that mmu_idx was flushed.
@@ -203,6 +208,31 @@ typedef struct CPUTLB {
 } CPUTLB;
 
 /*
+ * Low 16 bits: number of cycles left, used only in icount mode.
+ * High 16 bits: Set to -1 to force TCG to stop executing linked TBs
+ * for this CPU and return to its top level loop (even in non-icount mode).
+ * This allows a single read-compare-cbranch-write sequence to test
+ * for both decrementer underflow and exceptions.
+ *
+ * S2E: libcpu has no icount mode, so the low half stays 0. Every TB without
+ * CF_NOIRQ starts by testing u32 and exits if it is negative. cpu_exit() sets
+ * the high half, and the CPU loop clears it before it checks for interrupts
+ * and exit requests.
+ */
+typedef union IcountDecr {
+    uint32_t u32;
+    struct {
+#if HOST_BIG_ENDIAN
+        uint16_t high;
+        uint16_t low;
+#else
+        uint16_t low;
+        uint16_t high;
+#endif
+    } u16;
+} IcountDecr;
+
+/*
  * Elements of CPUState accessed from CPUArchState via negative offsets.
  * The most frequently used members should be last, closest to env.
  */
@@ -213,7 +243,8 @@ typedef struct CPUNegativeOffsetState {
     /* The RAM TLB has no CPUTLBDescFast and keeps its own pinned size (PORTING.md 9.2). */
     CPUTLBRAMEntry se_ram_tlb[CPU_TLB_SIZE];
 #endif
-    struct TranslationBlock *tb_jmp_cache[TB_JMP_CACHE_SIZE];
+
+    IcountDecr icount_decr;
 
     /* Always true: libcpu has no icount mode. */
     bool can_do_io;
@@ -238,32 +269,41 @@ typedef struct CPUState {
     bool ignore_memory_transaction_failures;
 
     int cpu_index;
+    /* Upstream fields that libcpu never sets: cpu_exec_step_atomic() and the icount
+       path of the CPU loop read them, and neither runs in libcpu. */
+    bool running;
+    int64_t icount_budget;
+    int64_t icount_extra;
 
     /* Longjmp target of the CPU loop. See the note on state switches above. */
-    jmp_buf jmp_env;
+    sigjmp_buf jmp_env;
 
     /* Nonzero if the CPU is in suspend state. */
     uint32_t halted;
     uint32_t interrupt_request;
-    /* Set by cpu_exit() to leave the CPU loop; tested by generated code. */
+    /* Set by cpu_exit() to leave the CPU loop, which tests it. */
     volatile sig_atomic_t exit_request;
     int exception_index;
     int singlestep_enabled;
+    unsigned singlestep_flags;
 
-    /* Currently executing TB; NULL while no generated code runs. */
-    struct TranslationBlock *current_tb;
+    /* The cflags of the next TB, or -1 for the default. */
+    uint32_t cflags_next_tb;
+    /* The cflags of every TB. S2E builds set CF_NO_GOTO_PTR. */
+    uint32_t tcg_cflags;
+
+    /* Allocated once by tcg_exec_cpu_init(), and no state changes the pointer.
+       The cache itself is not snapshotted. */
+    struct CPUJumpCache *tb_jmp_cache;
+
     /* TB being executed, stored by the TB itself so that a regenerated LLVM
        function still names the original TB (S2E). */
     struct TranslationBlock *se_current_tb;
 
-    /* Softmmu support: the return address into generated code of the memory
-       access being handled, so that the MMIO and TB invalidation code can
-       restore the CPU state without more arguments. */
+    /* The return address into generated code of the MMIO access being handled.
+       io_prepare() stores it and nothing reads it. */
     uintptr_t mem_io_pc;
 
-    /* Forces the translator to put a single instruction in the next TB.
-       Reset before code execution (S2E). */
-    uint32_t translate_single_instruction;
     /* Set when the LLVM interpreter must exit the current TB, e.g., after
        self-modifying code invalidated it (S2E). */
     uint32_t se_tb_abort;

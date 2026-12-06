@@ -162,6 +162,10 @@ typedef struct CPUX86State {
     }; /* break/watchpoints for dr[0..3] */
     uint32_t smbase;
     int old_exception; /* exception in flight */
+    /* S2E: the DR6 bits B0-B3 of a #DB that waits for the next instruction to
+       complete, because mov ss or pop ss hit a data breakpoint and set
+       HF_INHIBIT_IRQ_MASK. 0 when no #DB waits, see breakpoint_handler(). */
+    int delayed_db;
 
     /* KVM states, automatically cleared on reset */
     uint8_t nmi_injected;
@@ -231,6 +235,8 @@ int check_hw_breakpoints(CPUX86State *env, int force_dr6_update);
 
 void hw_breakpoint_insert(CPUX86State *env, int index);
 void hw_breakpoint_remove(CPUX86State *env, int index);
+void cpu_x86_free_hw_breakpoints(CPUX86State *env);
+void cpu_x86_arm_hw_breakpoints(CPUX86State *env);
 
 /* will be suppressed */
 void cpu_x86_update_cr0(CPUX86State *env, uint32_t new_cr0);

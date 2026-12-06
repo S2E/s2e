@@ -67,6 +67,8 @@ private:
 
     int enableCapability(kvm_enable_cap *cap);
 
+    bool lock_for_clock();
+
     int createVirtualCPU();
 
     int setTSSAddress(uint64_t tss_addr);

@@ -2353,8 +2353,8 @@ static inline void gen_goto_tb(DisasContext *s, int tb_num, target_ulong eip) {
     tb = s->tb;
 
     /* NOTE: we handle the case where the TB spans two pages here */
-    if ((pc & TARGET_PAGE_MASK) == (tb->pc & TARGET_PAGE_MASK) ||
-        (pc & TARGET_PAGE_MASK) == ((s->pc - 1) & TARGET_PAGE_MASK)) {
+    if (!(tb->cflags & CF_NO_GOTO_TB) && ((pc & TARGET_PAGE_MASK) == (tb->pc & TARGET_PAGE_MASK) ||
+                                          (pc & TARGET_PAGE_MASK) == ((s->pc - 1) & TARGET_PAGE_MASK))) {
 /* jump to same page: we can use a direct jump */
 #ifdef CONFIG_SYMBEX
         gen_jmp_im(s, eip);
@@ -6732,12 +6732,16 @@ reswitch:
             gen_jmp_im(s, pc_start - s->cs_base);
             gen_helper_into(tcg_constant_i32(s->pc - pc_start));
             break;
-#ifdef WANT_ICEBP
-        case 0xf1: /* icebp (undocumented, exits to external debugger) */
+        case 0xf1: /* icebp, also called int1 */
             gen_svm_check_intercept(s, pc_start, SVM_EXIT_ICEBP);
-            gen_debug(s, pc_start - s->cs_base);
-            break;
+            gen_update_cc_op(s);
+            gen_jmp_im(s, s->pc - s->cs_base);
+#ifdef CONFIG_SYMBEX
+            gen_eob_event(s, 0, 0);
 #endif
+            gen_helper_icebp();
+            s->is_jmp = DISAS_TB_JUMP;
+            break;
         case 0xfa: /* cli */
             if (!s->vm86) {
                 if (s->cpl <= s->iopl) {
@@ -6911,7 +6915,7 @@ reswitch:
         case 0x134: /* sysenter */
             SET_TB_TYPE(TB_SYSENTER);
             /* For Intel SYSENTER is valid on 64-bit */
-            if (CODE64(s) && cpu_single_env->cpuid.cpuid_vendor1 != CPUID_VENDOR_INTEL_1)
+            if (CODE64(s) && s->env->cpuid.cpuid_vendor1 != CPUID_VENDOR_INTEL_1)
                 goto illegal_op;
             if (!s->pe) {
                 gen_exception(s, EXCP0D_GPF, pc_start - s->cs_base);
@@ -6929,7 +6933,7 @@ reswitch:
             break;
         case 0x135: /* sysexit */
             /* For Intel SYSEXIT is valid on 64-bit */
-            if (CODE64(s) && cpu_single_env->cpuid.cpuid_vendor1 != CPUID_VENDOR_INTEL_1)
+            if (CODE64(s) && s->env->cpuid.cpuid_vendor1 != CPUID_VENDOR_INTEL_1)
                 goto illegal_op;
             if (!s->pe) {
                 gen_exception(s, EXCP0D_GPF, pc_start - s->cs_base);
@@ -7697,22 +7701,35 @@ void optimize_flags_init(void) {
 #endif
 }
 
+/* S2E: upstream's gen_tb_start() and gen_tb_end() from accel/tcg/translator.c,
+   without the instruction count updates under CF_USE_ICOUNT. libcpu has no
+   icount mode, so that flag is never set. */
 static inline void gen_tb_start(TranslationBlock *tb) {
-    if (tb->cflags & CF_HAS_INTERRUPT_EXIT) {
-        TCGv_i32 exit_request;
+    uint32_t cflags = tb->cflags;
+    TCGv_i32 count = NULL;
 
+    if ((cflags & CF_USE_ICOUNT) || !(cflags & CF_NOIRQ)) {
+        count = tcg_temp_new_i32();
+        tcg_gen_ld_i32(count, tcg_env, offsetof(CPUState, neg.icount_decr.u32) - sizeof(CPUState));
+    }
+
+    /*
+     * Emit the check against icount_decr.u32 to see if we should exit
+     * unless we suppress the check with CF_NOIRQ. If we are using
+     * icount and have suppressed interruption the higher level code
+     * should have ensured we don't run more instructions than the
+     * budget.
+     */
+    if (cflags & CF_NOIRQ) {
+        tcg_ctx->exitreq_label = NULL;
+    } else {
         tcg_ctx->exitreq_label = gen_new_label();
-        exit_request = tcg_temp_new_i32();
-        tcg_gen_ld_i32(exit_request, tcg_env,
-                       (int) offsetof(ArchCPU, parent_obj.exit_request) - (int) offsetof(ArchCPU, env));
-
-        tcg_gen_brcondi_i32(TCG_COND_NE, exit_request, 0, tcg_ctx->exitreq_label);
+        tcg_gen_brcondi_i32(TCG_COND_LT, count, 0, tcg_ctx->exitreq_label);
     }
 }
 
 static inline void gen_tb_end(TranslationBlock *tb) {
-    if (tb->cflags & CF_HAS_INTERRUPT_EXIT) {
-        assert(tcg_ctx->exitreq_label);
+    if (tcg_ctx->exitreq_label) {
         gen_set_label(tcg_ctx->exitreq_label);
         tcg_gen_exit_tb(tb, TB_EXIT_REQUESTED);
     }
@@ -7720,7 +7737,7 @@ static inline void gen_tb_end(TranslationBlock *tb) {
 
 /* generate intermediate code in gen_opc_buf and gen_opparam_buf for
    basic block 'tb'.*/
-static inline void gen_intermediate_code_internal(CPUX86State *env, TranslationBlock *tb) {
+static inline void gen_intermediate_code_internal(CPUX86State *env, TranslationBlock *tb, int max_insns) {
     DisasContext dc1, *dc = &dc1;
     target_ulong pc_ptr, new_pc_ptr;
     CPUBreakpoint *bp;
@@ -7728,7 +7745,6 @@ static inline void gen_intermediate_code_internal(CPUX86State *env, TranslationB
     target_ulong pc_start;
     target_ulong cs_base;
     int num_insns;
-    int max_insns;
 
     /* generate intermediate code */
     pc_start = tb->pc;
@@ -7769,11 +7785,12 @@ static inline void gen_intermediate_code_internal(CPUX86State *env, TranslationB
     dc->code64 = (flags >> HF_CS64_SHIFT) & 1;
 #endif
     dc->flags = flags;
-    dc->jmp_opt = !(dc->tf || env_cpu(env)->singlestep_enabled || (flags & HF_INHIBIT_IRQ_MASK)
+    dc->jmp_opt =
+        !(dc->tf || env_cpu(env)->singlestep_enabled || (flags & HF_INHIBIT_IRQ_MASK) || (tb->cflags & CF_NO_GOTO_TB)
 #ifndef CONFIG_SOFTMMU
-                    || (flags & HF_SOFTMMU_MASK)
+          || (flags & HF_SOFTMMU_MASK)
 #endif
-    );
+        );
 
     cpu_T[0] = tcg_temp_new();
     cpu_T[1] = tcg_temp_new();
@@ -7792,9 +7809,6 @@ static inline void gen_intermediate_code_internal(CPUX86State *env, TranslationB
     dc->is_jmp = DISAS_NEXT;
     pc_ptr = pc_start;
     num_insns = 0;
-    max_insns = tb->cflags & CF_COUNT_MASK;
-    if (max_insns == 0)
-        max_insns = TCG_MAX_INSNS;
 
     gen_tb_start(tb);
 
@@ -7871,8 +7885,7 @@ static inline void gen_intermediate_code_internal(CPUX86State *env, TranslationB
         /* if irq were inhibited with HF_INHIBIT_IRQ_MASK, we clear
            the flag and abort the translation to give the irqs a
            change to be happen */
-        if (dc->tf || dc->singlestep_enabled || (flags & HF_INHIBIT_IRQ_MASK) ||
-            env_cpu(env)->translate_single_instruction) {
+        if (dc->tf || dc->singlestep_enabled || (flags & HF_INHIBIT_IRQ_MASK)) {
             gen_jmp_im(dc, pc_ptr - dc->cs_base);
 #ifdef CONFIG_SYMBEX
             gen_eob_event(dc, 1, pc_ptr - dc->cs_base);
@@ -7932,39 +7945,6 @@ static inline void gen_intermediate_code_internal(CPUX86State *env, TranslationB
 #endif
 }
 
-void gen_intermediate_code(CPUX86State *env, TranslationBlock *tb) {
-    gen_intermediate_code_internal(env, tb);
-}
-
-#ifdef CONFIG_SYMBEX
-void se_restore_state_to_opc(CPUX86State *env, TranslationBlock *tb, target_ulong pc, int cc_op, target_ulong next_pc) {
-    target_ulong newpc = pc - tb->cs_base;
-    env->eip = newpc;
-
-#ifdef ENABLE_PRECISE_EXCEPTION_DEBUGGING
-    assert(env->eip == env->precise_eip);
-#endif
-
-    if (cc_op != CC_OP_DYNAMIC) {
-        WR_cpu(env, cc_op, cc_op);
-    }
-}
-
-#endif
-
-void restore_state_to_opc(CPUX86State *env, TranslationBlock *tb, target_ulong *data) {
-    int cc_op = data[1];
-    env->eip = data[0] - tb->cs_base;
-
-    if (cc_op != CC_OP_DYNAMIC) {
-        env->cc_op = cc_op;
-    }
-
-    if (libcpu_loglevel_mask(CPU_LOG_EXEC)) {
-        libcpu_log("restored state: eip=%#" PRIx64 " cc_op=%#x", (uint64_t) env->eip, cc_op);
-    }
-}
-
-int restore_state_to_next_pc(CPUX86State *env, TranslationBlock *tb) {
-    abort();
+void gen_intermediate_code(CPUX86State *env, TranslationBlock *tb, int max_insns) {
+    gen_intermediate_code_internal(env, tb, max_insns);
 }

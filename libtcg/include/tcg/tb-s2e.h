@@ -1,5 +1,6 @@
 /// Copyright (C) 2003  Fabrice Bellard
-/// Copyright (C) 2016  Cyberhaven
+/// Copyright (C) 2010  Dependable Systems Laboratory, EPFL
+/// Copyright (C) 2016-2019  Cyberhaven
 /// Copyrights of all contributions belong to their respective owners.
 ///
 /// This library is free software; you can redistribute it and/or
@@ -15,34 +16,44 @@
 /// You should have received a copy of the GNU Library General Public
 /// License along with this library; if not, see <http://www.gnu.org/licenses/>.
 
-/* configure guarantees us that we have pthreads on any host except
- * mingw32, which doesn't support any of the user-only targets.
- * So we can simply assume we have pthread mutexes here.
- */
+/// @file
+/// Types that tcg/exec/translation-block.h needs and upstream's TCG does not
+/// provide: the S2E classification of translation blocks, and ram_addr_t, which
+/// upstream defines in system/ram_addr.h. libtcg cannot include libcpu, so
+/// libcpu takes ram_addr_t from here.
 
-#ifndef _LIBCPU_SPINLOCK_H_
-#define _LIBCPU_SPINLOCK_H_
+#ifndef S2E_TCG_TB_S2E_H
+#define S2E_TCG_TB_S2E_H
+
+#include <inttypes.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-typedef int spinlock_t;
-#define SPIN_LOCK_UNLOCKED 1
+typedef uintptr_t ram_addr_t;
+#define RAM_ADDR_MAX UINTPTR_MAX
+#define RAM_ADDR_FMT "%" PRIxPTR
 
-static inline void spin_lock(spinlock_t *lock) {
-    spinlock_t expected = SPIN_LOCK_UNLOCKED; // this variable will contain actual value after call
-    while (!__atomic_compare_exchange_n(lock, &expected, 0, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
-        expected = SPIN_LOCK_UNLOCKED;
-    }
-}
+enum ETranslationBlockType {
+    TB_DEFAULT = 0,
+    TB_JMP,
+    TB_JMP_IND,
+    TB_COND_JMP,
+    TB_COND_JMP_IND,
+    TB_CALL,
+    TB_CALL_IND,
+    TB_REP,
+    TB_RET,
+    TB_IRET,
+    TB_EXCP,
+    TB_SYSENTER,
+    TB_INTERRUPT
+};
 
-static inline void spin_unlock(spinlock_t *lock) {
-    __atomic_store_n(lock, SPIN_LOCK_UNLOCKED, __ATOMIC_SEQ_CST);
-}
-
-static inline void spin_destroy(spinlock_t *spin) {
-}
+#ifdef CONFIG_SYMBEX
+enum JumpType { JT_RET, JT_LRET };
+#endif
 
 #ifdef __cplusplus
 }

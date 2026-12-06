@@ -62,8 +62,25 @@ int libcpu_timer_expired(CPUTimer *timer_head, int64_t current_time);
 void libcpu_run_timers(CPUClock *clock);
 void libcpu_run_all_timers(void);
 
-/* Returns the number of nanoseconds until the next timer expires on any clock,
-   0 if a timer is already due, and -1 if there are no active timers. */
+/// Called when the next deadline of a clock may have changed, so that the
+/// caller of libcpu_run_all_timers() can wake up in time.
+/// @param opaque the argument given to libcpu_set_clock_notify()
+typedef void CPUClockNotifyCB(void *opaque);
+
+/// Sets the function that libcpu_clock_notify() calls for all clocks.
+/// @param cb the function, or NULL to remove it
+/// @param opaque the argument passed to @p cb
+void libcpu_set_clock_notify(CPUClockNotifyCB *cb, void *opaque);
+
+/// Calls the notification function of a clock, if there is one.
+/// @param clock the clock whose next deadline may have changed
+void libcpu_clock_notify(CPUClock *clock);
+
+/// Computes when the next timer expires on any clock. A delay on the virtual
+/// clock is multiplied by the clock scale factor, because the virtual clock
+/// runs that many times slower than the host clock.
+/// @return the number of host nanoseconds until the next timer expires,
+/// 0 if a timer is already due, or -1 if there are no active timers
 int64_t libcpu_get_next_timer_delay_ns(void);
 void init_clocks(void);
 
@@ -72,8 +89,7 @@ void cpu_enable_ticks(void);
 void cpu_disable_ticks(void);
 
 uint64_t cpu_get_tsc(void);
-extern uint64_t g_clock_start;
-extern uint64_t g_clock_offset;
+void cpu_set_tsc(uint64_t tsc);
 
 static inline CPUTimer *libcpu_new_timer_ms(CPUClock *clock, CPUTimerCB *cb, void *opaque) {
     return libcpu_new_timer(clock, SCALE_MS, cb, opaque);

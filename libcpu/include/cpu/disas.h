@@ -24,9 +24,9 @@
 extern "C" {
 #endif
 
-void host_disas(FILE *out, void *pc, size_t size);
+void host_disas(FILE *out, const void *pc, size_t size);
 
-void target_disas(void *env, FILE *out, target_ulong code, target_ulong size, int flags);
+void target_disas_range(void *env, FILE *out, target_ulong code, target_ulong size, int flags);
 
 typedef int (*fprintf_function_t)(FILE *f, const char *fmt, ...);
 int target_disas_ex(void *env, FILE *out, fprintf_function_t func, uintptr_t code, size_t size, int flags);

@@ -49,6 +49,12 @@ Examples:
 ## Comments and Documentation
 - Write accurate and concise comments. Conciseness does not mean loss of important information and should not make readability worse.
 - Comments are accurate first. Verify every claim a comment makes against the code it describes. A comment that promises behavior ("retried later", "cannot happen") must name the mechanism, and the mechanism must exist. Re-derive constants that carry units in their comment (a timeout "in seconds" computed in the wrong unit is a live bug the comment helps find).
+- A comment may only state what you checked by reading code in this session. This matters most for claims about code outside the commented function: callers, other modules, the translator, KLEE, upstream QEMU, or hardware. If you cannot verify a claim, leave it out.
+- Review findings and your own hypotheses are not facts. Trace a finding through the code before acting on it, and before repeating it in a comment, a commit message or a summary.
+- Do not list the callers of a function or describe other functions' behavior in its comment. Name the function that holds the explanation ("see breakpoint_handler()") instead. Such lists go stale when the callers change.
+- Prefer one reason per comment. Every extra claim is another thing that can be wrong.
+- Before handing over a change, reread every comment in the final diff against the final code. Earlier iterations of a change leave claims that no longer hold. Search for the names of functions or behaviors that the change removed.
+- After a scripted or partial edit of a comment, rewrap the whole paragraph.
 - When shortening or rewording a comment, every fact in the old text is either kept or consciously discarded as wrong.
 - Do not use "we" in comments. Be specific (e.g., the driver, the caller, etc.).
 - Do not overuse semicolons or em-dashes.
@@ -65,4 +71,14 @@ Examples:
 - You are writing technical documentation, not marketing material.
 - Some comments are functional and must keep their exact form: formatter on/off markers, and similar tool-consumed comments. Never restyle them.
 - Comments justify designs on technical grounds. They do not narrate history, compare against previous implementations, reference external documentation, or paraphrase the code.
+- An "S2E:" comment on a deviation from upstream states the technical reason for S2E's behavior. It does not describe what upstream does or does not do.
 - Use American English.
+
+## Changes to Upstream-Derived Code (libcpu, libtcg)
+- Behave like upstream QEMU by default. Deviate only where the bug being fixed requires it. Do not fix upstream bugs or add refinements beyond the bug without asking.
+- Before you change shared CPU state, list every path that reads or writes it, and check the change against each one: the guest instructions and helpers, interrupts and exceptions, halt, single step, CPU reset, the KVM ioctls that QEMU calls (KVM_SET_*, also in the middle of an instruction during an I/O exit), S2E forks and state switches, and helpers that run in KLEE.
+
+## S2E Execution States
+- The CPU state (all of CPUX86State, and CPUState before neg) belongs to each S2E state. Objects on the host heap are shared by all states. A pointer from saved state to a heap object goes stale when another state frees the object. A fork copies the state while it is active (S2EExecutionState::clone()), so the child's copy points to the parent's objects.
+- In S2EExecutor::doStateSwitch(), code that reads guest memory or the CPU caches must run after g_s2e_state points to the new state and its memory is restored.
+- Helpers in op_helper.c and cputlb.c also run as LLVM bitcode in KLEE. libs2e.so exports only the functions listed in libs2e/src/mapfile, so KLEE cannot look up other native functions by name. A native function that these helpers call must be registered with __DEFINE_EXT_FUNCTION in S2EExecutor.cpp.

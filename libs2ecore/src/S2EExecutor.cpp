@@ -282,8 +282,6 @@ S2EExecutor::S2EExecutor(S2E *s2e, TCGLLVMTranslator *translator)
 
     __DEFINE_EXT_VARIABLE(s2e_kill_state)
 
-    __DEFINE_EXT_FUNCTION(cpu_interrupt_handler)
-
     __DEFINE_EXT_FUNCTION(exit)
     __DEFINE_EXT_FUNCTION(fprintf)
     __DEFINE_EXT_FUNCTION(sprintf)
@@ -321,6 +319,7 @@ S2EExecutor::S2EExecutor(S2E *s2e, TCGLLVMTranslator *translator)
     __DEFINE_EXT_FUNCTION(cpu_abort)
     __DEFINE_EXT_FUNCTION(cpu_loop_exit)
     __DEFINE_EXT_FUNCTION(cpu_loop_exit_restore)
+    __DEFINE_EXT_FUNCTION(cpu_loop_exit_atomic)
     __DEFINE_EXT_FUNCTION(cpu_get_tsc)
     __DEFINE_EXT_FUNCTION(cpu_exit)
 
@@ -448,7 +447,7 @@ S2EExecutor::S2EExecutor(S2E *s2e, TCGLLVMTranslator *translator)
 }
 
 void S2EExecutor::flushTb() {
-    tb_flush(env); // release references to TB functions
+    tb_flush(env_cpu(env)); // release references to TB functions
 }
 
 S2EExecutor::~S2EExecutor() {
@@ -492,7 +491,6 @@ S2EExecutionState *S2EExecutor::createInitialState() {
     __DEFINE_EXT_OBJECT_RO(g_s2e)
     __DEFINE_EXT_OBJECT_RO(g_s2e_state)
 
-    __DEFINE_EXT_OBJECT_RO(cpu_single_env)
     __DEFINE_EXT_OBJECT_RO(loglevel)
     __DEFINE_EXT_OBJECT_RO(logfile)
     __DEFINE_EXT_OBJECT_RO_SYMB(parity_table)
@@ -702,8 +700,6 @@ void S2EExecutor::doLoadBalancing() {
 void S2EExecutor::stateSwitchTimerCallback(void *opaque) {
     S2EExecutor *c = (S2EExecutor *) opaque;
 
-    assert(env_cpu(env)->current_tb == nullptr);
-
     if (g_s2e_state) {
         c->doLoadBalancing();
         auto nextState = c->selectNextState(g_s2e_state);
@@ -775,6 +771,10 @@ void S2EExecutor::doStateSwitch(S2EExecutionStatePtr oldState, S2EExecutionState
         oldState->getTlb()->clearRamTlb();
 #endif
 
+        // libcpu's breakpoint and watchpoint objects are shared by all states.
+        // Only the active state has them, and the next state arms its own.
+        cpu_x86_free_hw_breakpoints(env);
+
         oldState->m_registers.saveConcreteState();
         oldState->m_active = false;
     }
@@ -811,6 +811,10 @@ void S2EExecutor::doStateSwitch(S2EExecutionStatePtr oldState, S2EExecutionState
         s2e_kvm_restore_device_state();
 
         newState->restoreSharedConcreteMemory();
+
+        // Inserting an instruction breakpoint reads the guest page tables, so the
+        // breakpoints are armed once the state and its memory are active.
+        cpu_x86_arm_hw_breakpoints(env);
     }
 
     s2e_kvm_end_state_switch();
@@ -820,8 +824,6 @@ void S2EExecutor::doStateSwitch(S2EExecutionStatePtr oldState, S2EExecutionState
     if (FlushTBsOnStateSwitch) {
         se_tb_safe_flush();
     }
-
-    assert(env_cpu(env)->current_tb == nullptr);
 
     g_se_disable_tlb_flush = 0;
 
@@ -1113,7 +1115,7 @@ uintptr_t S2EExecutor::executeTranslationBlock(S2EExecutionState *state, Transla
 
         if (executeKlee && !tb->llvm_function) {
             env_cpu(env)->generate_llvm = 1;
-            return 0;
+            return SE_TB_EXEC_DECLINED;
         }
 
         state->m_startSymbexAtPC = (uint64_t) -1;
@@ -1126,7 +1128,7 @@ uintptr_t S2EExecutor::executeTranslationBlock(S2EExecutionState *state, Transla
         if (state->m_toRunSymbolically.find(pair) != state->m_toRunSymbolically.end()) {
             if (!tb->llvm_function) {
                 env_cpu(env)->generate_llvm = 1;
-                return 0;
+                return SE_TB_EXEC_DECLINED;
             }
             state->m_toRunSymbolically.erase(pair);
         }
@@ -1144,7 +1146,7 @@ uintptr_t S2EExecutor::executeTranslationBlock(S2EExecutionState *state, Transla
 
     if (executeKlee && !tb->llvm_function) {
         env_cpu(env)->generate_llvm = 1;
-        return 0;
+        return SE_TB_EXEC_DECLINED;
     }
 
     if (executeKlee) {
@@ -1772,7 +1774,7 @@ void s2e_set_cc_op_eflags(struct CPUX86State *env1) {
 }
 
 void s2e_switch_to_symbolic(void *retaddr) {
-    cpu_restore_state(env, (uintptr_t) retaddr);
+    cpu_restore_state(env_cpu(env), (uintptr_t) retaddr);
     g_s2e_state->jumpToSymbolic();
 }
 

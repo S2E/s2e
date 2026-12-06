@@ -1,0 +1,11 @@
+test:
+    description: "Checks the debug exceptions of unaligned data breakpoints, mov ss and icebp"
+
+    targets:
+        - windows64-basic17-debug-exceptions.exe
+        - windows32-basic17-debug-exceptions.exe
+        - linux32-basic17-debug-exceptions
+        - linux64-basic17-debug-exceptions
+
+    build-options:
+        post-project-generation-script: fix-config.sh

@@ -49,11 +49,16 @@ def run_s2e(*args):
     return s2e
 
 
-def poll_recipes(s2e, directory):
-    while not s2e.poll():
+def poll_recipes(s2e, directory, timeout):
+    deadline = time.monotonic() + timeout
+    while s2e.poll() is None:
         print('Waiting for recipes...')
         if check_recipes(directory):
             return True
+
+        if time.monotonic() > deadline:
+            print('No recipes found after %d seconds' % timeout)
+            return False
 
         time.sleep(5)
 
@@ -87,7 +92,7 @@ def main():
 
     try:
         s2e = run_s2e('s2e', 'run', '-n', PROJECT_NAME)
-        recipes_ok = poll_recipes(s2e, s2e_last)
+        recipes_ok = poll_recipes(s2e, s2e_last, 25 * 60)
         s2e.terminate()
 
         try:

@@ -20,6 +20,7 @@
 
 #include "cpu.h"
 
+#include <cpu/accel/cpu-ops.h>
 #include <cpu/memdbg.h>
 
 ///
@@ -159,7 +160,7 @@ void cpu_state_reset(CPUX86State *env) {
 
     if (libcpu_loglevel_mask(CPU_LOG_RESET)) {
         libcpu_log("CPU Reset (CPU %d)\n", env_cpu(env)->cpu_index);
-        log_cpu_state(env, X86_DUMP_FPU | X86_DUMP_CCOP);
+        log_cpu_state(env_cpu(env), X86_DUMP_FPU | X86_DUMP_CCOP);
     }
 
     memset(env, 0, offsetof(CPUX86State, size));
@@ -326,7 +327,9 @@ done:
 #define DUMP_CODE_BYTES_TOTAL    50
 #define DUMP_CODE_BYTES_BACKWARD 20
 
-void cpu_dump_state(CPUX86State *env, FILE *f, fprintf_function cpu_fprintf, int flags) {
+void cpu_dump_state(CPUState *cpu, FILE *f, int flags) {
+    CPUX86State *env = cpu_env(cpu);
+    fprintf_function cpu_fprintf = fprintf;
     int eflags, i, nb;
     char cc_op_name[32];
     static const char *seg_name[6] = {"ES", "CS", "SS", "DS", "FS", "GS"};
@@ -484,7 +487,7 @@ void cpu_x86_set_a20(CPUX86State *env, int a20_state) {
 #endif
         /* if the cpu is currently executing code, we must unlink it and
            all the potentially executing TB */
-        cpu_interrupt(env, CPU_INTERRUPT_EXITTB);
+        cpu_interrupt(env_cpu(env), CPU_INTERRUPT_EXITTB);
 
         /* when a20 is changed, all the MMU mappings are invalid, so
            we must flush everything */
@@ -961,8 +964,10 @@ void hw_breakpoint_insert(CPUX86State *env, int index) {
         case 3:
             type = BP_CPU | BP_MEM_ACCESS;
         insert_wp:
-            err = cpu_watchpoint_insert(env, env->dr[index], hw_breakpoint_len(env->dr[7], index), type,
-                                        &env->cpu_watchpoint[index]);
+            if (hw_breakpoint_enabled(env->dr[7], index)) {
+                err = cpu_watchpoint_insert(env, env->dr[index], hw_breakpoint_len(env->dr[7], index), type,
+                                            &env->cpu_watchpoint[index]);
+            }
             break;
     }
     if (err)
@@ -974,8 +979,7 @@ void hw_breakpoint_remove(CPUX86State *env, int index) {
         return;
     switch (hw_breakpoint_type(env->dr[7], index)) {
         case 0:
-            if (hw_breakpoint_enabled(env->dr[7], index))
-                cpu_breakpoint_remove_by_ref(env, env->cpu_breakpoint[index]);
+            cpu_breakpoint_remove_by_ref(env, env->cpu_breakpoint[index]);
             break;
         case 1:
         case 3:
@@ -984,6 +988,49 @@ void hw_breakpoint_remove(CPUX86State *env, int index) {
         case 2:
             /* No support for I/O watchpoints yet */
             break;
+    }
+    env->cpu_breakpoint[index] = NULL;
+}
+
+/*
+ * S2E: frees the breakpoint and watchpoint objects that the debug registers
+ * armed. The slot pointers and watchpoint_hit keep their values, which
+ * cpu_x86_arm_hw_breakpoints() compares but does not dereference.
+ */
+void cpu_x86_free_hw_breakpoints(CPUX86State *env) {
+    cpu_breakpoint_remove_all(env, BP_CPU);
+    cpu_watchpoint_remove_all(env, BP_CPU);
+}
+
+/*
+ * S2E: arms the breakpoints and watchpoints that DR7 enables. The objects that
+ * the lists, the slots and watchpoint_hit point to may have been freed, so they
+ * are replaced without being read. A watchpoint hit that the CPU loop has not
+ * handled yet moves to the new watchpoint of the same slot.
+ */
+void cpu_x86_arm_hw_breakpoints(CPUX86State *env) {
+    CPUState *cs = env_cpu(env);
+    int hit_slot = -1;
+
+    for (int i = 0; i < 4; i++) {
+        if (cs->watchpoint_hit && env->cpu_watchpoint[i] == cs->watchpoint_hit) {
+            hit_slot = i;
+        }
+    }
+
+    QTAILQ_INIT(&cs->breakpoints);
+    QTAILQ_INIT(&cs->watchpoints);
+    cs->watchpoint_hit = NULL;
+    for (int i = 0; i < 4; i++) {
+        env->cpu_breakpoint[i] = NULL;
+    }
+    for (int i = 0; i < 4; i++) {
+        hw_breakpoint_insert(env, i);
+    }
+
+    if (hit_slot >= 0 && (hw_breakpoint_type(env->dr[7], hit_slot) & 1) && env->cpu_watchpoint[hit_slot]) {
+        cs->watchpoint_hit = env->cpu_watchpoint[hit_slot];
+        cs->watchpoint_hit->flags |= BP_WATCHPOINT_HIT;
     }
 }
 
@@ -1007,21 +1054,56 @@ int check_hw_breakpoints(CPUX86State *env, int force_dr6_update) {
     return hit_enabled;
 }
 
-static CPUDebugExcpHandler *prev_debug_excp_handler;
-
-static void breakpoint_handler(CPUX86State *env) {
+void breakpoint_handler(CPUState *cs) {
+    CPUX86State *env = cpu_env(cs);
     CPUBreakpoint *bp;
+    /*
+     * S2E: the DR6 bits of a #DB that waited for the last instruction to complete,
+     * see the HF_INHIBIT_IRQ_MASK case below. This function then runs through
+     * CPU_INTERRUPT_DEBUG, or before that instruction through an instruction
+     * breakpoint on it. In both cases it raises only the delayed #DB. An
+     * instruction breakpoint gets its own #DB when the CPU loop reaches it again.
+     */
+    target_ulong delayed_hits = env->delayed_db;
 
-    if (env_cpu(env)->watchpoint_hit) {
-        if (env_cpu(env)->watchpoint_hit->flags & BP_CPU) {
-            env_cpu(env)->watchpoint_hit = NULL;
-            if (check_hw_breakpoints(env, 0))
+    if (delayed_hits) {
+        env->delayed_db = 0;
+        cpu_reset_interrupt(cs, CPU_INTERRUPT_DEBUG);
+    }
+
+    if (cs->watchpoint_hit) {
+        if (cs->watchpoint_hit->flags & BP_CPU) {
+            target_ulong dr6 = env->dr[6];
+
+            cs->watchpoint_hit = NULL;
+            if (check_hw_breakpoints(env, 0)) {
+                /*
+                 * S2E: after mov ss or pop ss, the processor delays the #DB until
+                 * the next instruction completes, so that a stack switch made of mov
+                 * ss and mov esp cannot be interrupted. When that instruction is
+                 * syscall, sysenter or a software interrupt, the #DB arrives at the
+                 * first instruction of the handler. HF_INHIBIT_IRQ_MASK is set here
+                 * only if the instruction that just completed set it, because
+                 * gen_eob() clears the flag at the end of an instruction that starts
+                 * with it. Only mov ss, pop ss and sti set it, and sti does not
+                 * access memory. DR6 keeps its value until the #DB is raised. A data
+                 * breakpoint hit by the next instruction joins the delayed #DB.
+                 */
+                if (env->hflags & HF_INHIBIT_IRQ_MASK) {
+                    env->delayed_db = (env->dr[6] & 0xf) | delayed_hits;
+                    env->dr[6] = dr6;
+                    x86_cpu_delay_debug_excp(cs);
+                    cpu_loop_exit_noexc(cs);
+                }
+
+                env->dr[6] |= delayed_hits;
                 raise_exception(env, EXCP01_DB);
-            else
-                cpu_resume_from_signal(env, NULL);
+            } else if (!delayed_hits) {
+                cpu_loop_exit_noexc(cs);
+            }
         }
-    } else {
-        QTAILQ_FOREACH (bp, &env_cpu(env)->breakpoints, entry)
+    } else if (!delayed_hits) {
+        QTAILQ_FOREACH (bp, &cs->breakpoints, entry) {
             if (bp->pc == env->eip) {
                 if (bp->flags & BP_CPU) {
                     check_hw_breakpoints(env, 1);
@@ -1029,10 +1111,13 @@ static void breakpoint_handler(CPUX86State *env) {
                 }
                 break;
             }
+        }
     }
 
-    if (prev_debug_excp_handler) {
-        prev_debug_excp_handler(env);
+    /* S2E: raises the delayed #DB, see above. */
+    if (delayed_hits) {
+        env->dr[6] = (env->dr[6] & ~0xf) | delayed_hits;
+        raise_exception(env, EXCP01_DB);
     }
 }
 
@@ -1077,7 +1162,6 @@ int cpu_x86_get_descr_debug(CPUX86State *env, unsigned int selector, target_ulon
 
 CPUX86State *cpu_x86_init(const cpuid_t *cpuid) {
     CPUX86State *env;
-    static int inited;
 
     /* The env must be embedded in an ArchCPU so that the caches in CPUState
        are reachable at negative offsets from it; see cpu/state.h. */
@@ -1085,12 +1169,7 @@ CPUX86State *cpu_x86_init(const cpuid_t *cpuid) {
     env = &cpu->env;
     cpu_exec_init(env);
 
-    /* init various static tables used in TCG mode */
-    if (tcg_enabled() && !inited) {
-        inited = 1;
-        optimize_flags_init();
-        prev_debug_excp_handler = cpu_set_debug_excp_handler(breakpoint_handler);
-    }
+    tcg_exec_cpu_init(env_cpu(env));
 
     env->cpuid = *cpuid;
 
@@ -1116,8 +1195,4 @@ void do_cpu_init(CPUX86State *env1) {
 
 int cpu_is_bsp(CPUX86State *env) {
     return env_cpu(env)->cpu_index == 0;
-}
-
-const void *helper_lookup_tb_ptr(CPUArchState *env) {
-    abort();
 }

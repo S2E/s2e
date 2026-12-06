@@ -36,6 +36,7 @@
 #include "s2e-kvm.h"
 
 #include "FileDescriptorManager.h"
+#include "host_timer.h"
 #include "hw/vapic.h"
 #include "syscalls.h"
 #include "task_runner.h"
@@ -115,6 +116,25 @@ private:
     // came in after it left the cpu loop.
     std::atomic<bool> m_exit_requested = false;
 
+    // Set when m_exit_deadline may be out of date: a libcpu clock reported that its
+    // next deadline may have changed, or the exit timer expired. The helper thread
+    // of the exit timer sets it too.
+    std::atomic<bool> m_exit_deadline_stale = true;
+
+    // The host time of the next libcpu timer deadline, from the last call to arm_exit_timer.
+    // Computing it reads up to four host clocks. The cpu loop can exit and resume
+    // tens of thousands of times per second during symbolic execution, so it reuses
+    // this value until m_exit_deadline_stale is set.
+    int64_t m_exit_deadline = HostTimer::NO_DEADLINE;
+
+    // Ends the cpu loop when the next libcpu timer is due. libcpu timers have no
+    // host timer of their own, they only run between two calls to cpu_x86_exec.
+    HostTimer m_exit_timer;
+
+    // Set while coroutineFcn is inside cpu_x86_exec, including while the coroutine
+    // waits for the kvm client to handle an exit. The exit timer is armed only then.
+    bool m_in_cpu_loop = false;
+
     fsigc::connection m_onExit;
 
     static void setCpuSegment(SegmentCache *libcpu_seg, const kvm_segment *kvm_seg);
@@ -191,6 +211,8 @@ private:
     int continue_state_switch();
     void init_halt_fd();
     void wait_while_halted(int64_t delay);
+    void arm_exit_timer();
+    static void on_clock_notify(void *opaque);
     int interrupt(kvm_interrupt *interrupt);
     int nmi();
 

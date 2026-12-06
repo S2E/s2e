@@ -20,31 +20,15 @@
 
 #define __LIBCPU_TB_H__
 
+#include <stdbool.h>
+
 #include <cpu/se_libcpu_config.h>
 #include <cpu/types.h>
-#include <tcg/tb.h>
+#include <tcg/exec/translation-block.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-/* Page tracking code uses ram addresses in system mode, and virtual
-   addresses in userspace mode.  Define tb_page_addr_t to be an appropriate
-   type.  */
-typedef ram_addr_t tb_page_addr_t;
-
-typedef struct TranslationBlock TranslationBlock;
-
-#define TB_JMP_CACHE_BITS 12
-#define TB_JMP_CACHE_SIZE (1 << TB_JMP_CACHE_BITS)
-
-/* Only the bottom TB_JMP_PAGE_BITS of the jump cache hash bits vary for
-   addresses on the same page.  The top bits are the same.  This allows
-   TLB invalidation to quickly clear a subset of the hash table.  */
-#define TB_JMP_PAGE_BITS (TB_JMP_CACHE_BITS / 2)
-#define TB_JMP_PAGE_SIZE (1 << TB_JMP_PAGE_BITS)
-#define TB_JMP_ADDR_MASK (TB_JMP_PAGE_SIZE - 1)
-#define TB_JMP_PAGE_MASK (TB_JMP_CACHE_SIZE - TB_JMP_PAGE_SIZE)
 
 ///
 /// \brief tb_get_instruction_size returns the size of the guest machine
@@ -58,9 +42,15 @@ typedef struct TranslationBlock TranslationBlock;
 ///
 int tb_get_instruction_size(TranslationBlock *tb, uint64_t pc);
 
-void tb_free(TranslationBlock *tb);
-void tb_link_page(TranslationBlock *tb, tb_page_addr_t phys_pc, tb_page_addr_t phys_page2);
-void tb_phys_invalidate(TranslationBlock *tb, tb_page_addr_t page_addr);
+///
+/// \brief cpu_restore_state restores the CPU state of the guest instruction
+/// that was running at a host address inside generated code.
+///
+/// \param cpu the CPU to restore
+/// \param host_pc the host address
+/// \returns true if the state was restored, false if host_pc is not in generated code
+///
+bool cpu_restore_state(CPUState *cpu, uintptr_t host_pc);
 
 #ifdef __cplusplus
 }

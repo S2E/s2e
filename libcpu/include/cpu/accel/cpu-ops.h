@@ -14,22 +14,26 @@
 #error Can only include this header with TCG
 #endif
 
+#include <cpu/accel/tb-cpu-state.h>
 #include <cpu/common.h>
 #include <cpu/exec/memattrs.h>
 #include <cpu/exec/mmu-access-type.h>
-#include <cpu/exec/vaddr.h>
+#include <tcg/exec/vaddr.h>
 #include <tcg/tcg-memop.h>
 #include <tcg/tcg-mo.h>
 
+/* S2E: libcpu headers are also included from C++. */
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* S2E: libcpu's CPUState is hand-written (cpu/state.h) and only knows this
-   structure by name. TCGTBCPUState belongs to upstream's TB lookup, which is
-   not imported yet. */
+   structure by name. */
 struct CPUState;
 typedef struct CPUState CPUState;
 struct CPUTLBEntryFull;
 typedef struct CPUTLBEntryFull CPUTLBEntryFull;
 typedef struct TranslationBlock TranslationBlock;
-typedef struct TCGTBCPUState TCGTBCPUState;
 typedef struct TCGCPUOps TCGCPUOps;
 
 struct TCGCPUOps {
@@ -245,8 +249,10 @@ struct TCGCPUOps {
      * @do_unaligned_access: Callback for unaligned access handling
      * The callback must exit via raising an exception.
      */
-    G_NORETURN void (*do_unaligned_access)(CPUState *cpu, vaddr addr, MMUAccessType access_type, int mmu_idx,
-                                           uintptr_t retaddr);
+    /* S2E: G_NORETURN is [[noreturn]] in C++, which does not apply to
+       function pointers. G_NORETURN_FUNCPTR works in C and C++. */
+    G_NORETURN_FUNCPTR void (*do_unaligned_access)(CPUState *cpu, vaddr addr, MMUAccessType access_type, int mmu_idx,
+                                                   uintptr_t retaddr);
 
     /**
      * @adjust_watchpoint_address: hack for cpu_check_watchpoint (used by ARM)
@@ -312,5 +318,9 @@ int cpu_watchpoint_address_matches(CPUState *cpu, vaddr addr, vaddr len);
  */
 vaddr cpu_pointer_wrap_notreached(CPUState *, int, vaddr, vaddr);
 vaddr cpu_pointer_wrap_uint32(CPUState *, int, vaddr, vaddr);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* TCG_CPU_OPS_H */
