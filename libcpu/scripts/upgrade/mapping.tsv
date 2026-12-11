@@ -38,3 +38,5 @@ src/accel/tb-internal.h	accel/tcg/tb-internal.h
 src/accel/internal-common.h	accel/tcg/internal-common.h
 include/cpu/exec/tb-flush.h	include/exec/tb-flush.h
 include/cpu/accel/cpu-loop.h	include/accel/tcg/cpu-loop.h
+src/accel/translator.c	accel/tcg/translator.c
+include/cpu/exec/translator.h	include/exec/translator.h
