@@ -66,7 +66,6 @@ typedef struct CPUX86State {
     target_ulong regs[CPU_NB_REGS];
 
     /* emulator internal eflags handling */
-    /* The order must match _M_CC_*** constants in helper.h */
     uint32_t cc_op;
     target_ulong cc_src;
     target_ulong cc_dst;

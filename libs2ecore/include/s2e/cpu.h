@@ -35,7 +35,6 @@
 #define __S2E_CPU_H__
 
 #include <cpu/i386/cpu.h>
-#include <cpu/i386/helper.h>
 #include <cpu/exec.h>
 #include <cpu/cpu-common.h>
 #include <libcpu-compiler.h>
