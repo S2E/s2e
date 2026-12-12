@@ -911,7 +911,7 @@ void BaseInstructions::handleBuiltInOps(S2EExecutionState *state, uint64_t opcod
             state->regs()->write(CPU_OFFSET(cc_op), val);
             state->regs()->write(CPU_OFFSET(cc_src), val);
             state->regs()->write(CPU_OFFSET(cc_dst), val);
-            state->regs()->write(CPU_OFFSET(cc_tmp), val);
+            state->regs()->write(CPU_OFFSET(cc_src2), val);
         } break;
 
         case BASE_S2E_FORK_COUNT: { /* s2e_fork */

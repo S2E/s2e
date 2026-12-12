@@ -117,7 +117,8 @@ extern "C" {
 #define VIP_MASK        0x00100000
 #define ID_MASK         0x00200000
 
-/* mflags - mode and control part of eflags */
+/* CFLAGS_MASK: the arithmetic flags.
+   MFLAGS_MASK: the bits of EFLAGS that env->eflags holds. */
 #define CFLAGS_MASK (CC_O | CC_S | CC_Z | CC_A | CC_P | CC_C)
 #define MFLAGS_MASK ~(CC_O | CC_S | CC_Z | CC_A | CC_P | CC_C | DF_MASK)
 

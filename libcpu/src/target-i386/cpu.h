@@ -260,7 +260,7 @@ static inline void cpu_x86_load_seg_cache(CPUX86State *env, int seg_reg, unsigne
         new_hflags = (env->segs[R_SS].flags & DESC_B_MASK) >> (DESC_B_SHIFT - HF_SS32_SHIFT);
         if (env->hflags & HF_CS64_MASK) {
             /* zero base assumed for DS, ES and SS in long mode */
-        } else if (!(env->cr[0] & CR0_PE_MASK) || (env->mflags & VM_MASK) || !(env->hflags & HF_CS32_MASK)) {
+        } else if (!(env->cr[0] & CR0_PE_MASK) || (env->eflags & VM_MASK) || !(env->hflags & HF_CS32_MASK)) {
             /* XXX: try to avoid this test. The problem comes from the
                fact that is real mode or vm86 mode we only modify the
                'base' and 'selector' fields of the segment cache to go
@@ -392,15 +392,15 @@ static inline int hw_breakpoint_len(unsigned long dr7, int index) {
 #define EDI      (RR_cpu(env, regs[R_EDI]))
 #define EDI_W(v) (WR_cpu(env, regs[R_EDI], v))
 
-#define CC_SRC (RR_cpu(env, cc_src))
-#define CC_DST (RR_cpu(env, cc_dst))
-#define CC_OP  (RR_cpu(env, cc_op))
-#define CC_TMP (RR_cpu(env, cc_tmp))
+#define CC_SRC  (RR_cpu(env, cc_src))
+#define CC_DST  (RR_cpu(env, cc_dst))
+#define CC_OP   (RR_cpu(env, cc_op))
+#define CC_SRC2 (RR_cpu(env, cc_src2))
 
-#define CC_SRC_W(v) (WR_cpu(env, cc_src, v))
-#define CC_DST_W(v) (WR_cpu(env, cc_dst, v))
-#define CC_OP_W(v)  (WR_cpu(env, cc_op, v))
-#define CC_TMP_W(v) (WR_cpu(env, cc_tmp, v))
+#define CC_SRC_W(v)  (WR_cpu(env, cc_src, v))
+#define CC_DST_W(v)  (WR_cpu(env, cc_dst, v))
+#define CC_OP_W(v)   (WR_cpu(env, cc_op, v))
+#define CC_SRC2_W(v) (WR_cpu(env, cc_src2, v))
 
 #define FPSTT      (RR_cpu(env, fpstt))
 #define FPSTT_W(v) (WR_cpu(env, fpstt, v))

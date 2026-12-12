@@ -61,7 +61,7 @@ static bool se_interrupt_window_opened(CPUState *cpu) {
 
     /* A pending CPU_INTERRUPT_DEBUG is handled first, so that a delayed #DB (see
        breakpoint_handler()) does not stay pending while the KVM client runs. */
-    if (env->kvm_request_interrupt_window && (env->mflags & IF_MASK) && !(env->hflags & HF_INHIBIT_IRQ_MASK) &&
+    if (env->kvm_request_interrupt_window && (env->eflags & IF_MASK) && !(env->hflags & HF_INHIBIT_IRQ_MASK) &&
         !cpu_test_interrupt(cpu, CPU_INTERRUPT_DEBUG)) {
         env->kvm_request_interrupt_window = 0;
         return true;
@@ -106,7 +106,7 @@ static uintptr_t se_tb_exec(CPUState *cpu, TranslationBlock *tb) {
 
     libcpu_log_mask(CPU_LOG_EXEC, "se_tb_exec cs:eip=%#lx:%#lx e=%#lx fl=%lx riw=%d\n",
                     (uint64_t) env->segs[R_CS].selector, (uint64_t) env->eip, (uint64_t) env->eip + tb->size,
-                    (uint64_t) env->mflags, env->kvm_request_interrupt_window);
+                    (uint64_t) env->eflags, env->kvm_request_interrupt_window);
 
     if (libcpu_log_enabled() && libcpu_loglevel_mask(CPU_LOG_EXEC)) {
         dump_regs(env, 1);

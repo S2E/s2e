@@ -185,7 +185,7 @@ int VCPU::setRegisters(kvm_regs *regs) {
         // It should be OK to skip these because the KVM client usually writes
         // back the value it has just read when KVM_RUN exits. That value
         // is already stored in the CPU state of the symbex engine.
-        assert(regs->rflags == m_env->mflags);
+        assert(regs->rflags == m_env->eflags);
     } else {
         cpu_set_eflags(m_env, regs->rflags);
     }
@@ -368,7 +368,7 @@ int VCPU::getRegisters(kvm_regs *regs) {
         fprintf(stderr, "warning: kvm asking cpu state while handling io\n");
         // We must at least give the system flags to the KVM client, which
         // may use them to compute the segment registers.
-        regs->rflags = m_env->mflags;
+        regs->rflags = m_env->eflags;
     }
 
     return 0;
@@ -490,7 +490,7 @@ void VCPU::get8086Segment(kvm_segment *kvm_seg, const SegmentCache *libcpu_seg) 
 int VCPU::getSystemRegisters(kvm_sregs *sregs) {
     // XXX: what about the interrupt bitmap?
 
-    if (m_env->mflags & VM_MASK) {
+    if (m_env->eflags & VM_MASK) {
         get8086Segment(&sregs->cs, &m_env->segs[R_CS]);
         get8086Segment(&sregs->ds, &m_env->segs[R_DS]);
         get8086Segment(&sregs->es, &m_env->segs[R_ES]);
@@ -589,7 +589,7 @@ static void check_client_segment(const char *name, const kvm_segment &client, co
 void VCPU::check_registers(const kvm_regs *regs) const {
     // The other registers may be symbolic, the client does not have them
     check_client_value("rip", 0, regs->rip, m_env->eip);
-    check_client_value("rflags", 0, regs->rflags, m_env->mflags);
+    check_client_value("rflags", 0, regs->rflags, m_env->eflags);
 }
 
 void VCPU::check_system_registers(const kvm_sregs *sregs) {

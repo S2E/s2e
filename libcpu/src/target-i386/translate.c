@@ -71,7 +71,7 @@
 // #define MACRO_TEST   1
 
 /* global register indexes */
-static TCGv cpu_A0, cpu_cc_src, cpu_cc_dst, cpu_cc_tmp;
+static TCGv cpu_A0, cpu_cc_src, cpu_cc_dst, cpu_cc_src2;
 static TCGv_i32 cpu_cc_op;
 static TCGv cpu_regs[CPU_NB_REGS];
 /* local temps */
@@ -1881,9 +1881,9 @@ static void gen_rotc_rm_T1(DisasContext *s, int ot, int op1, int is_right) {
 
     /* update eflags */
     label1 = gen_new_label();
-    tcg_gen_brcondi_tl(TCG_COND_EQ, cpu_cc_tmp, -1, label1);
+    tcg_gen_brcondi_tl(TCG_COND_EQ, cpu_cc_src2, -1, label1);
 
-    tcg_gen_mov_tl(cpu_cc_src, cpu_cc_tmp);
+    tcg_gen_mov_tl(cpu_cc_src, cpu_cc_src2);
     tcg_gen_discard_tl(cpu_cc_dst);
     tcg_gen_movi_i32(cpu_cc_op, CC_OP_EFLAGS);
 
@@ -7683,7 +7683,7 @@ void optimize_flags_init(void) {
     cpu_cc_op = tcg_global_mem_new_i32(tcg_env, offsetof(CPUX86State, cc_op), "cc_op");
     cpu_cc_src = tcg_global_mem_new(tcg_env, offsetof(CPUX86State, cc_src), "cc_src");
     cpu_cc_dst = tcg_global_mem_new(tcg_env, offsetof(CPUX86State, cc_dst), "cc_dst");
-    cpu_cc_tmp = tcg_global_mem_new(tcg_env, offsetof(CPUX86State, cc_tmp), "cc_tmp");
+    cpu_cc_src2 = tcg_global_mem_new(tcg_env, offsetof(CPUX86State, cc_src2), "cc_src2");
 
 #ifdef TARGET_X86_64
     cpu_regs[R_EAX] = tcg_global_mem_new_i64(tcg_env, offsetof(CPUX86State, regs[R_EAX]), "rax");

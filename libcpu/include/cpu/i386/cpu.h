@@ -70,7 +70,7 @@ typedef struct CPUX86State {
     target_ulong cc_op; /* target_ulong for uniform alignment */
     target_ulong cc_src;
     target_ulong cc_dst;
-    target_ulong cc_tmp; /* temporary for rcr/rcl */
+    target_ulong cc_src2; /* temporary for rcr/rcl */
 
     /* FPU state */
     unsigned int fpstt; /* top of stack index */
@@ -95,7 +95,7 @@ typedef struct CPUX86State {
     target_ulong eip;
 
     int32_t df;          /* D flag : 1 if D = 0, -1 if D = 1 */
-    target_ulong mflags; /* Mode and control flags from eflags */
+    target_ulong eflags; /* EFLAGS without the bits of CFLAGS_MASK and DF */
 
     uint32_t hflags;  /* TB flags, see HF_xxx constants. These flags
                          are known at translation time. */
@@ -217,7 +217,7 @@ CPUX86State *cpu_x86_init(const cpuid_t *cpuid);
 int cpu_x86_exec(CPUX86State *s);
 
 static inline bool cpu_has_work(CPUX86State *env) {
-    return ((env_cpu(env)->interrupt_request & CPU_INTERRUPT_HARD) && (env->mflags & IF_MASK)) ||
+    return ((env_cpu(env)->interrupt_request & CPU_INTERRUPT_HARD) && (env->eflags & IF_MASK)) ||
            (env_cpu(env)->interrupt_request &
             (CPU_INTERRUPT_NMI | CPU_INTERRUPT_INIT | CPU_INTERRUPT_SIPI | CPU_INTERRUPT_MCE));
 }

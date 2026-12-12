@@ -55,8 +55,8 @@ uint32_t cpu_compute_hflags(const CPUX86State *env) {
     /* Update CPL */
     hflags |= (env->segs[R_CS].flags >> DESC_DPL_SHIFT) & HF_CPL_MASK;
 
-    /* Update from mflags */
-    hflags |= env->mflags & (HF_TF_MASK | HF_IOPL_MASK | HF_VM_MASK);
+    /* Update from eflags */
+    hflags |= env->eflags & (HF_TF_MASK | HF_IOPL_MASK | HF_VM_MASK);
 
     if (env->efer & MSR_EFER_LMA) {
         hflags |= HF_LMA_MASK;
@@ -79,7 +79,7 @@ uint32_t cpu_compute_hflags(const CPUX86State *env) {
 
     if (hflags & HF_CS64_MASK) {
         /* zero base assumed for DS, ES and SS in long mode */
-    } else if (!(env->cr[0] & CR0_PE_MASK) || (env->mflags & VM_MASK) || !(hflags & HF_CS32_MASK)) {
+    } else if (!(env->cr[0] & CR0_PE_MASK) || (env->eflags & VM_MASK) || !(hflags & HF_CS32_MASK)) {
         /* XXX: try to avoid this test. The problem comes from the
                    fact that is real mode or vm86 mode we only modify the
                    'base' and 'selector' fields of the segment cache to go
@@ -204,7 +204,7 @@ void cpu_state_reset(CPUX86State *env) {
 
     WR_cpu(env, cc_op, CC_OP_EFLAGS);
     WR_cpu(env, cc_src, 0);
-    env->mflags = 0;
+    env->eflags = 0;
     env->df = 1;
     // WR_cpu(env, eflags, 0x2);
 

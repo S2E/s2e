@@ -1644,7 +1644,7 @@ void S2EExecutor::terminateState(ExecutionStatePtr s) {
 inline void S2EExecutor::setCCOpEflags(S2EExecutionState *state) {
     uint32_t cc_op = 0;
 
-    // Check wether any of cc_op, cc_src, cc_dst or cc_tmp are symbolic
+    // Check wether any of cc_op, cc_src, cc_dst or cc_src2 are symbolic
     if (state->m_registers.flagsRegistersAreSymbolic() || m_executeAlwaysKlee) {
         // call set_cc_op_eflags only if cc_op is symbolic or cc_op != CC_OP_EFLAGS
         bool ok = state->regs()->read(CPU_OFFSET(cc_op), &cc_op, sizeof(cc_op), false);

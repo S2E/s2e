@@ -22,7 +22,7 @@
 #define _M_CC_OP  (1 << 1)
 #define _M_CC_SRC (1 << 2)
 #define _M_CC_DST (1 << 3)
-#define _M_CC_TMP (1 << 4)
+#define _M_CC_SRC2 (1 << 4)
 #define _M_EAX    (1 << 5)
 #define _M_ECX    (1 << 6)
 #define _M_EDX    (1 << 7)

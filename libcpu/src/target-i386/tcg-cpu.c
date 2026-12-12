@@ -33,7 +33,7 @@ static TCGTBCPUState x86_get_tb_cpu_state(CPUState *cs) {
 
     return (TCGTBCPUState) {
         .pc = pc,
-        .flags = env->hflags | (env->mflags & (IOPL_MASK | TF_MASK | RF_MASK | VM_MASK)),
+        .flags = env->hflags | (env->eflags & (IOPL_MASK | TF_MASK | RF_MASK | VM_MASK)),
         .cs_base = cs_base,
     };
 }
@@ -73,7 +73,7 @@ static void x86_cpu_exec_exit(CPUState *cs) {
     WR_cpu(env, cc_op, CC_OP_EFLAGS);
 
     /* This mask corresponds to bits that must be 0 in eflags */
-    assert(((env->mflags | env->cc_src) & 0xffc08028) == 0);
+    assert(((env->eflags | env->cc_src) & 0xffc08028) == 0);
 #endif
 }
 
@@ -87,8 +87,8 @@ static bool x86_cpu_exec_interrupt(CPUState *cs, int interrupt_request) {
     CPUX86State *env = cpu_env(cs);
     bool has_interrupt = false;
 
-    libcpu_log_mask(CPU_LOG_INT, "  process_interrupt intrq=%#x mflags=%#lx hf1=%#x hf2=%#x\n", interrupt_request,
-                    (uint64_t) env->mflags, env->hflags, env->hflags2);
+    libcpu_log_mask(CPU_LOG_INT, "  process_interrupt intrq=%#x eflags=%#lx hf1=%#x hf2=%#x\n", interrupt_request,
+                    (uint64_t) env->eflags, env->hflags, env->hflags2);
 
     if (interrupt_request & CPU_INTERRUPT_SIPI) {
         perror("Not implemented");
@@ -110,7 +110,7 @@ static bool x86_cpu_exec_interrupt(CPUState *cs, int interrupt_request) {
         } else if ((interrupt_request & CPU_INTERRUPT_HARD) &&
                    (((env->hflags2 & HF2_VINTR_MASK) && (env->hflags2 & HF2_HIF_MASK)) ||
                     (!(env->hflags2 & HF2_VINTR_MASK) &&
-                     (env->mflags & IF_MASK && !(env->hflags & HF_INHIBIT_IRQ_MASK))))) {
+                     (env->eflags & IF_MASK && !(env->hflags & HF_INHIBIT_IRQ_MASK))))) {
             int intno;
 
             svm_check_intercept(env, SVM_EXIT_INTR);
@@ -128,7 +128,7 @@ static bool x86_cpu_exec_interrupt(CPUState *cs, int interrupt_request) {
             }
 
             has_interrupt = true;
-        } else if ((interrupt_request & CPU_INTERRUPT_VIRQ) && (env->mflags & IF_MASK) &&
+        } else if ((interrupt_request & CPU_INTERRUPT_VIRQ) && (env->eflags & IF_MASK) &&
                    !(env->hflags & HF_INHIBIT_IRQ_MASK)) {
             int intno;
             /* FIXME: this should respect TPR */
@@ -172,7 +172,7 @@ void x86_cpu_delay_debug_excp(CPUState *cs) {
 
 /* The RF flag disables all architectural breakpoints. */
 static bool x86_debug_check_breakpoint(CPUState *cs) {
-    return !(cpu_env(cs)->mflags & RF_MASK);
+    return !(cpu_env(cs)->eflags & RF_MASK);
 }
 
 static int x86_cpu_mmu_index(CPUState *cs, bool ifetch) {

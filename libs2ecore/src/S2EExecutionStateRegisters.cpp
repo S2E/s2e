@@ -169,7 +169,7 @@ bool S2EExecutionStateRegisters::flagsRegistersAreSymbolic() const {
         return true;
     }
 
-    if (!m_symbolicRegs->isConcrete(offsetof(CPUX86State, cc_tmp), sizeof(env->cc_tmp) * 8)) {
+    if (!m_symbolicRegs->isConcrete(offsetof(CPUX86State, cc_src2), sizeof(env->cc_src2) * 8)) {
         return true;
     }
 
@@ -178,7 +178,7 @@ bool S2EExecutionStateRegisters::flagsRegistersAreSymbolic() const {
 
 bool S2EExecutionStateRegisters::readSymbolicRegion(unsigned offset, void *_buf, unsigned size, bool concretize) const {
     static const char *regNames[] = {"eax", "ecx", "edx",   "ebx",    "esp",    "ebp",
-                                     "esi", "edi", "cc_op", "cc_src", "cc_dst", "cc_tmp"};
+                                     "esi", "edi", "cc_op", "cc_src", "cc_dst", "cc_src2"};
     assert(*m_active);
     // assert(((uint64_t) env) == s_symbolicRegs->address);
     assert(offset + size <= CPU_OFFSET(eip));

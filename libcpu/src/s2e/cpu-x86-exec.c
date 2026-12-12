@@ -32,7 +32,7 @@ int cpu_x86_exec(CPUX86State *env) {
     CPUState *cpu = env_cpu(env);
     int ret;
 
-    libcpu_log_mask(CPU_LOG_EXEC, "cpu_loop enter mflags=%#lx hf1=%#x hf2=%#x\n", (uint64_t) env->mflags, env->hflags,
+    libcpu_log_mask(CPU_LOG_EXEC, "cpu_loop enter eflags=%#lx hf1=%#x hf2=%#x\n", (uint64_t) env->eflags, env->hflags,
                     env->hflags2);
 
     for (;;) {

@@ -189,7 +189,7 @@ bool MergingSearcher::mergeEnd(S2EExecutionState *state, bool skipOpcode, bool c
         state->regs()->write(CPU_OFFSET(cc_op), 0);
         state->regs()->write(CPU_OFFSET(cc_src), 0);
         state->regs()->write(CPU_OFFSET(cc_dst), 0);
-        state->regs()->write(CPU_OFFSET(cc_tmp), 0);
+        state->regs()->write(CPU_OFFSET(cc_src2), 0);
     }
 
     if (!mergePool.firstState) {
