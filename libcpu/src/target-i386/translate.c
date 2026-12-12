@@ -7765,10 +7765,15 @@ static inline void gen_tb_end(TranslationBlock *tb) {
 /*
  * Translates the instruction at pc_start and returns the address of the next one.
  * An instruction longer than 15 bytes raises #GP (see advance_pc()). The decoder
- * emits ops while it reads the instruction, so they are removed first.
+ * emits ops and sets the type of the TB while it reads the instruction, so both
+ * are undone first.
  */
 static target_ulong translate_insn(DisasContext *s, target_ulong pc_start) {
     int orig_cc_op = s->cc_op;
+#ifdef CONFIG_SYMBEX
+    enum ETranslationBlockType orig_tb_type = s->base.tb->se_tb_type;
+    uint64_t orig_tb_call_eip = s->base.tb->se_tb_call_eip;
+#endif
     TCGOp *insn_start;
 
     // This is required for precise pc generation. The trailing zero pads out
@@ -7783,6 +7788,10 @@ static target_ulong translate_insn(DisasContext *s, target_ulong pc_start) {
         case 1:
             tcg_remove_ops_after(insn_start);
             s->cc_op = orig_cc_op;
+#ifdef CONFIG_SYMBEX
+            s->base.tb->se_tb_type = orig_tb_type;
+            s->base.tb->se_tb_call_eip = orig_tb_call_eip;
+#endif
             gen_exception(s, EXCP0D_GPF, pc_start - s->cs_base);
             return s->pc;
         default:
