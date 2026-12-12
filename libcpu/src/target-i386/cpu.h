@@ -443,6 +443,7 @@ static inline int hw_breakpoint_len(unsigned long dr7, int index) {
 
 /* translate.c */
 void optimize_flags_init(void);
+void x86_translate_code(CPUState *cpu, TranslationBlock *tb, int *max_insns, vaddr pc, void *host_pc);
 
 #include "cpu-all.h"
 #include "svm.h"

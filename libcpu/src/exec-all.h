@@ -40,8 +40,6 @@
 
 #define OPPARAM_BUF_SIZE (OPC_BUF_SIZE * MAX_OPC_PARAM)
 
-void gen_intermediate_code(CPUArchState *env, struct TranslationBlock *tb, int max_insns);
-
 void tcg_exec_cpu_init(CPUState *cpu);
 void cpu_exec_init(CPUArchState *env);
 int page_unprotect(target_ulong address, uintptr_t pc, void *puc);

@@ -140,7 +140,6 @@ typedef struct DisasContext {
 #endif
     CPUX86State *env;
     // enum ETranslationBlockType tb_type;
-    target_ulong insn_pc; /* pc of the first byte of the current instruction */
     sigjmp_buf jmpbuf;
 } DisasContext;
 
@@ -155,12 +154,13 @@ typedef struct DisasContext {
 #define X86_MAX_INSN_LENGTH 15
 
 static inline int cur_insn_len(DisasContext *s) {
-    return s->pc - s->insn_pc;
+    return s->pc - s->base.pc_next;
 }
 
-/* S2E: upstream's advance_pc() from decode-new.c.inc, without the check for an
-   instruction that crosses into the second page of the TB. translate_insn()
-   catches the longjmp. */
+/* S2E: upstream's advance_pc() from decode-new.c.inc, with no check for a later
+   instruction of the TB that reaches its second page. Ending the TB before such
+   an instruction would mean undoing what the QEMU 1.0 decoder and the S2E events
+   did for it. i386_tr_translate_insn() catches the longjmp. */
 static uint64_t advance_pc(CPUX86State *env, DisasContext *s, int num_bytes) {
     uint64_t pc = s->pc;
 
@@ -172,7 +172,7 @@ static uint64_t advance_pc(CPUX86State *env, DisasContext *s, int num_bytes) {
          * This can happen even if the operand is only one byte long!
          */
         if (((s->pc - 1) ^ (pc - 1)) & TARGET_PAGE_MASK) {
-            (void) cpu_ldub_code(env, (s->pc - 1) & TARGET_PAGE_MASK);
+            (void) translator_ldub(env, &s->base, (s->pc - 1) & TARGET_PAGE_MASK);
         }
         siglongjmp(s->jmpbuf, 1);
     }
@@ -181,21 +181,21 @@ static uint64_t advance_pc(CPUX86State *env, DisasContext *s, int num_bytes) {
 }
 
 static inline uint8_t x86_ldub_code(CPUX86State *env, DisasContext *s) {
-    return cpu_ldub_code(env, advance_pc(env, s, 1));
+    return translator_ldub(env, &s->base, advance_pc(env, s, 1));
 }
 
 static inline uint16_t x86_lduw_code(CPUX86State *env, DisasContext *s) {
-    return cpu_lduw_code(env, advance_pc(env, s, 2));
+    return translator_lduw_end(env, &s->base, advance_pc(env, s, 2), MO_LE);
 }
 
 static inline uint32_t x86_ldl_code(CPUX86State *env, DisasContext *s) {
-    return cpu_ldl_code(env, advance_pc(env, s, 4));
+    return translator_ldl_end(env, &s->base, advance_pc(env, s, 4), MO_LE);
 }
 
 /* S2E: also defined for i386, because the S2E instruction (0x0f 0x3f) has an
    8-byte operand. */
 static inline uint64_t x86_ldq_code(CPUX86State *env, DisasContext *s) {
-    return cpu_ldq_code(env, advance_pc(env, s, 8));
+    return translator_ldq_end(env, &s->base, advance_pc(env, s, 8), MO_LE);
 }
 
 #ifdef CONFIG_SYMBEX
@@ -2273,7 +2273,8 @@ static void gen_nop_modrm(DisasContext *s, int modrm) {
             base = (code & 7);
         }
 
-        /* The displacement is read, so that the instruction length counts it. */
+        /* The displacement is read, so that the TB records its page and the
+           instruction length counts it. */
         switch (mod) {
             case 0:
                 if (base == 5) {
@@ -2776,17 +2777,6 @@ static void gen_interrupt(DisasContext *s, int intno, target_ulong cur_eip, targ
     gen_eob_event(s, 0, 0);
 #endif
     gen_helper_raise_interrupt(tcg_constant_i32(intno), tcg_constant_i32(next_eip - cur_eip));
-    s->base.is_jmp = DISAS_NORETURN;
-}
-
-static void gen_debug(DisasContext *s, target_ulong cur_eip) {
-    if (s->cc_op != CC_OP_DYNAMIC)
-        gen_op_set_cc_op(s->cc_op);
-    gen_jmp_im(s, cur_eip);
-#ifdef CONFIG_SYMBEX
-    gen_eob_event(s, 0, 0);
-#endif
-    gen_helper_debug();
     s->base.is_jmp = DISAS_NORETURN;
 }
 
@@ -7728,94 +7718,10 @@ void optimize_flags_init(void) {
 #endif
 }
 
-/* S2E: upstream's gen_tb_start() and gen_tb_end() from accel/tcg/translator.c,
-   without the instruction count updates under CF_USE_ICOUNT. libcpu has no
-   icount mode, so that flag is never set. */
-static inline void gen_tb_start(TranslationBlock *tb) {
-    uint32_t cflags = tb->cflags;
-    TCGv_i32 count = NULL;
-
-    if ((cflags & CF_USE_ICOUNT) || !(cflags & CF_NOIRQ)) {
-        count = tcg_temp_new_i32();
-        tcg_gen_ld_i32(count, tcg_env, offsetof(CPUState, neg.icount_decr.u32) - sizeof(CPUState));
-    }
-
-    /*
-     * Emit the check against icount_decr.u32 to see if we should exit
-     * unless we suppress the check with CF_NOIRQ. If we are using
-     * icount and have suppressed interruption the higher level code
-     * should have ensured we don't run more instructions than the
-     * budget.
-     */
-    if (cflags & CF_NOIRQ) {
-        tcg_ctx->exitreq_label = NULL;
-    } else {
-        tcg_ctx->exitreq_label = gen_new_label();
-        tcg_gen_brcondi_i32(TCG_COND_LT, count, 0, tcg_ctx->exitreq_label);
-    }
-}
-
-static inline void gen_tb_end(TranslationBlock *tb) {
-    if (tcg_ctx->exitreq_label) {
-        gen_set_label(tcg_ctx->exitreq_label);
-        tcg_gen_exit_tb(tb, TB_EXIT_REQUESTED);
-    }
-}
-
-/*
- * Translates the instruction at pc_start and returns the address of the next one.
- * An instruction longer than 15 bytes raises #GP (see advance_pc()). The decoder
- * emits ops and sets the type of the TB while it reads the instruction, so both
- * are undone first.
- */
-static target_ulong translate_insn(DisasContext *s, target_ulong pc_start) {
-    int orig_cc_op = s->cc_op;
-#ifdef CONFIG_SYMBEX
-    enum ETranslationBlockType orig_tb_type = s->base.tb->se_tb_type;
-    uint64_t orig_tb_call_eip = s->base.tb->se_tb_call_eip;
-#endif
-    TCGOp *insn_start;
-
-    // This is required for precise pc generation. The trailing zero pads out
-    // the fixed INSN_START_WORDS-wide slot; i386 only uses one extra word.
-    tcg_gen_insn_start(pc_start, s->cc_op, 0);
-    insn_start = tcg_last_op();
-    s->insn_pc = pc_start;
-
-    switch (sigsetjmp(s->jmpbuf, 0)) {
-        case 0:
-            return disas_insn(s, pc_start);
-        case 1:
-            tcg_remove_ops_after(insn_start);
-            s->cc_op = orig_cc_op;
-#ifdef CONFIG_SYMBEX
-            s->base.tb->se_tb_type = orig_tb_type;
-            s->base.tb->se_tb_call_eip = orig_tb_call_eip;
-#endif
-            gen_exception(s, EXCP0D_GPF, pc_start - s->cs_base);
-            return s->pc;
-        default:
-            g_assert_not_reached();
-    }
-}
-
-/* generate intermediate code in gen_opc_buf and gen_opparam_buf for
-   basic block 'tb'.*/
-static inline void gen_intermediate_code_internal(CPUX86State *env, TranslationBlock *tb, int max_insns) {
-    DisasContext dc1, *dc = &dc1;
-    target_ulong pc_ptr, new_pc_ptr;
-    CPUBreakpoint *bp;
-    uint64_t flags;
-    target_ulong pc_start;
-    target_ulong cs_base;
-    int num_insns;
-
-    /* generate intermediate code */
-    pc_start = tb->pc;
-    cs_base = tb->cs_base;
-    flags = tb->flags;
-
-    memset(dc, 0, sizeof(*dc));
+static void i386_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cpu) {
+    DisasContext *dc = container_of(dcbase, DisasContext, base);
+    CPUX86State *env = cpu_env(cpu);
+    uint32_t flags = dc->base.tb->flags;
 
     dc->env = env;
     dc->pe = (flags >> HF_PE_SHIFT) & 1;
@@ -7827,18 +7733,18 @@ static inline void gen_intermediate_code_internal(CPUX86State *env, TranslationB
     dc->cpl = (flags >> HF_CPL_SHIFT) & 3;
     dc->iopl = (flags >> IOPL_SHIFT) & 3;
     dc->tf = (flags >> TF_SHIFT) & 1;
-    dc->singlestep_enabled = env_cpu(env)->singlestep_enabled;
+    dc->singlestep_enabled = cpu->singlestep_enabled;
     dc->cc_op = CC_OP_DYNAMIC;
-    dc->cs_base = cs_base;
-    dc->base.tb = tb;
+    dc->cs_base = dc->base.tb->cs_base;
     dc->popl_esp_hack = 0;
     /* select memory access functions */
     dc->mem_index = 0;
     if (flags & HF_SOFTMMU_MASK) {
-        if (dc->cpl == 3)
+        if (dc->cpl == 3) {
             dc->mem_index = 2 * 4;
-        else
+        } else {
             dc->mem_index = 1 * 4;
+        }
     }
     dc->cpuid_features = env->cpuid.cpuid_features;
     dc->cpuid_ext_features = env->cpuid.cpuid_ext_features;
@@ -7850,7 +7756,7 @@ static inline void gen_intermediate_code_internal(CPUX86State *env, TranslationB
 #endif
     dc->flags = flags;
     dc->jmp_opt =
-        !(dc->tf || env_cpu(env)->singlestep_enabled || (flags & HF_INHIBIT_IRQ_MASK) || (tb->cflags & CF_NO_GOTO_TB)
+        !(dc->tf || cpu->singlestep_enabled || (flags & HF_INHIBIT_IRQ_MASK) || (tb_cflags(dc->base.tb) & CF_NO_GOTO_TB)
 #ifndef CONFIG_SOFTMMU
           || (flags & HF_SOFTMMU_MASK)
 #endif
@@ -7870,19 +7776,20 @@ static inline void gen_intermediate_code_internal(CPUX86State *env, TranslationB
     cpu_ptr0 = tcg_temp_new_ptr();
     cpu_ptr1 = tcg_temp_new_ptr();
 
-    dc->base.is_jmp = DISAS_NEXT;
-    pc_ptr = pc_start;
-    num_insns = 0;
-
-    gen_tb_start(tb);
-
 #ifdef CONFIG_SYMBEX
     dc->instrument = 1;
 
     dc->enable_jmp_im = 1;
     dc->cpuState = env;
-    tb->se_tb_type = TB_DEFAULT;
-    tb->se_tb_call_eip = 0;
+    dc->base.tb->se_tb_type = TB_DEFAULT;
+    dc->base.tb->se_tb_call_eip = 0;
+#endif
+}
+
+static void i386_tr_tb_start(DisasContextBase *dcbase, CPUState *cpu) {
+#ifdef CONFIG_SYMBEX
+    DisasContext *dc = container_of(dcbase, DisasContext, base);
+    TranslationBlock *tb = dc->base.tb;
 
     /* Make sure to refer to the original TB instead of the
        temporary one in case we regenerate LLVM bitcode */
@@ -7891,105 +7798,154 @@ static inline void gen_intermediate_code_internal(CPUX86State *env, TranslationB
                    (int) offsetof(ArchCPU, parent_obj.se_current_tb) - (int) offsetof(ArchCPU, env));
 
     if (unlikely(*g_sqi.events.on_translate_block_start_signals_count && dc->instrument)) {
-        g_sqi.events.on_translate_block_start(dc, tb, pc_start);
+        g_sqi.events.on_translate_block_start(dc, tb, dc->base.pc_first);
+    }
+#endif
+}
+
+static void i386_tr_insn_start(DisasContextBase *dcbase, CPUState *cpu) {
+    DisasContext *dc = container_of(dcbase, DisasContext, base);
+    target_ulong pc = dc->base.pc_next;
+
+#ifdef CONFIG_SYMBEX
+    dc->insPc = pc;
+    dc->done_instr_end = 0;
+    dc->done_reg_access_end = 0;
+
+    if (unlikely(*g_sqi.events.on_translate_instruction_start_signals_count && dc->instrument)) {
+        g_sqi.events.on_translate_instruction_start(dc, dc->base.tb, pc);
+    }
+
+    dc->base.tb->pcOfLastInstr = pc;
+    dc->useNextPc = 0;
+    dc->nextPc = -1;
+#endif
+
+    // This is required for precise pc generation. The trailing zero pads out
+    // the fixed INSN_START_WORDS-wide slot; i386 only uses one extra word.
+    // translator_loop() takes the last op of this function as the marker, so the
+    // instrumentation of the instruction start comes before it.
+    tcg_gen_insn_start(pc, dc->cc_op, 0);
+}
+
+static void i386_tr_translate_insn(DisasContextBase *dcbase, CPUState *cpu) {
+    DisasContext *dc = container_of(dcbase, DisasContext, base);
+    target_ulong pc_start = dc->base.pc_next;
+    int orig_cc_op = dc->cc_op;
+#ifdef CONFIG_SYMBEX
+    enum ETranslationBlockType orig_tb_type = dc->base.tb->se_tb_type;
+    uint64_t orig_tb_call_eip = dc->base.tb->se_tb_call_eip;
+#endif
+
+    switch (sigsetjmp(dc->jmpbuf, 0)) {
+        case 0:
+            disas_insn(dc, pc_start);
+            break;
+        case 1:
+            /* S2E: the decoder emits ops and sets the type of the TB while it
+               reads the instruction, so both are undone before the #GP. */
+            tcg_remove_ops_after(dc->base.insn_start);
+            dc->cc_op = orig_cc_op;
+#ifdef CONFIG_SYMBEX
+            dc->base.tb->se_tb_type = orig_tb_type;
+            dc->base.tb->se_tb_call_eip = orig_tb_call_eip;
+#endif
+            gen_exception(dc, EXCP0D_GPF, pc_start - dc->cs_base);
+            break;
+        default:
+            g_assert_not_reached();
+    }
+
+#ifdef CONFIG_SYMBEX
+    // Compute the register mask and send the onRegisterAccess event
+    if (unlikely(*g_sqi.events.on_translate_register_access_signals_count && dc->instrument)) {
+        instr_translate_compute_reg_mask_end(dc);
+    }
+
+    if (!dc->base.is_jmp) {
+        // Allow proper pc update for onTranslateInstruction events
+        dc->nextPc = dc->pc - dc->cs_base;
+        dc->useNextPc = 1;
+
+        // Jumps are treated specially, as they end the TB
+        gen_instr_end(dc);
     }
 #endif
 
-    for (;;) {
-        if (unlikely(!QTAILQ_EMPTY(&env_cpu(env)->breakpoints))) {
-            QTAILQ_FOREACH (bp, &env_cpu(env)->breakpoints, entry) {
-                if (bp->pc == pc_ptr && !((bp->flags & BP_CPU) && (tb->flags & HF_RF_MASK))) {
-                    gen_debug(dc, pc_ptr - dc->cs_base);
-                    break;
-                }
-            }
-        }
-
-#ifdef CONFIG_SYMBEX
-        dc->insPc = pc_ptr;
-        dc->done_instr_end = 0;
-        dc->done_reg_access_end = 0;
-
-        if (unlikely(*g_sqi.events.on_translate_instruction_start_signals_count && dc->instrument)) {
-            g_sqi.events.on_translate_instruction_start(dc, tb, pc_ptr);
-        }
-
-        tb->pcOfLastInstr = pc_ptr;
-        dc->useNextPc = 0;
-        dc->nextPc = -1;
-#endif
-
-        new_pc_ptr = translate_insn(dc, pc_ptr);
-
-#ifdef CONFIG_SYMBEX
-        // Compute the register mask and send the onRegisterAccess event
-        if (unlikely(*g_sqi.events.on_translate_register_access_signals_count && dc->instrument)) {
-            instr_translate_compute_reg_mask_end(dc);
-        }
-#endif
-
-#ifdef CONFIG_SYMBEX
-        if (!dc->base.is_jmp) {
-            // Allow proper pc update for onTranslateInstruction events
-            dc->nextPc = new_pc_ptr - dc->cs_base;
-            dc->useNextPc = 1;
-
-            // Jumps are treated specially, as they end the TB
-            gen_instr_end(dc);
-        }
-#endif
-        pc_ptr = new_pc_ptr;
-        num_insns++;
-        /* stop translation if indicated */
-        if (dc->base.is_jmp) {
-            break;
-        }
+    dc->base.pc_next = dc->pc;
+    if (dc->base.is_jmp == DISAS_NEXT) {
         /* if single step mode, we generate only one instruction and
            generate an exception */
         /* if irq were inhibited with HF_INHIBIT_IRQ_MASK, we clear
            the flag and abort the translation to give the irqs a
            change to be happen */
-        if (dc->tf || dc->singlestep_enabled || (flags & HF_INHIBIT_IRQ_MASK)) {
-            gen_jmp_im(dc, pc_ptr - dc->cs_base);
-#ifdef CONFIG_SYMBEX
-            gen_eob_event(dc, 1, pc_ptr - dc->cs_base);
-#endif
-            gen_eob(dc);
-            break;
-        }
-
-        /* if too long translation, stop generation too */
-        if (tcg_op_buf_full() || (pc_ptr - pc_start) >= (TARGET_PAGE_SIZE - 32) || num_insns >= max_insns) {
-            gen_jmp_im(dc, pc_ptr - dc->cs_base);
-#ifdef CONFIG_SYMBEX
-            gen_eob_event(dc, 1, pc_ptr - dc->cs_base);
-#endif
-            gen_eob(dc);
-            break;
+        if (dc->tf || dc->singlestep_enabled || (dc->flags & HF_INHIBIT_IRQ_MASK)) {
+            dc->base.is_jmp = DISAS_TOO_MANY;
+        } else if (!translator_is_same_page(&dc->base, dc->base.pc_next)) {
+            /* Every instruction of the TB starts on its first page, which
+               check_for_breakpoints_slow() checks for breakpoints. */
+            dc->base.is_jmp = DISAS_TOO_MANY;
         }
     }
+}
 
-    gen_tb_end(tb);
+static void i386_tr_tb_stop(DisasContextBase *dcbase, CPUState *cpu) {
+    DisasContext *dc = container_of(dcbase, DisasContext, base);
+
+    switch (dc->base.is_jmp) {
+        case DISAS_TOO_MANY:
+            gen_jmp_im(dc, dc->base.pc_next - dc->cs_base);
+#ifdef CONFIG_SYMBEX
+            gen_eob_event(dc, 1, dc->base.pc_next - dc->cs_base);
+#endif
+            gen_eob(dc);
+            break;
+        case DISAS_NORETURN:
+            break;
+        default:
+            g_assert_not_reached();
+    }
+}
+
+static const TranslatorOps i386_tr_ops = {
+    .init_disas_context = i386_tr_init_disas_context,
+    .tb_start = i386_tr_tb_start,
+    .insn_start = i386_tr_insn_start,
+    .translate_insn = i386_tr_translate_insn,
+    .tb_stop = i386_tr_tb_stop,
+};
+
+void x86_translate_code(CPUState *cpu, TranslationBlock *tb, int *max_insns, vaddr pc, void *host_pc) {
+    DisasContext dc;
+
+    /* S2E: the S2E fields of DisasContext must start at 0. */
+    memset(&dc, 0, sizeof(dc));
+
+    /* S2E: the guest address type that the backend and the LLVM translator
+       expect (see cpu_gen_init()). */
+    translator_loop(cpu, tb, max_insns, pc, host_pc, &i386_tr_ops, &dc.base,
+                    TARGET_LONG_BITS == 32 ? TCG_TYPE_I32 : TCG_TYPE_I64);
 
 #ifdef CONFIG_SYMBEX
-    if (dc->invalid_instr) {
+    if (dc.invalid_instr) {
         tb->se_tb_type = TB_EXCP;
     }
 #endif
 
 #ifdef DEBUG_DISAS
+    /* S2E: translator_loop() does not print the instructions, because
+       qemu_loglevel_mask() never enables CPU_LOG_TB_IN_ASM. */
     if (libcpu_loglevel_mask(CPU_LOG_TB_IN_ASM)) {
-        int disas_flags;
+        int disas_flags = !dc.code32;
         libcpu_log("----------------\n");
-        libcpu_log("IN %#" PRIx64 " - cs:eip=%#" PRIx64 ":%#" PRIx64 "\n", (uint64_t) pc_start, (uint64_t) cs_base,
-                   (uint64_t) env->eip);
+        libcpu_log("IN %#" PRIx64 " - cs:eip=%#" PRIx64 ":%#" PRIx64 "\n", (uint64_t) pc, (uint64_t) tb->cs_base,
+                   (uint64_t) cpu_env(cpu)->eip);
 #ifdef TARGET_X86_64
-        if (dc->code64)
+        if (dc.code64) {
             disas_flags = 2;
-        else
+        }
 #endif
-            disas_flags = !dc->code32;
-        log_target_disas(env, pc_start, pc_ptr - pc_start, disas_flags);
+        log_target_disas(cpu_env(cpu), pc, tb->size, disas_flags);
         libcpu_log("\n");
     }
 
@@ -7999,16 +7955,9 @@ static inline void gen_intermediate_code_internal(CPUX86State *env, TranslationB
     }
 #endif
 
-    tb->size = pc_ptr - pc_start;
-    tb->icount = num_insns;
-
 #ifdef CONFIG_SYMBEX
-    if (unlikely(*g_sqi.events.on_translate_block_complete_signals_count && dc->instrument)) {
-        g_sqi.events.on_translate_block_complete(tb, dc->insPc);
+    if (unlikely(*g_sqi.events.on_translate_block_complete_signals_count && dc.instrument)) {
+        g_sqi.events.on_translate_block_complete(tb, dc.insPc);
     }
 #endif
-}
-
-void gen_intermediate_code(CPUX86State *env, TranslationBlock *tb, int max_insns) {
-    gen_intermediate_code_internal(env, tb, max_insns);
 }
