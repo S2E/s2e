@@ -24,8 +24,9 @@
 /// general protection fault (#GP), and an instruction of 16 bytes that ends just
 /// before a page that cannot be read, which raises a #GP and no page fault. The
 /// instructions are nops with repeated segment override prefixes, and follow an
-/// add in the same TB. Each case runs natively and then in KLEE, which S2E uses
-/// while a register is symbolic.
+/// add in the same TB. Two more cases use the multi-byte nop, whose displacement
+/// counts in the length although the processor does not use it. Each case runs
+/// natively and then in KLEE, which S2E uses while a register is symbolic.
 ///
 /// The process catches the SIGSEGV of each fault. The kernel reports a #GP with
 /// si_code SI_KERNEL.
@@ -44,7 +45,9 @@
 
 #define DS_PREFIX 0x3e
 #define NOP       0x90
-#define RET       0xc3
+// nop dword ptr [eax + disp32]
+#define NOP_DISP32 0x0f, 0x1f, 0x80, 0x00, 0x00, 0x00, 0x00
+#define RET        0xc3
 // add eax, 1
 #define ADD_EAX_1 0x83, 0xc0, 0x01
 
@@ -96,16 +99,18 @@ static uint8_t *alloc_code(void) {
 ///
 /// @param end the address after the last byte of the nop
 /// @param len the length of the nop, including its prefixes
+/// @param nop the encoding of the nop without prefixes
+/// @param nop_len the length of that encoding
 /// @return the address of the add
-static uint8_t *write_code(uint8_t *end, size_t len) {
+static uint8_t *write_code(uint8_t *end, size_t len, const uint8_t *nop, size_t nop_len) {
     const uint8_t add[] = {ADD_EAX_1};
     uint8_t *insn = end - len;
     uint8_t *start = insn - sizeof(add);
 
     start[-1] = RET;
     memcpy(start, add, sizeof(add));
-    memset(insn, DS_PREFIX, len - 1);
-    insn[len - 1] = NOP;
+    memset(insn, DS_PREFIX, len - nop_len);
+    memcpy(insn + len - nop_len, nop, nop_len);
     if (((uintptr_t) end & (PAGE_SIZE - 1)) != 0) {
         *end = RET;
     }
@@ -134,12 +139,14 @@ static uint32_t run(const uint8_t *code, uint32_t sym) {
 /// @param end_offset the offset in the mapping after the last byte of the
 /// instruction
 /// @param len the length of the instruction
+/// @param nop the encoding of the instruction without prefixes
+/// @param nop_len the length of that encoding
 /// @param sym the symbolic value in KLEE
 /// @param expected the fault that the instruction must raise
-static void check_case(const char *name, const char *mode, size_t end_offset, size_t len, uint32_t sym,
-                       enum fault expected) {
+static void check_case(const char *name, const char *mode, size_t end_offset, size_t len, const uint8_t *nop,
+                       size_t nop_len, uint32_t sym, enum fault expected) {
     uint8_t *buf = alloc_code();
-    uint8_t *code = write_code(buf + end_offset, len);
+    uint8_t *code = write_code(buf + end_offset, len, nop, nop_len);
     uintptr_t insn = (uintptr_t) buf + end_offset - len;
 
     if (mprotect(buf + PAGE_SIZE, PAGE_SIZE, PROT_NONE) < 0) {
@@ -164,10 +171,15 @@ static void check_case(const char *name, const char *mode, size_t end_offset, si
 }
 
 static void run_all(const char *mode, uint32_t sym) {
-    check_case("15 bytes", mode, 64, 15, sym, FAULT_NONE);
-    check_case("16 bytes", mode, 64, 16, sym, FAULT_GP);
+    const uint8_t nop[] = {NOP};
+    const uint8_t nop_disp32[] = {NOP_DISP32};
+
+    check_case("15 bytes", mode, 64, 15, nop, sizeof(nop), sym, FAULT_NONE);
+    check_case("16 bytes", mode, 64, 16, nop, sizeof(nop), sym, FAULT_GP);
     // The decoder must not read past the 16th byte, which ends the first page.
-    check_case("16 bytes before an unreadable page", mode, PAGE_SIZE, 16, sym, FAULT_GP);
+    check_case("16 bytes before an unreadable page", mode, PAGE_SIZE, 16, nop, sizeof(nop), sym, FAULT_GP);
+    check_case("15-byte multi-byte nop", mode, 64, 15, nop_disp32, sizeof(nop_disp32), sym, FAULT_NONE);
+    check_case("17-byte multi-byte nop", mode, 64, 17, nop_disp32, sizeof(nop_disp32), sym, FAULT_GP);
 }
 
 int main(int argc, char **argv) {

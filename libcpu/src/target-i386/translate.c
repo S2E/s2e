@@ -2273,33 +2273,34 @@ static void gen_nop_modrm(DisasContext *s, int modrm) {
             base = (code & 7);
         }
 
+        /* The displacement is read, so that the instruction length counts it. */
         switch (mod) {
             case 0:
                 if (base == 5) {
-                    s->pc += 4;
+                    (void) x86_ldl_code(s->env, s);
                 }
                 break;
             case 1:
-                s->pc++;
+                (void) x86_ldub_code(s->env, s);
                 break;
             default:
             case 2:
-                s->pc += 4;
+                (void) x86_ldl_code(s->env, s);
                 break;
         }
     } else {
         switch (mod) {
             case 0:
                 if (rm == 6) {
-                    s->pc += 2;
+                    (void) x86_lduw_code(s->env, s);
                 }
                 break;
             case 1:
-                s->pc++;
+                (void) x86_ldub_code(s->env, s);
                 break;
             default:
             case 2:
-                s->pc += 2;
+                (void) x86_lduw_code(s->env, s);
                 break;
         }
     }
