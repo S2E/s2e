@@ -537,6 +537,10 @@ struct TCGContext {
     unsigned env_sizeof_eip;
     unsigned env_offset_ccop;
     unsigned env_sizeof_ccop;
+    /* S2E: the target's CC_OP_DYNAMIC. The LLVM translator stores the cc_op
+       argument of insn_start into env->cc_op unless it equals this value, and
+       libtcg does not include the target's definitions. */
+    unsigned cc_op_dynamic;
 
     /* S2E: layout of the general-purpose registers in the CPU state, which
        tcg_calc_regmask() uses to map a global to a register number. */

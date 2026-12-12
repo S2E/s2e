@@ -80,9 +80,6 @@ typedef uint32_t target_ulong;
 typedef uint64_t target_ulong;
 #endif
 
-// XXX: hack
-#define CC_OP_DYNAMIC 0
-
 extern "C" {
 // TODO: get rid of this global var
 void *tcg_llvm_translator = 0;
@@ -1343,7 +1340,7 @@ Function *TCGLLVMTranslator::generateCode(TCGContext *s, TranslationBlock *tb) {
                 args[2] = m_tcgContext->env_offset_eip;
                 generateQemuCpuStore(args, m_tcgContext->env_sizeof_eip * 8, valueToStore);
 
-                if (cc_op != CC_OP_DYNAMIC) {
+                if (cc_op != m_tcgContext->cc_op_dynamic) {
                     args[0] = 0; // Unused
                     args[1] = temp_arg(&m_tcgContext->temps[0]);
                     args[2] = m_tcgContext->env_offset_ccop;

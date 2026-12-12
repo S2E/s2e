@@ -55,6 +55,7 @@ static void cpu_gen_init(TCGContext *ctx) {
     ctx->env_sizeof_eip = sizeof(env->eip);
     ctx->env_offset_ccop = offsetof(CPUArchState, cc_op);
     ctx->env_sizeof_ccop = sizeof(env->cc_op);
+    ctx->cc_op_dynamic = CC_OP_DYNAMIC;
     ctx->env_offset_regs = offsetof(CPUArchState, regs);
     ctx->env_sizeof_reg = sizeof(env->regs[0]);
     ctx->env_nb_regs = CPU_NB_REGS;
