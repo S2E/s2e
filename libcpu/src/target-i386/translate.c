@@ -88,6 +88,8 @@ static int x86_64_hregs;
 #endif
 
 typedef struct DisasContext {
+    DisasContextBase base;
+
     /* current insn context */
     int override; /* -1 if no override */
     int prefix;
@@ -96,8 +98,6 @@ typedef struct DisasContext {
     int retim_value;
 #endif
     target_ulong pc; /* pc = eip + cs_base */
-    int is_jmp;      /* 1 = means jump (stop translation), 2 means CPU
-                        static state change (stop translation) */
     /* current block context */
     target_ulong cs_base; /* base of CS segment */
     int pe;               /* protected mode */
@@ -119,9 +119,8 @@ typedef struct DisasContext {
     int jmp_opt;            /* use direct block chaining for direct jumps */
     int mem_index;          /* select memory access functions */
     uint64_t flags;         /* all execution flags */
-    struct TranslationBlock *tb;
-    int popl_esp_hack; /* for correct popl with esp base handling */
-    int rip_offset;    /* only used in x86_64, but left for simplicity */
+    int popl_esp_hack;      /* for correct popl with esp base handling */
+    int rip_offset;         /* only used in x86_64, but left for simplicity */
     int cpuid_features;
     int cpuid_ext_features;
     int cpuid_ext2_features;
@@ -135,10 +134,6 @@ typedef struct DisasContext {
     int enable_jmp_im;
     int done_instr_end; /* 1 when onTranslateInstructionEnd was called */
 
-    // Pointer to tcg pointer for the current instruction
-    uint16_t *ins_opc;
-    TCGArg *ins_arg;
-
     int done_reg_access_end; /* 1 when onTranslateRegisterAccess was called */
     int instrument;          /* 1 when it is ok to call plugin code */
     int invalid_instr;       /* tb contains invalid instruction */
@@ -150,8 +145,8 @@ typedef struct DisasContext {
 } DisasContext;
 
 #ifdef CONFIG_SYMBEX
-#define SET_TB_TYPE(t)       s->tb->se_tb_type = t;
-#define SET_TB_CALL_EIP(eip) s->tb->se_tb_call_eip = eip;
+#define SET_TB_TYPE(t)       s->base.tb->se_tb_type = t;
+#define SET_TB_CALL_EIP(eip) s->base.tb->se_tb_call_eip = eip;
 #else
 #define SET_TB_TYPE(t)
 #define SET_TB_CALL_EIP(call_eip)
@@ -217,7 +212,7 @@ static inline void instr_translate_compute_reg_mask_end(DisasContext *dc) {
     rmask >>= 6;
     wmask >>= 6;
 
-    g_sqi.events.on_translate_register_access(dc->tb, dc->insPc, rmask, wmask, (int) accesses_mem);
+    g_sqi.events.on_translate_register_access(dc->base.tb, dc->insPc, rmask, wmask, (int) accesses_mem);
 
     dc->done_reg_access_end = 1;
 }
@@ -379,7 +374,7 @@ static inline void instr_gen_call_ret(DisasContext *s, int isCall) {
     }
 
     // Ignore 16-bit mode
-    if ((s->tb->flags >> VM_SHIFT) & 1) {
+    if ((s->base.tb->flags >> VM_SHIFT) & 1) {
         return;
     }
 
@@ -408,19 +403,19 @@ static inline void instr_gen_call_ret(DisasContext *s, int isCall) {
 
 static inline void gen_instr_end(DisasContext *s) {
     if (unlikely(*g_sqi.events.on_translate_instruction_end_signals_count && s->instrument))
-        g_sqi.events.on_translate_instruction_end(s, s->tb, s->insPc, s->useNextPc ? s->nextPc : (uint64_t) -1);
+        g_sqi.events.on_translate_instruction_end(s, s->base.tb, s->insPc, s->useNextPc ? s->nextPc : (uint64_t) -1);
 }
 
 static inline void gen_eob_event(DisasContext *s, int static_target, target_ulong target_pc) {
     gen_instr_end(s);
 
     if (unlikely(*g_sqi.events.on_translate_block_end_signals_count && s->instrument))
-        g_sqi.events.on_translate_block_end(s->tb, s->insPc, static_target, target_pc);
+        g_sqi.events.on_translate_block_end(s->base.tb, s->insPc, static_target, target_pc);
 
     if (unlikely(*g_sqi.events.on_call_return_signals_count && s->instrument)) {
-        if (s->tb->se_tb_type == TB_CALL || s->tb->se_tb_type == TB_CALL_IND) {
+        if (s->base.tb->se_tb_type == TB_CALL || s->base.tb->se_tb_type == TB_CALL_IND) {
             instr_gen_call_ret(s, 1);
-        } else if (s->tb->se_tb_type == TB_RET) {
+        } else if (s->base.tb->se_tb_type == TB_RET) {
             instr_gen_call_ret(s, 0);
         }
     }
@@ -2119,7 +2114,7 @@ static void gen_lea_modrm(DisasContext *s, int modrm, int *reg_ptr, int *offset_
                         disp += s->pc + s->rip_offset;
 #ifdef CONFIG_SYMBEX
                         if (unlikely(*g_sqi.events.on_translate_lea_rip_relative_signals_count && s->instrument)) {
-                            g_sqi.events.on_translate_lea_rip_relative(s, s->tb, s->tb->pcOfLastInstr, disp);
+                            g_sqi.events.on_translate_lea_rip_relative(s, s->base.tb, s->base.tb->pcOfLastInstr, disp);
                         }
 #endif
                     }
@@ -2392,7 +2387,7 @@ static inline void gen_goto_tb(DisasContext *s, int tb_num, target_ulong eip) {
     target_ulong pc;
 
     pc = s->cs_base + eip;
-    tb = s->tb;
+    tb = s->base.tb;
 
     /* NOTE: we handle the case where the TB spans two pages here */
     if (!(tb->cflags & CF_NO_GOTO_TB) && ((pc & TARGET_PAGE_MASK) == (tb->pc & TARGET_PAGE_MASK) ||
@@ -2431,7 +2426,7 @@ static inline void gen_jcc(DisasContext *s, int b, target_ulong val, target_ulon
 
         gen_set_label(l1);
         gen_goto_tb(s, 1, val);
-        s->is_jmp = DISAS_NORETURN;
+        s->base.is_jmp = DISAS_NORETURN;
     } else {
 
         l1 = gen_new_label();
@@ -2508,11 +2503,11 @@ static void gen_movl_seg_T0(DisasContext *s, int seg_reg, target_ulong cur_eip) 
            stop as a special handling must be done to disable hardware
            interrupts for the next instruction */
         if (seg_reg == R_SS || (s->code32 && seg_reg < R_FS))
-            s->is_jmp = DISAS_NORETURN;
+            s->base.is_jmp = DISAS_NORETURN;
     } else {
         gen_op_movl_seg_T0_vm(seg_reg);
         if (seg_reg == R_SS)
-            s->is_jmp = DISAS_NORETURN;
+            s->base.is_jmp = DISAS_NORETURN;
     }
 }
 
@@ -2766,7 +2761,7 @@ static void gen_exception(DisasContext *s, int trapno, target_ulong cur_eip) {
     gen_eob_event(s, 0, 0);
 #endif
     gen_helper_raise_exception(tcg_constant_i32(trapno));
-    s->is_jmp = DISAS_NORETURN;
+    s->base.is_jmp = DISAS_NORETURN;
 }
 
 /* an interrupt is different from an exception because of the
@@ -2780,7 +2775,7 @@ static void gen_interrupt(DisasContext *s, int intno, target_ulong cur_eip, targ
     gen_eob_event(s, 0, 0);
 #endif
     gen_helper_raise_interrupt(tcg_constant_i32(intno), tcg_constant_i32(next_eip - cur_eip));
-    s->is_jmp = DISAS_NORETURN;
+    s->base.is_jmp = DISAS_NORETURN;
 }
 
 static void gen_debug(DisasContext *s, target_ulong cur_eip) {
@@ -2791,7 +2786,7 @@ static void gen_debug(DisasContext *s, target_ulong cur_eip) {
     gen_eob_event(s, 0, 0);
 #endif
     gen_helper_debug();
-    s->is_jmp = DISAS_NORETURN;
+    s->base.is_jmp = DISAS_NORETURN;
 }
 
 /* generate a generic end of block. Trace exception is also generated
@@ -2815,10 +2810,10 @@ static void gen_eob(DisasContext *s) {
 
     if (s->cc_op != CC_OP_DYNAMIC)
         gen_op_set_cc_op(s->cc_op);
-    if (s->tb->flags & HF_INHIBIT_IRQ_MASK) {
+    if (s->base.tb->flags & HF_INHIBIT_IRQ_MASK) {
         gen_helper_reset_inhibit_irq();
     }
-    if (s->tb->flags & HF_RF_MASK) {
+    if (s->base.tb->flags & HF_RF_MASK) {
         gen_helper_reset_rf();
     }
     if (s->singlestep_enabled) {
@@ -2828,7 +2823,7 @@ static void gen_eob(DisasContext *s) {
     } else {
         tcg_gen_exit_tb(NULL, 0);
     }
-    s->is_jmp = DISAS_NORETURN;
+    s->base.is_jmp = DISAS_NORETURN;
 }
 
 /* generate a jump to eip. No segment change must happen before as a
@@ -2837,7 +2832,7 @@ static void gen_jmp_tb(DisasContext *s, target_ulong eip, int tb_num) {
     if (s->jmp_opt) {
         gen_update_cc_op(s);
         gen_goto_tb(s, tb_num, eip);
-        s->is_jmp = DISAS_NORETURN;
+        s->base.is_jmp = DISAS_NORETURN;
     } else {
         gen_jmp_im(s, eip);
 #ifdef CONFIG_SYMBEX
@@ -4090,7 +4085,7 @@ void instr_gen_pc_update(void *context, target_ulong pc, target_ulong cs_base) {
 }
 #endif
 
-/* convert one instruction. s->is_jmp is set if the translation must
+/* convert one instruction. s->base.is_jmp is set if the translation must
    be stopped. Return the next pc value */
 static target_ulong disas_insn(DisasContext *s, target_ulong pc_start) {
     int b, prefixes, aflag, dflag;
@@ -4636,7 +4631,7 @@ reswitch:
                 if (op >= 2 && op != 3 && op != 5) {
 #ifdef CONFIG_SYMBEX
                     if (s->instrument) {
-                        g_sqi.events.on_translate_indirect_cti_start(s, s->tb, s->insPc, rm, op, offset_addr);
+                        g_sqi.events.on_translate_indirect_cti_start(s, s->base.tb, s->insPc, rm, op, offset_addr);
                     }
 #endif
                     gen_op_ld_T0_A0(ot + s->mem_index);
@@ -5011,7 +5006,7 @@ reswitch:
             struct special_instruction_data_t data;
             data.immediate_value = val;
             if (unlikely(*g_sqi.events.on_translate_special_instruction_end_signals_count)) {
-                g_sqi.events.on_translate_special_instruction_end(s, s->tb, pc_start, PUSHIM, &data, 0);
+                g_sqi.events.on_translate_special_instruction_end(s, s->base.tb, pc_start, PUSHIM, &data, 0);
             }
 #endif
 
@@ -5093,11 +5088,11 @@ reswitch:
                 /* if reg == SS, inhibit interrupts/trace. */
                 /* If several instructions disable interrupts, only the
                    _first_ does it */
-                if (!(s->tb->flags & HF_INHIBIT_IRQ_MASK))
+                if (!(s->base.tb->flags & HF_INHIBIT_IRQ_MASK))
                     gen_helper_set_inhibit_irq();
                 s->tf = 0;
             }
-            if (s->is_jmp) {
+            if (s->base.is_jmp) {
                 gen_jmp_im(s, s->pc - s->cs_base);
                 gen_eob(s);
             }
@@ -5107,7 +5102,7 @@ reswitch:
             gen_pop_T0(s);
             gen_movl_seg_T0(s, (b >> 3) & 7, pc_start - s->cs_base);
             gen_pop_update(s);
-            if (s->is_jmp) {
+            if (s->base.is_jmp) {
                 gen_jmp_im(s, s->pc - s->cs_base);
                 gen_eob(s);
             }
@@ -5169,11 +5164,11 @@ reswitch:
                 /* if reg == SS, inhibit interrupts/trace */
                 /* If several instructions disable interrupts, only the
                    _first_ does it */
-                if (!(s->tb->flags & HF_INHIBIT_IRQ_MASK))
+                if (!(s->base.tb->flags & HF_INHIBIT_IRQ_MASK))
                     gen_helper_set_inhibit_irq();
                 s->tf = 0;
             }
-            if (s->is_jmp) {
+            if (s->base.is_jmp) {
                 gen_jmp_im(s, s->pc - s->cs_base);
                 gen_eob(s);
             }
@@ -5401,7 +5396,7 @@ reswitch:
             gen_movl_seg_T0(s, op, pc_start - s->cs_base);
             /* then put the data */
             gen_op_mov_reg_T1(ot, reg);
-            if (s->is_jmp) {
+            if (s->base.is_jmp) {
                 gen_jmp_im(s, s->pc - s->cs_base);
                 gen_eob(s);
             }
@@ -6194,7 +6189,7 @@ reswitch:
             SET_TB_TYPE(TB_RET);
 #ifdef CONFIG_SYMBEX
             if (unlikely(*g_sqi.events.on_translate_jump_start_signals_count && s->instrument)) {
-                g_sqi.events.on_translate_jump_start(s, s->tb, pc_start, JT_RET);
+                g_sqi.events.on_translate_jump_start(s, s->base.tb, pc_start, JT_RET);
             }
 #endif
             val = (int16_t) x86_lduw_code(s->env, s);
@@ -6215,7 +6210,7 @@ reswitch:
             SET_TB_TYPE(TB_RET);
 #ifdef CONFIG_SYMBEX
             if (unlikely(*g_sqi.events.on_translate_jump_start_signals_count && s->instrument)) {
-                g_sqi.events.on_translate_jump_start(s, s->tb, pc_start, JT_RET);
+                g_sqi.events.on_translate_jump_start(s, s->base.tb, pc_start, JT_RET);
             }
 #endif
             gen_pop_T0(s);
@@ -6229,7 +6224,7 @@ reswitch:
             SET_TB_TYPE(TB_RET);
 #ifdef CONFIG_SYMBEX
             if (unlikely(*g_sqi.events.on_translate_jump_start_signals_count && s->instrument)) {
-                g_sqi.events.on_translate_jump_start(s, s->tb, pc_start, JT_LRET);
+                g_sqi.events.on_translate_jump_start(s, s->base.tb, pc_start, JT_LRET);
             }
 #endif
             val = (int16_t) x86_lduw_code(s->env, s);
@@ -6261,7 +6256,7 @@ reswitch:
             SET_TB_TYPE(TB_RET);
 #ifdef CONFIG_SYMBEX
             if (unlikely(*g_sqi.events.on_translate_jump_start_signals_count && s->instrument)) {
-                g_sqi.events.on_translate_jump_start(s, s->tb, pc_start, JT_LRET);
+                g_sqi.events.on_translate_jump_start(s, s->base.tb, pc_start, JT_LRET);
             }
 #endif
             val = 0;
@@ -6736,7 +6731,7 @@ reswitch:
         case 0xcc: /* int3 */
 #ifdef CONFIG_SYMBEX
             if (unlikely(*g_sqi.events.on_translate_soft_interrupt_signals_count && s->instrument)) {
-                g_sqi.events.on_translate_soft_interrupt_start(s, s->tb, pc_start, 3);
+                g_sqi.events.on_translate_soft_interrupt_start(s, s->base.tb, pc_start, 3);
             }
 #endif
             gen_interrupt(s, EXCP03_INT3, pc_start - s->cs_base, s->pc - s->cs_base);
@@ -6745,7 +6740,7 @@ reswitch:
             val = x86_ldub_code(s->env, s);
 #ifdef CONFIG_SYMBEX
             if (unlikely(*g_sqi.events.on_translate_soft_interrupt_signals_count && s->instrument)) {
-                g_sqi.events.on_translate_soft_interrupt_start(s, s->tb, pc_start, val);
+                g_sqi.events.on_translate_soft_interrupt_start(s, s->base.tb, pc_start, val);
             }
 #endif
 
@@ -6771,7 +6766,7 @@ reswitch:
             gen_eob_event(s, 0, 0);
 #endif
             gen_helper_icebp();
-            s->is_jmp = DISAS_NORETURN;
+            s->base.is_jmp = DISAS_NORETURN;
             break;
         case 0xfa: /* cli */
             if (!s->vm86) {
@@ -6796,7 +6791,7 @@ reswitch:
                     /* interruptions are enabled only the first insn after sti */
                     /* If several instructions disable interrupts, only the
                        _first_ does it */
-                    if (!(s->tb->flags & HF_INHIBIT_IRQ_MASK))
+                    if (!(s->base.tb->flags & HF_INHIBIT_IRQ_MASK))
                         gen_helper_set_inhibit_irq();
                     /* give a chance to handle pending irqs */
                     gen_jmp_im(s, s->pc - s->cs_base);
@@ -6933,7 +6928,7 @@ reswitch:
             gen_helper_rdtsc();
 #ifdef CONFIG_SYMBEX
             if (unlikely(*g_sqi.events.on_translate_special_instruction_end_signals_count)) {
-                g_sqi.events.on_translate_special_instruction_end(s, s->tb, pc_start, RDTSC, NULL, 0);
+                g_sqi.events.on_translate_special_instruction_end(s, s->base.tb, pc_start, RDTSC, NULL, 0);
             }
 #endif
             break;
@@ -6956,7 +6951,7 @@ reswitch:
                 gen_helper_sysenter();
 #ifdef CONFIG_SYMBEX
                 if (unlikely(*g_sqi.events.on_translate_special_instruction_end_signals_count)) {
-                    g_sqi.events.on_translate_special_instruction_end(s, s->tb, pc_start, SYSENTER, NULL, 0);
+                    g_sqi.events.on_translate_special_instruction_end(s, s->base.tb, pc_start, SYSENTER, NULL, 0);
                 }
 #endif
                 gen_eob(s);
@@ -6983,7 +6978,7 @@ reswitch:
             gen_helper_syscall(tcg_constant_i32(s->pc - pc_start));
 #ifdef CONFIG_SYMBEX
             if (unlikely(*g_sqi.events.on_translate_special_instruction_end_signals_count)) {
-                g_sqi.events.on_translate_special_instruction_end(s, s->tb, pc_start, SYSCALL, NULL, 0);
+                g_sqi.events.on_translate_special_instruction_end(s, s->base.tb, pc_start, SYSCALL, NULL, 0);
             }
 #endif
             gen_eob(s);
@@ -7016,7 +7011,7 @@ reswitch:
                     gen_op_set_cc_op(s->cc_op);
                 gen_jmp_im(s, pc_start - s->cs_base);
                 gen_helper_hlt(tcg_constant_i32(s->pc - pc_start));
-                s->is_jmp = DISAS_NORETURN;
+                s->base.is_jmp = DISAS_NORETURN;
             }
             break;
         case 0x100:
@@ -7169,8 +7164,8 @@ reswitch:
                                     break;
                                 } else {
                                     gen_helper_vmrun(tcg_constant_i32(s->aflag), tcg_constant_i32(s->pc - pc_start));
-                                    tcg_gen_exit_tb(s->tb, 0);
-                                    s->is_jmp = DISAS_NORETURN;
+                                    tcg_gen_exit_tb(s->base.tb, 0);
+                                    s->base.is_jmp = DISAS_NORETURN;
                                 }
                                 break;
                             case 1: /* VMMCALL */
@@ -7684,7 +7679,7 @@ reswitch:
      * There must not be any more instructions after gen_eob is called,
      * they would be dead code anyway, causing crashes in tcg-llvm.
      */
-    if (!s->is_jmp) {
+    if (!s->base.is_jmp) {
         if (s->prefix & PREFIX_LOCK)
             gen_helper_unlock();
     }
@@ -7825,7 +7820,7 @@ static inline void gen_intermediate_code_internal(CPUX86State *env, TranslationB
     dc->singlestep_enabled = env_cpu(env)->singlestep_enabled;
     dc->cc_op = CC_OP_DYNAMIC;
     dc->cs_base = cs_base;
-    dc->tb = tb;
+    dc->base.tb = tb;
     dc->popl_esp_hack = 0;
     /* select memory access functions */
     dc->mem_index = 0;
@@ -7865,7 +7860,7 @@ static inline void gen_intermediate_code_internal(CPUX86State *env, TranslationB
     cpu_ptr0 = tcg_temp_new_ptr();
     cpu_ptr1 = tcg_temp_new_ptr();
 
-    dc->is_jmp = DISAS_NEXT;
+    dc->base.is_jmp = DISAS_NEXT;
     pc_ptr = pc_start;
     num_insns = 0;
 
@@ -7924,7 +7919,7 @@ static inline void gen_intermediate_code_internal(CPUX86State *env, TranslationB
 #endif
 
 #ifdef CONFIG_SYMBEX
-        if (!dc->is_jmp) {
+        if (!dc->base.is_jmp) {
             // Allow proper pc update for onTranslateInstruction events
             dc->nextPc = new_pc_ptr - dc->cs_base;
             dc->useNextPc = 1;
@@ -7936,7 +7931,7 @@ static inline void gen_intermediate_code_internal(CPUX86State *env, TranslationB
         pc_ptr = new_pc_ptr;
         num_insns++;
         /* stop translation if indicated */
-        if (dc->is_jmp) {
+        if (dc->base.is_jmp) {
             break;
         }
         /* if single step mode, we generate only one instruction and
