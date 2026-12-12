@@ -7,23 +7,20 @@
  * See the COPYING file in the top-level directory.
  */
 
-#include "exec/translator.h"
-#include "accel/tcg/cpu-ldst-common.h"
-#include "accel/tcg/cpu-mmu-index.h"
-#include "disas/disas.h"
-#include "exec/plugin-gen.h"
-#include "exec/target_page.h"
-#include "internal-common.h"
-#include "qemu/bswap.h"
-#include "qemu/error-report.h"
-#include "qemu/log.h"
-#include "qemu/osdep.h"
+/* S2E: the include block is replaced, see accel-deps.h. */
+#include "s2e/accel-deps.h"
 #include "tb-internal.h"
-#include "tcg/tcg-op-common.h"
 
+#include <cpu/exec/translator.h>
+#include <tcg/exec/plugin-gen.h>
+#include <tcg/tcg-op-common.h>
+
+/*
+ * S2E: can_do_io stays true, so that an MMIO access never retranslates the current
+ * TB. An access that KLEE makes has no host return address, and
+ * cpu_io_recompile() aborts when it cannot find the TB of the access.
+ */
 static void set_can_do_io(DisasContextBase *db, bool val) {
-    QEMU_BUILD_BUG_ON(sizeof_field(CPUState, neg.can_do_io) != 1);
-    tcg_gen_st8_i32(tcg_constant_i32(val), tcg_env, offsetof(CPUState, neg.can_do_io) - sizeof(CPUState));
 }
 
 bool translator_io_start(DisasContextBase *db) {
@@ -257,7 +254,10 @@ static bool translator_ld(CPUArchState *env, DisasContextBase *db, void *dest, v
          * The unaligned read is never atomic.
          */
         size_t len0 = -(pc | TARGET_PAGE_MASK);
+#ifndef CONFIG_SYMBEX
+        /* S2E: the caller reads through the softmmu, see do_read. */
         memcpy(dest, host + (pc - base), len0);
+#endif
         pc += len0;
         dest += len0;
         len -= len0;
@@ -315,6 +315,14 @@ static bool translator_ld(CPUArchState *env, DisasContextBase *db, void *dest, v
     }
 
 do_read:
+#ifdef CONFIG_SYMBEX
+    /*
+     * S2E: the caller reads through the softmmu. In multi-path builds, the host
+     * page of the active state is not the one that addend points to, and a code
+     * page with symbolic bytes has TLB_SYMB so that the softmmu concretizes them.
+     */
+    return false;
+#endif
     /*
      * Assume aligned reads should be atomic, if possible.
      * We're not in a position to jump out with EXCP_ATOMIC.
@@ -433,7 +441,10 @@ uint8_t translator_ldub(CPUArchState *env, DisasContextBase *db, vaddr pc) {
     if (!translator_ld(env, db, &val, pc, sizeof(val))) {
         MemOpIdx oi = make_memop_idx(MO_UB, db->code_mmuidx);
         val = cpu_ldb_code_mmu(env, pc, oi, 0);
+#ifndef CONFIG_SYMBEX
+        /* S2E: every read takes this path, and the record holds one instruction. */
         record_save(db, pc, &val, sizeof(val));
+#endif
     }
     return val;
 }
@@ -444,7 +455,10 @@ uint16_t translator_lduw_end(CPUArchState *env, DisasContextBase *db, vaddr pc, 
     if (!translator_ld(env, db, &val, pc, sizeof(val))) {
         MemOpIdx oi = make_memop_idx(MO_UW, db->code_mmuidx);
         val = cpu_ldw_code_mmu(env, pc, oi, 0);
+#ifndef CONFIG_SYMBEX
+        /* S2E: every read takes this path, and the record holds one instruction. */
         record_save(db, pc, &val, sizeof(val));
+#endif
     }
     if (endian & MO_BSWAP) {
         val = bswap16(val);
@@ -458,7 +472,10 @@ uint32_t translator_ldl_end(CPUArchState *env, DisasContextBase *db, vaddr pc, M
     if (!translator_ld(env, db, &val, pc, sizeof(val))) {
         MemOpIdx oi = make_memop_idx(MO_UL, db->code_mmuidx);
         val = cpu_ldl_code_mmu(env, pc, oi, 0);
+#ifndef CONFIG_SYMBEX
+        /* S2E: every read takes this path, and the record holds one instruction. */
         record_save(db, pc, &val, sizeof(val));
+#endif
     }
     if (endian & MO_BSWAP) {
         val = bswap32(val);
@@ -472,7 +489,10 @@ uint64_t translator_ldq_end(CPUArchState *env, DisasContextBase *db, vaddr pc, M
     if (!translator_ld(env, db, &val, pc, sizeof(val))) {
         MemOpIdx oi = make_memop_idx(MO_UQ, db->code_mmuidx);
         val = cpu_ldq_code_mmu(env, pc, oi, 0);
+#ifndef CONFIG_SYMBEX
+        /* S2E: every read takes this path, and the record holds one instruction. */
         record_save(db, pc, &val, sizeof(val));
+#endif
     }
     if (endian & MO_BSWAP) {
         val = bswap64(val);

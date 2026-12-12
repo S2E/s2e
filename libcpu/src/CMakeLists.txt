@@ -3,7 +3,7 @@
 
 add_library(
     cpu cpus.c exec.c exec-bp.c exec-memdbg.c exec-ram.c ioport.c memory.c timer.c
-    accel/cpu-exec.c accel/cpu-exec-common.c accel/cputlb.c accel/tb-maint.c accel/translate-all.c accel/watchpoint.c
+    accel/cpu-exec.c accel/cpu-exec-common.c accel/cputlb.c accel/tb-maint.c accel/translate-all.c accel/translator.c accel/watchpoint.c
     s2e/cpu-x86-exec.c s2e/tcg-init.c
     target-i386/cpuid.c target-i386/helper.c target-i386/op_helper.c target-i386/tcg-cpu.c target-i386/translate.c disas.c
 )

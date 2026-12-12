@@ -18,9 +18,18 @@
  * member in your target-specific DisasContext.
  */
 
-#include "exec/memop.h"
-#include "exec/vaddr.h"
-#include "tcg/tcg.h"
+/* S2E: libtcg's paths. */
+#include <tcg/exec/vaddr.h>
+#include <tcg/tcg-memop.h>
+#include <tcg/tcg.h>
+
+/* S2E: libcpu has no typedefs.h. */
+typedef struct DisasContextBase DisasContextBase;
+
+/* S2E: libcpu headers can be used from C++. */
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 /**
  * DisasJumpType:
@@ -199,16 +208,17 @@ static inline uint64_t translator_ldq(CPUArchState *env, DisasContextBase *db, v
     return translator_ldq_end(env, db, pc, MO_TE);
 }
 
+/* S2E: the MemOp casts make these functions compile as C++. */
 static inline uint16_t translator_lduw_swap(CPUArchState *env, DisasContextBase *db, vaddr pc, bool do_swap) {
-    return translator_lduw_end(env, db, pc, MO_TE ^ (do_swap * MO_BSWAP));
+    return translator_lduw_end(env, db, pc, (MemOp) (MO_TE ^ (do_swap * MO_BSWAP)));
 }
 
 static inline uint32_t translator_ldl_swap(CPUArchState *env, DisasContextBase *db, vaddr pc, bool do_swap) {
-    return translator_ldl_end(env, db, pc, MO_TE ^ (do_swap * MO_BSWAP));
+    return translator_ldl_end(env, db, pc, (MemOp) (MO_TE ^ (do_swap * MO_BSWAP)));
 }
 
 static inline uint64_t translator_ldq_swap(CPUArchState *env, DisasContextBase *db, vaddr pc, bool do_swap) {
-    return translator_ldq_end(env, db, pc, MO_TE ^ (do_swap * MO_BSWAP));
+    return translator_ldq_end(env, db, pc, (MemOp) (MO_TE ^ (do_swap * MO_BSWAP)));
 }
 #endif /* !TARGET_NOT_USING_LEGACY_NATIVE_ENDIAN_API && COMPILING_PER_TARGET */
 
@@ -257,5 +267,9 @@ size_t translator_st_len(const DisasContextBase *db);
  * translation blocks are allowed to cross page boundaries.
  */
 bool translator_is_same_page(const DisasContextBase *db, vaddr addr);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* EXEC__TRANSLATOR_H */

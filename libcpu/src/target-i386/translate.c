@@ -38,6 +38,7 @@
 // clang-format on
 
 #include <cpu/disas.h>
+#include <cpu/exec/translator.h>
 
 #ifdef CONFIG_SYMBEX
 #include <cpu/se_libcpu.h>
@@ -2430,7 +2431,7 @@ static inline void gen_jcc(DisasContext *s, int b, target_ulong val, target_ulon
 
         gen_set_label(l1);
         gen_goto_tb(s, 1, val);
-        s->is_jmp = DISAS_TB_JUMP;
+        s->is_jmp = DISAS_NORETURN;
     } else {
 
         l1 = gen_new_label();
@@ -2507,11 +2508,11 @@ static void gen_movl_seg_T0(DisasContext *s, int seg_reg, target_ulong cur_eip) 
            stop as a special handling must be done to disable hardware
            interrupts for the next instruction */
         if (seg_reg == R_SS || (s->code32 && seg_reg < R_FS))
-            s->is_jmp = DISAS_TB_JUMP;
+            s->is_jmp = DISAS_NORETURN;
     } else {
         gen_op_movl_seg_T0_vm(seg_reg);
         if (seg_reg == R_SS)
-            s->is_jmp = DISAS_TB_JUMP;
+            s->is_jmp = DISAS_NORETURN;
     }
 }
 
@@ -2765,7 +2766,7 @@ static void gen_exception(DisasContext *s, int trapno, target_ulong cur_eip) {
     gen_eob_event(s, 0, 0);
 #endif
     gen_helper_raise_exception(tcg_constant_i32(trapno));
-    s->is_jmp = DISAS_TB_JUMP;
+    s->is_jmp = DISAS_NORETURN;
 }
 
 /* an interrupt is different from an exception because of the
@@ -2779,7 +2780,7 @@ static void gen_interrupt(DisasContext *s, int intno, target_ulong cur_eip, targ
     gen_eob_event(s, 0, 0);
 #endif
     gen_helper_raise_interrupt(tcg_constant_i32(intno), tcg_constant_i32(next_eip - cur_eip));
-    s->is_jmp = DISAS_TB_JUMP;
+    s->is_jmp = DISAS_NORETURN;
 }
 
 static void gen_debug(DisasContext *s, target_ulong cur_eip) {
@@ -2790,7 +2791,7 @@ static void gen_debug(DisasContext *s, target_ulong cur_eip) {
     gen_eob_event(s, 0, 0);
 #endif
     gen_helper_debug();
-    s->is_jmp = DISAS_TB_JUMP;
+    s->is_jmp = DISAS_NORETURN;
 }
 
 /* generate a generic end of block. Trace exception is also generated
@@ -2827,7 +2828,7 @@ static void gen_eob(DisasContext *s) {
     } else {
         tcg_gen_exit_tb(NULL, 0);
     }
-    s->is_jmp = DISAS_TB_JUMP;
+    s->is_jmp = DISAS_NORETURN;
 }
 
 /* generate a jump to eip. No segment change must happen before as a
@@ -2836,7 +2837,7 @@ static void gen_jmp_tb(DisasContext *s, target_ulong eip, int tb_num) {
     if (s->jmp_opt) {
         gen_update_cc_op(s);
         gen_goto_tb(s, tb_num, eip);
-        s->is_jmp = DISAS_TB_JUMP;
+        s->is_jmp = DISAS_NORETURN;
     } else {
         gen_jmp_im(s, eip);
 #ifdef CONFIG_SYMBEX
@@ -6770,7 +6771,7 @@ reswitch:
             gen_eob_event(s, 0, 0);
 #endif
             gen_helper_icebp();
-            s->is_jmp = DISAS_TB_JUMP;
+            s->is_jmp = DISAS_NORETURN;
             break;
         case 0xfa: /* cli */
             if (!s->vm86) {
@@ -7015,7 +7016,7 @@ reswitch:
                     gen_op_set_cc_op(s->cc_op);
                 gen_jmp_im(s, pc_start - s->cs_base);
                 gen_helper_hlt(tcg_constant_i32(s->pc - pc_start));
-                s->is_jmp = DISAS_TB_JUMP;
+                s->is_jmp = DISAS_NORETURN;
             }
             break;
         case 0x100:
@@ -7169,7 +7170,7 @@ reswitch:
                                 } else {
                                     gen_helper_vmrun(tcg_constant_i32(s->aflag), tcg_constant_i32(s->pc - pc_start));
                                     tcg_gen_exit_tb(s->tb, 0);
-                                    s->is_jmp = DISAS_TB_JUMP;
+                                    s->is_jmp = DISAS_NORETURN;
                                 }
                                 break;
                             case 1: /* VMMCALL */
