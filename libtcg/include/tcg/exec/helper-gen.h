@@ -9,7 +9,7 @@
 
 #include "helper-gen-common.h"
 
-#define HELPER_H "tcg/helper.h"
+#define HELPER_H "helper.h"
 #include "helper-gen.h.inc"
 #undef HELPER_H
 

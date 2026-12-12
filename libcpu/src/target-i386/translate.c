@@ -29,7 +29,7 @@
 #include <tcg/exec/helper-proto.h>
 #include <tcg/exec/helper-gen.h>
 
-#define HELPER_H "tcg/helper.h"
+#define HELPER_H "helper.h"
 #include <tcg/exec/helper-info.c.inc>
 #undef HELPER_H
 

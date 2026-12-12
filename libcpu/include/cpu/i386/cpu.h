@@ -32,7 +32,7 @@
 #include "cpuid.h"
 #include "defs.h"
 
-#include <tcg/regs.h>
+#include <cpu/i386/regs.h>
 
 #ifdef __cplusplus
 extern "C" {
