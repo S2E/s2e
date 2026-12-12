@@ -48,6 +48,14 @@
 ///    QEMU vmport device, traps after it. QEMU writes the debug registers while
 ///    it handles that port, in the middle of the instruction (see
 ///    read_io_port()). Linux targets only, because the port needs root access.
+///  - step over breakpoint: after an instruction breakpoint traps, the parent
+///    single-steps the instruction with the breakpoint still armed. The step
+///    traps after the instruction, because the resume flag (RF) that the kernel
+///    sets suppresses the breakpoint. Linux targets only, because the parent
+///    single-steps the child with ptrace().
+///  - breakpoint on the second page: an instruction breakpoint on the first
+///    instruction of a page traps, when the code reaches it from the end of the
+///    previous page without a jump, which a TB may cover.
 ///
 /// Each case runs natively and then in KLEE, which S2E uses while a register is
 /// symbolic. In KLEE, the mov ss, exec breakpoint and fork in access cases fork
@@ -107,6 +115,8 @@ enum test_case {
     CASE_EXEC_BREAKPOINT,
     CASE_FORK_IN_ACCESS,
     CASE_IO_SYNC,
+    CASE_STEP_OVER_BREAKPOINT,
+    CASE_SECOND_PAGE_BREAKPOINT,
     CASE_COUNT
 };
 
@@ -118,6 +128,8 @@ static const char *const s_case_names[CASE_COUNT] = {
     [CASE_EXEC_BREAKPOINT] = "exec breakpoint",
     [CASE_FORK_IN_ACCESS] = "fork in access",
     [CASE_IO_SYNC] = "io sync",
+    [CASE_STEP_OVER_BREAKPOINT] = "step over breakpoint",
+    [CASE_SECOND_PAGE_BREAKPOINT] = "breakpoint on the second page",
 };
 
 static const char *const s_mode_names[] = {"native", "klee"};
@@ -139,6 +151,10 @@ extern const char icebp_trap_pc[];
 extern const char exec_bp_pc[];
 extern const char bsf_trap_pc[];
 extern const char io_trap_pc[];
+extern const char step_bp_pc[];
+// Where the single step of the step over breakpoint case must trap.
+extern const char step_next_pc[];
+extern const char second_page_bp_pc[];
 
 static int g_failures;
 
@@ -187,6 +203,40 @@ static __attribute__((noinline)) void run_exec_breakpoint(uint32_t sym) {
                          : "memory");
 }
 
+/// Executes the instruction on which the step over breakpoint case sets DR0, and
+/// the one where its single step traps.
+///
+/// @param sym the value of edx, see load_word()
+static __attribute__((noinline)) void run_step_over_breakpoint(uint32_t sym) {
+    __asm__ __volatile__(ASM_LABEL(step_bp_pc) "nop\n" ASM_LABEL(step_next_pc) "nop\n"
+                         : /* no outputs */
+                         : "d"(sym)
+                         : "memory");
+}
+
+// A function that starts 4 bytes before the end of a page, so that its fifth
+// instruction starts the next page. The code before it on its page never runs.
+__asm__(".text\n"
+        ".balign 4096\n"
+        ".skip 4092, 0xcc\n"
+        ".globl " ASM_NAME(second_page_fn) "\n" ASM_NAME(second_page_fn) ":\n"
+                                                                         "nop\n"
+                                                                         "nop\n"
+                                                                         "nop\n"
+                                                                         "nop\n" ASM_LABEL(second_page_bp_pc) "nop\n"
+                                                                                                              "ret\n");
+
+/// Calls second_page_fn(), on whose second page the breakpoint on the second page
+/// case sets DR0.
+///
+/// @param sym the value of edx, see load_word()
+static __attribute__((noinline)) void run_second_page_breakpoint(uint32_t sym) {
+    __asm__ __volatile__("call " ASM_NAME(second_page_fn) "\n"
+                         : /* no outputs */
+                         : "d"(sym)
+                         : "memory");
+}
+
 /// Scans a dword in memory with bsf. libcpu translates bsf into a load followed by
 /// a branch on whether the loaded value is zero, so a symbolic value makes KLEE
 /// fork inside the instruction, after the access.
@@ -214,8 +264,9 @@ static __attribute__((noinline)) void read_io_port(volatile void *ptr, uint32_t 
 /// @return true if the target can run the case.
 static int is_supported(enum test_case c) {
 #ifdef _WIN32
-    // User mode cannot access I/O ports on Windows.
-    return c != CASE_IO_SYNC;
+    // User mode cannot access I/O ports on Windows, and the process does not
+    // single-step itself.
+    return c != CASE_IO_SYNC && c != CASE_STEP_OVER_BREAKPOINT;
 #else
     // Linux refuses unaligned breakpoints.
     return c != CASE_UNALIGNED && c != CASE_UNALIGNED_MOV_SS;
@@ -237,6 +288,10 @@ static uintptr_t case_dr0(enum test_case c) {
             return (uintptr_t) &g_bsf_data;
         case CASE_IO_SYNC:
             return (uintptr_t) &g_io_buffer;
+        case CASE_STEP_OVER_BREAKPOINT:
+            return (uintptr_t) step_bp_pc;
+        case CASE_SECOND_PAGE_BREAKPOINT:
+            return (uintptr_t) second_page_bp_pc;
         default:
             return 0;
     }
@@ -247,7 +302,14 @@ static uintptr_t case_dr7(enum test_case c) {
     if (!case_dr0(c)) {
         return 0;
     }
-    return c == CASE_EXEC_BREAKPOINT ? DR7_DR0_EXEC : DR7_DR0_RW_2_BYTES;
+    switch (c) {
+        case CASE_EXEC_BREAKPOINT:
+        case CASE_STEP_OVER_BREAKPOINT:
+        case CASE_SECOND_PAGE_BREAKPOINT:
+            return DR7_DR0_EXEC;
+        default:
+            return DR7_DR0_RW_2_BYTES;
+    }
 }
 
 /// @return the address at which the case must trap.
@@ -264,6 +326,10 @@ static uintptr_t case_trap_pc(enum test_case c) {
             return (uintptr_t) bsf_trap_pc;
         case CASE_IO_SYNC:
             return (uintptr_t) io_trap_pc;
+        case CASE_STEP_OVER_BREAKPOINT:
+            return (uintptr_t) step_bp_pc;
+        case CASE_SECOND_PAGE_BREAKPOINT:
+            return (uintptr_t) second_page_bp_pc;
         default:
             return (uintptr_t) icebp_trap_pc;
     }
@@ -316,6 +382,12 @@ static void run_case(enum test_case c, uint32_t sym) {
             break;
         case CASE_FORK_IN_ACCESS:
             scan_word(&g_bsf_data, sym);
+            break;
+        case CASE_STEP_OVER_BREAKPOINT:
+            run_step_over_breakpoint(sym);
+            break;
+        case CASE_SECOND_PAGE_BREAKPOINT:
+            run_second_page_breakpoint(sym);
             break;
         default:
             read_io_port(&g_io_buffer, sym);
@@ -517,6 +589,43 @@ static int poke_user(pid_t pid, size_t offset, uintptr_t value) {
     return (int) ptrace(PTRACE_POKEUSER, pid, (void *) offset, (void *) value);
 }
 
+/// Single-steps the child, which stopped at the instruction breakpoint of the step
+/// over breakpoint case, with the breakpoint still armed. The step must trap after
+/// that instruction.
+///
+/// @param pid the child
+/// @param mode "native" or "klee"
+/// @param status receives the status of the stop after the step
+/// @return true if the child is stopped after the step
+static int check_single_step(pid_t pid, const char *mode, int *status) {
+    const char *name = s_case_names[CASE_STEP_OVER_BREAKPOINT];
+
+    ptrace(PTRACE_SINGLESTEP, pid, NULL, NULL);
+    waitpid(pid, status, 0);
+
+    if (!WIFSTOPPED(*status)) {
+        s2e_printf("FAILED: %s (%s): child ended during the single step\n", name, mode);
+        ++g_failures;
+        return 0;
+    }
+
+    uintptr_t pc = (uintptr_t) peek_user(pid, PC_OFFSET);
+    if (WSTOPSIG(*status) != SIGTRAP) {
+        s2e_printf("FAILED: %s (%s): single step stopped with signal %d\n", name, mode, WSTOPSIG(*status));
+        ++g_failures;
+        // The resumed child does not receive the signal, and the faulting
+        // instruction would run again forever.
+        poke_user(pid, PC_OFFSET, (uintptr_t) step_next_pc);
+    } else if (pc != (uintptr_t) step_next_pc) {
+        s2e_printf("FAILED: %s (%s): single step trapped at %p, expected %p\n", name, mode, (void *) pc,
+                   (void *) step_next_pc);
+        ++g_failures;
+    } else {
+        s2e_printf("passed: %s (%s): single step\n", name, mode);
+    }
+    return 1;
+}
+
 /// Resumes the child for one case and checks how it stops.
 ///
 /// @param pid the child, stopped before the case
@@ -542,6 +651,13 @@ static int run_child_case(pid_t pid, int *status) {
     uintptr_t dr6 = trapped ? (uintptr_t) peek_user(pid, DEBUG_REG_OFFSET(6)) : 0;
 
     check_trap(s_mode_names[mode], c, trapped, is_db, pc, dr6);
+
+    if (c == CASE_STEP_OVER_BREAKPOINT && is_db && pc == (uintptr_t) step_bp_pc) {
+        poke_user(pid, DEBUG_REG_OFFSET(6), 0);
+        if (!check_single_step(pid, s_mode_names[mode], status)) {
+            return 0;
+        }
+    }
 
     poke_user(pid, DEBUG_REG_OFFSET(7), 0);
     poke_user(pid, DEBUG_REG_OFFSET(6), 0);
