@@ -208,10 +208,6 @@ static inline void instr_translate_compute_reg_mask_end(DisasContext *dc) {
 
     tcg_calc_regmask(tcg_ctx, &rmask, &wmask, &accesses_mem);
 
-    // First six bits denote access to flags registers + env ptr
-    rmask >>= 6;
-    wmask >>= 6;
-
     g_sqi.events.on_translate_register_access(dc->base.tb, dc->insPc, rmask, wmask, (int) accesses_mem);
 
     dc->done_reg_access_end = 1;

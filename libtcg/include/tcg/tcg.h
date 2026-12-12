@@ -538,6 +538,12 @@ struct TCGContext {
     unsigned env_offset_ccop;
     unsigned env_sizeof_ccop;
 
+    /* S2E: layout of the general-purpose registers in the CPU state, which
+       tcg_calc_regmask() uses to map a global to a register number. */
+    unsigned env_offset_regs;
+    unsigned env_sizeof_reg;
+    unsigned env_nb_regs;
+
 #ifdef CONFIG_SYMBEX
     /* Signed: se_tb_abort lives in CPUState, below env (S2E). */
     int env_offset_se_tb_abort;
