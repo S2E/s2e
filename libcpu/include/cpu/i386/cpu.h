@@ -67,7 +67,7 @@ typedef struct CPUX86State {
 
     /* emulator internal eflags handling */
     /* The order must match _M_CC_*** constants in helper.h */
-    target_ulong cc_op; /* target_ulong for uniform alignment */
+    uint32_t cc_op;
     target_ulong cc_src;
     target_ulong cc_dst;
     target_ulong cc_src2; /* temporary for rcr/rcl */
