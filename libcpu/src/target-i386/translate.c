@@ -144,6 +144,8 @@ typedef struct DisasContext {
 #endif
     CPUX86State *env;
     // enum ETranslationBlockType tb_type;
+    target_ulong insn_pc; /* pc of the first byte of the current instruction */
+    sigjmp_buf jmpbuf;
 } DisasContext;
 
 #ifdef CONFIG_SYMBEX
@@ -154,12 +156,31 @@ typedef struct DisasContext {
 #define SET_TB_CALL_EIP(call_eip)
 #endif
 
-/* S2E: upstream's advance_pc() from decode-new.c.inc, without the checks that
-   abort the decoding of the instruction. */
+#define X86_MAX_INSN_LENGTH 15
+
+static inline int cur_insn_len(DisasContext *s) {
+    return s->pc - s->insn_pc;
+}
+
+/* S2E: upstream's advance_pc() from decode-new.c.inc, without the check for an
+   instruction that crosses into the second page of the TB. translate_insn()
+   catches the longjmp. */
 static uint64_t advance_pc(CPUX86State *env, DisasContext *s, int num_bytes) {
     uint64_t pc = s->pc;
 
     s->pc += num_bytes;
+    if (unlikely(cur_insn_len(s) > X86_MAX_INSN_LENGTH)) {
+        /* If the instruction's 16th byte is on a different page than the 1st, a
+         * page fault on the second page wins over the general protection fault
+         * caused by the instruction being too long.
+         * This can happen even if the operand is only one byte long!
+         */
+        if (((s->pc - 1) ^ (pc - 1)) & TARGET_PAGE_MASK) {
+            (void) cpu_ldub_code(env, (s->pc - 1) & TARGET_PAGE_MASK);
+        }
+        siglongjmp(s->jmpbuf, 1);
+    }
+
     return pc;
 }
 
@@ -4077,10 +4098,6 @@ static target_ulong disas_insn(DisasContext *s, target_ulong pc_start) {
     target_ulong next_eip, tval;
     int rex_w, rex_r;
 
-    // This is required for precise pc generation. The trailing zero pads out
-    // the fixed INSN_START_WORDS-wide slot; i386 only uses one extra word.
-    tcg_gen_insn_start(pc_start, s->cc_op, 0);
-
 #ifdef ENABLE_PRECISE_EXCEPTION_DEBUGGING
     tcg_gen_movi_tl(cpu_tmp0, pc_start - s->cs_base);
     tcg_gen_st_tl(cpu_tmp0, tcg_env, offsetof(CPUArchState, precise_eip));
@@ -7748,6 +7765,34 @@ static inline void gen_tb_end(TranslationBlock *tb) {
     }
 }
 
+/*
+ * Translates the instruction at pc_start and returns the address of the next one.
+ * An instruction longer than 15 bytes raises #GP (see advance_pc()). The decoder
+ * emits ops while it reads the instruction, so they are removed first.
+ */
+static target_ulong translate_insn(DisasContext *s, target_ulong pc_start) {
+    int orig_cc_op = s->cc_op;
+    TCGOp *insn_start;
+
+    // This is required for precise pc generation. The trailing zero pads out
+    // the fixed INSN_START_WORDS-wide slot; i386 only uses one extra word.
+    tcg_gen_insn_start(pc_start, s->cc_op, 0);
+    insn_start = tcg_last_op();
+    s->insn_pc = pc_start;
+
+    switch (sigsetjmp(s->jmpbuf, 0)) {
+        case 0:
+            return disas_insn(s, pc_start);
+        case 1:
+            tcg_remove_ops_after(insn_start);
+            s->cc_op = orig_cc_op;
+            gen_exception(s, EXCP0D_GPF, pc_start - s->cs_base);
+            return s->pc;
+        default:
+            g_assert_not_reached();
+    }
+}
+
 /* generate intermediate code in gen_opc_buf and gen_opparam_buf for
    basic block 'tb'.*/
 static inline void gen_intermediate_code_internal(CPUX86State *env, TranslationBlock *tb, int max_insns) {
@@ -7868,7 +7913,7 @@ static inline void gen_intermediate_code_internal(CPUX86State *env, TranslationB
         dc->nextPc = -1;
 #endif
 
-        new_pc_ptr = disas_insn(dc, pc_ptr);
+        new_pc_ptr = translate_insn(dc, pc_ptr);
 
 #ifdef CONFIG_SYMBEX
         // Compute the register mask and send the onRegisterAccess event
