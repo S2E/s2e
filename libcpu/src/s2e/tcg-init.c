@@ -51,27 +51,14 @@ bool icount_align_option;
 
 static void cpu_gen_init(TCGContext *ctx) {
     extern CPUArchState *env;
-    ctx->tcg_struct_size = sizeof(*ctx);
-    ctx->env_ptr = (uintptr_t) &env;
     ctx->env_offset_eip = offsetof(CPUArchState, eip);
     ctx->env_sizeof_eip = sizeof(env->eip);
     ctx->env_offset_ccop = offsetof(CPUArchState, cc_op);
     ctx->env_sizeof_ccop = sizeof(env->cc_op);
-    ctx->env_offset_df = offsetof(CPUArchState, df);
-
-    ctx->tlbe_size = sizeof(CPUTLBEntry);
-    ctx->tlbe_offset_addend = offsetof(CPUTLBEntry, addend);
-    ctx->tlbe_offset_addr_read = offsetof(CPUTLBEntry, addr_read);
-    ctx->tlbe_offset_addr_write = offsetof(CPUTLBEntry, addr_write);
 
 #ifdef CONFIG_SYMBEX
-    ctx->tlbe_offset_symbex_addend = offsetof(CPUTLBEntry, se_addend);
     ctx->env_offset_se_tb_abort = (int) offsetof(ArchCPU, parent_obj.se_tb_abort) - (int) offsetof(ArchCPU, env);
 #endif
-
-    ctx->target_page_bits = TARGET_PAGE_BITS;
-    ctx->cpu_tlb_entry_bits = CPU_TLB_ENTRY_BITS;
-    ctx->cpu_tlb_size = CPU_TLB_SIZE;
 
     ctx->addr_type = TARGET_LONG_BITS == 32 ? TCG_TYPE_I32 : TCG_TYPE_I64;
     ctx->page_bits = TARGET_PAGE_BITS;

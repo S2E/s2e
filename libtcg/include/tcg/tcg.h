@@ -429,7 +429,6 @@ static inline TCGRegSet output_pref(const TCGOp *op, unsigned i) {
 }
 
 struct TCGContext {
-    unsigned tcg_struct_size;
     uintptr_t pool_cur, pool_end;
     TCGPool *pool_first, *pool_current, *pool_first_large;
     int nb_labels;
@@ -532,35 +531,17 @@ struct TCGContext {
     /* Exit to translator on overflow. */
     sigjmp_buf jmp_trans;
 
-    /**
-     * Dummy marker, what follows it must be inited before calling
-     * tcg_context_init
-     */
-    void *__caller_init;
-
-    /* Everything below is set before initializing TCG */
-    // CPU state offset information
-    uintptr_t env_ptr;
+    /* S2E: offsets and sizes of CPU state fields, which the LLVM translator
+       (tcg-llvm.cpp) reads. libcpu sets them in cpu_gen_init(). */
     unsigned env_offset_eip;
     unsigned env_sizeof_eip;
     unsigned env_offset_ccop;
     unsigned env_sizeof_ccop;
-    unsigned env_offset_df;
-
-    unsigned tlbe_size;
-    unsigned tlbe_offset_addend;
-    unsigned tlbe_offset_addr_read;
-    unsigned tlbe_offset_addr_write;
 
 #ifdef CONFIG_SYMBEX
-    unsigned tlbe_offset_symbex_addend;
     /* Signed: se_tb_abort lives in CPUState, below env (S2E). */
     int env_offset_se_tb_abort;
 #endif
-
-    unsigned target_page_bits;
-    unsigned cpu_tlb_entry_bits;
-    unsigned cpu_tlb_size;
 };
 
 static inline bool temp_readonly(TCGTemp *ts) {
