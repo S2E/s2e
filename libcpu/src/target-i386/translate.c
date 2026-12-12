@@ -154,6 +154,33 @@ typedef struct DisasContext {
 #define SET_TB_CALL_EIP(call_eip)
 #endif
 
+/* S2E: upstream's advance_pc() from decode-new.c.inc, without the checks that
+   abort the decoding of the instruction. */
+static uint64_t advance_pc(CPUX86State *env, DisasContext *s, int num_bytes) {
+    uint64_t pc = s->pc;
+
+    s->pc += num_bytes;
+    return pc;
+}
+
+static inline uint8_t x86_ldub_code(CPUX86State *env, DisasContext *s) {
+    return cpu_ldub_code(env, advance_pc(env, s, 1));
+}
+
+static inline uint16_t x86_lduw_code(CPUX86State *env, DisasContext *s) {
+    return cpu_lduw_code(env, advance_pc(env, s, 2));
+}
+
+static inline uint32_t x86_ldl_code(CPUX86State *env, DisasContext *s) {
+    return cpu_ldl_code(env, advance_pc(env, s, 4));
+}
+
+/* S2E: also defined for i386, because the S2E instruction (0x0f 0x3f) has an
+   8-byte operand. */
+static inline uint64_t x86_ldq_code(CPUX86State *env, DisasContext *s) {
+    return cpu_ldq_code(env, advance_pc(env, s, 8));
+}
+
 #ifdef CONFIG_SYMBEX
 static inline void instr_translate_compute_reg_mask_end(DisasContext *dc) {
     uint64_t rmask, wmask, accesses_mem;
@@ -2054,7 +2081,7 @@ static void gen_lea_modrm(DisasContext *s, int modrm, int *reg_ptr, int *offset_
 
         if (base == 4) {
             havesib = 1;
-            code = cpu_ldub_code(s->env, s->pc++);
+            code = x86_ldub_code(s->env, s);
             scale = (code >> 6) & 3;
             index = ((code >> 3) & 7) | REX_X(s);
             base = (code & 7);
@@ -2065,8 +2092,7 @@ static void gen_lea_modrm(DisasContext *s, int modrm, int *reg_ptr, int *offset_
             case 0:
                 if ((base & 7) == 5) {
                     base = -1;
-                    disp = (int32_t) cpu_ldl_code(s->env, s->pc);
-                    s->pc += 4;
+                    disp = (int32_t) x86_ldl_code(s->env, s);
                     if (CODE64(s) && !havesib) {
                         disp += s->pc + s->rip_offset;
 #ifdef CONFIG_SYMBEX
@@ -2080,12 +2106,11 @@ static void gen_lea_modrm(DisasContext *s, int modrm, int *reg_ptr, int *offset_
                 }
                 break;
             case 1:
-                disp = (int8_t) cpu_ldub_code(s->env, s->pc++);
+                disp = (int8_t) x86_ldub_code(s->env, s);
                 break;
             default:
             case 2:
-                disp = (int32_t) cpu_ldl_code(s->env, s->pc);
-                s->pc += 4;
+                disp = (int32_t) x86_ldl_code(s->env, s);
                 break;
         }
 
@@ -2147,8 +2172,7 @@ static void gen_lea_modrm(DisasContext *s, int modrm, int *reg_ptr, int *offset_
         switch (mod) {
             case 0:
                 if (rm == 6) {
-                    disp = cpu_lduw_code(s->env, s->pc);
-                    s->pc += 2;
+                    disp = x86_lduw_code(s->env, s);
                     gen_op_movl_A0_im(disp);
                     rm = 0; /* avoid SS override */
                     goto no_rm;
@@ -2157,12 +2181,11 @@ static void gen_lea_modrm(DisasContext *s, int modrm, int *reg_ptr, int *offset_
                 }
                 break;
             case 1:
-                disp = (int8_t) cpu_ldub_code(s->env, s->pc++);
+                disp = (int8_t) x86_ldub_code(s->env, s);
                 break;
             default:
             case 2:
-                disp = cpu_lduw_code(s->env, s->pc);
-                s->pc += 2;
+                disp = x86_lduw_code(s->env, s);
                 break;
         }
         switch (rm) {
@@ -2229,7 +2252,7 @@ static void gen_nop_modrm(DisasContext *s, int modrm) {
         base = rm;
 
         if (base == 4) {
-            code = cpu_ldub_code(s->env, s->pc++);
+            code = x86_ldub_code(s->env, s);
             base = (code & 7);
         }
 
@@ -2322,17 +2345,14 @@ static inline uint32_t insn_get(DisasContext *s, int ot) {
 
     switch (ot) {
         case OT_BYTE:
-            ret = cpu_ldub_code(s->env, s->pc);
-            s->pc++;
+            ret = x86_ldub_code(s->env, s);
             break;
         case OT_WORD:
-            ret = cpu_lduw_code(s->env, s->pc);
-            s->pc += 2;
+            ret = x86_lduw_code(s->env, s);
             break;
         default:
         case OT_LONG:
-            ret = cpu_ldl_code(s->env, s->pc);
-            s->pc += 4;
+            ret = x86_ldl_code(s->env, s);
             break;
     }
     return ret;
@@ -3138,7 +3158,7 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
         gen_helper_enter_mmx();
     }
 
-    modrm = cpu_ldub_code(s->env, s->pc++);
+    modrm = x86_ldub_code(s->env, s);
     reg = ((modrm >> 3) & 7);
     if (is_xmm)
         reg |= rex_r;
@@ -3333,8 +3353,8 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
 
                 if (b1 == 1 && reg != 0)
                     goto illegal_op;
-                field_length = cpu_ldub_code(s->env, s->pc++) & 0x3F;
-                bit_index = cpu_ldub_code(s->env, s->pc++) & 0x3F;
+                field_length = x86_ldub_code(s->env, s) & 0x3F;
+                bit_index = x86_ldub_code(s->env, s) & 0x3F;
                 tcg_gen_addi_ptr(cpu_ptr0, tcg_env, offsetof(CPUX86State, xmm_regs[reg]));
                 if (b1 == 1)
                     gen_helper_extrq_i(cpu_ptr0, tcg_constant_i32(bit_index), tcg_constant_i32(field_length));
@@ -3447,7 +3467,7 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
                 if (b1 >= 2) {
                     goto illegal_op;
                 }
-                val = cpu_ldub_code(s->env, s->pc++);
+                val = x86_ldub_code(s->env, s);
                 if (is_xmm) {
                     gen_op_movl_T0_im(val);
                     tcg_gen_st32_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_t0.XMM_L(0)));
@@ -3590,7 +3610,7 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
             case 0x1c4:
                 s->rip_offset = 1;
                 gen_ldst_modrm(s, modrm, OT_WORD, OR_TMP0, 0);
-                val = cpu_ldub_code(s->env, s->pc++);
+                val = x86_ldub_code(s->env, s);
                 if (b1) {
                     val &= 7;
                     tcg_gen_st16_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_regs[reg].XMM_W(val)));
@@ -3604,7 +3624,7 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
                 if (mod != 3)
                     goto illegal_op;
                 ot = (s->dflag == 2) ? OT_QUAD : OT_LONG;
-                val = cpu_ldub_code(s->env, s->pc++);
+                val = x86_ldub_code(s->env, s);
                 if (b1) {
                     val &= 7;
                     rm = (modrm & 7) | REX_B(s);
@@ -3661,7 +3681,7 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
                     goto crc32;
             case 0x038:
                 b = modrm;
-                modrm = cpu_ldub_code(s->env, s->pc++);
+                modrm = x86_ldub_code(s->env, s);
                 rm = modrm & 7;
                 reg = ((modrm >> 3) & 7) | rex_r;
                 mod = (modrm >> 6) & 3;
@@ -3734,7 +3754,7 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
             case 0x338: /* crc32 */
             crc32:
                 b = modrm;
-                modrm = cpu_ldub_code(s->env, s->pc++);
+                modrm = x86_ldub_code(s->env, s);
                 reg = ((modrm >> 3) & 7) | rex_r;
 
                 if (b != 0xf0 && b != 0xf1)
@@ -3763,7 +3783,7 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
             case 0x03a:
             case 0x13a:
                 b = modrm;
-                modrm = cpu_ldub_code(s->env, s->pc++);
+                modrm = x86_ldub_code(s->env, s);
                 rm = modrm & 7;
                 reg = ((modrm >> 3) & 7) | rex_r;
                 mod = (modrm >> 6) & 3;
@@ -3783,7 +3803,7 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
                     if (mod != 3)
                         gen_lea_modrm(s, modrm, &reg_addr, &offset_addr);
                     reg = ((modrm >> 3) & 7) | rex_r;
-                    val = cpu_ldub_code(s->env, s->pc++);
+                    val = x86_ldub_code(s->env, s);
                     switch (b) {
                         case 0x14: /* pextrb */
                             tcg_gen_ld8u_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_regs[reg].XMM_B(val & 15)));
@@ -3903,7 +3923,7 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
                         gen_ldq_env_A0(s->mem_index, op2_offset);
                     }
                 }
-                val = cpu_ldub_code(s->env, s->pc++);
+                val = x86_ldub_code(s->env, s);
 
                 if ((b & 0xfc) == 0x60) { /* pcmpXstrX */
                     s->cc_op = CC_OP_EFLAGS;
@@ -3968,7 +3988,7 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
             case 0x0f: /* 3DNow! data insns */
                 if (!(s->cpuid_ext2_features & CPUID_EXT2_3DNOW))
                     goto illegal_op;
-                val = cpu_ldub_code(s->env, s->pc++);
+                val = x86_ldub_code(s->env, s);
                 sse_op2 = sse_op_table5[val];
                 if (!sse_op2)
                     goto illegal_op;
@@ -3978,14 +3998,14 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
                 break;
             case 0x70: /* pshufx insn */
             case 0xc6: /* pshufx insn */
-                val = cpu_ldub_code(s->env, s->pc++);
+                val = x86_ldub_code(s->env, s);
                 tcg_gen_addi_ptr(cpu_ptr0, tcg_env, op1_offset);
                 tcg_gen_addi_ptr(cpu_ptr1, tcg_env, op2_offset);
                 ((void (*)(TCGv_ptr, TCGv_ptr, TCGv_i32)) sse_op2)(cpu_ptr0, cpu_ptr1, tcg_constant_i32(val));
                 break;
             case 0xc2:
                 /* compare insns */
-                val = cpu_ldub_code(s->env, s->pc++);
+                val = x86_ldub_code(s->env, s);
                 if (val >= 8)
                     goto illegal_op;
                 sse_op2 = sse_op_table4[val][b1];
@@ -4080,8 +4100,7 @@ static target_ulong disas_insn(DisasContext *s, target_ulong pc_start) {
 #endif
     s->rip_offset = 0; /* for relative ip address */
 next_byte:
-    b = cpu_ldub_code(s->env, s->pc);
-    s->pc++;
+    b = x86_ldub_code(s->env, s);
 /* check prefixes */
 #ifdef TARGET_X86_64
     if (CODE64(s)) {
@@ -4199,24 +4218,23 @@ reswitch:
             if (likely(*g_sqi.mode.allow_custom_instructions)) {
                 instr_gen_pc_update(s, pc_start, s->cs_base);
 
-                uint64_t arg = cpu_ldq_code(s->env, s->pc);
+                uint64_t arg = x86_ldq_code(s->env, s);
                 g_sqi.events.tcg_emit_custom_instruction(arg);
             } else {
                 goto illegal_op;
             }
 #else
             /* Some simple symbex opcodes can be made available without symbex extensions */
-            uint64_t se_opcode = cpu_ldq_code(s->env, s->pc);
+            uint64_t se_opcode = x86_ldq_code(s->env, s);
             tcg_gen_movi_i64(cpu_tmp1_i64, se_opcode);
             gen_helper_se_opcode(cpu_tmp1_i64);
 #endif
-            s->pc += 8;
             break;
         }
         case 0x0f:
             /**************************/
             /* extended op code */
-            b = cpu_ldub_code(s->env, s->pc++) | 0x100;
+            b = x86_ldub_code(s->env, s) | 0x100;
             goto reswitch;
 
         /**************************/
@@ -4240,7 +4258,7 @@ reswitch:
 
             switch (f) {
                 case 0: /* OP Ev, Gv */
-                    modrm = cpu_ldub_code(s->env, s->pc++);
+                    modrm = x86_ldub_code(s->env, s);
                     reg = ((modrm >> 3) & 7) | rex_r;
                     mod = (modrm >> 6) & 3;
                     rm = (modrm & 7) | REX_B(s);
@@ -4262,7 +4280,7 @@ reswitch:
                     gen_op(s, op, ot, opreg);
                     break;
                 case 1: /* OP Gv, Ev */
-                    modrm = cpu_ldub_code(s->env, s->pc++);
+                    modrm = x86_ldub_code(s->env, s);
                     mod = (modrm >> 6) & 3;
                     reg = ((modrm >> 3) & 7) | rex_r;
                     rm = (modrm & 7) | REX_B(s);
@@ -4297,7 +4315,7 @@ reswitch:
             else
                 ot = dflag + OT_WORD;
 
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             mod = (modrm >> 6) & 3;
             rm = (modrm & 7) | REX_B(s);
             op = (modrm >> 3) & 7;
@@ -4345,7 +4363,7 @@ reswitch:
             else
                 ot = dflag + OT_WORD;
 
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             mod = (modrm >> 6) & 3;
             rm = (modrm & 7) | REX_B(s);
             op = (modrm >> 3) & 7;
@@ -4577,7 +4595,7 @@ reswitch:
             else
                 ot = dflag + OT_WORD;
 
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             mod = (modrm >> 6) & 3;
             rm = (modrm & 7) | REX_B(s);
             op = (modrm >> 3) & 7;
@@ -4700,7 +4718,7 @@ reswitch:
             else
                 ot = dflag + OT_WORD;
 
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             reg = ((modrm >> 3) & 7) | rex_r;
 
             gen_ldst_modrm(s, modrm, ot, OR_TMP0, 0);
@@ -4765,7 +4783,7 @@ reswitch:
         case 0x69:  /* imul Gv, Ev, I */
         case 0x6b:
             ot = dflag + OT_WORD;
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             reg = ((modrm >> 3) & 7) | rex_r;
             if (b == 0x69)
                 s->rip_offset = insn_const_size(ot);
@@ -4829,7 +4847,7 @@ reswitch:
                 ot = OT_BYTE;
             else
                 ot = dflag + OT_WORD;
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             reg = ((modrm >> 3) & 7) | rex_r;
             mod = (modrm >> 6) & 3;
             if (mod == 3) {
@@ -4860,7 +4878,7 @@ reswitch:
                 ot = OT_BYTE;
             else
                 ot = dflag + OT_WORD;
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             reg = ((modrm >> 3) & 7) | rex_r;
             mod = (modrm >> 6) & 3;
             t0 = tcg_temp_new();
@@ -4903,7 +4921,7 @@ reswitch:
             s->cc_op = CC_OP_SUBB + ot;
         } break;
         case 0x1c7: /* cmpxchg8b */
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             mod = (modrm >> 6) & 3;
             if ((mod == 3) || ((modrm & 0x38) != 0x8))
                 goto illegal_op;
@@ -4986,7 +5004,7 @@ reswitch:
             } else {
                 ot = dflag + OT_WORD;
             }
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             mod = (modrm >> 6) & 3;
             gen_pop_T0(s);
             if (mod == 3) {
@@ -5005,9 +5023,8 @@ reswitch:
         case 0xc8: /* enter */
         {
             int level;
-            val = cpu_lduw_code(s->env, s->pc);
-            s->pc += 2;
-            level = cpu_ldub_code(s->env, s->pc++);
+            val = x86_lduw_code(s->env, s);
+            level = x86_ldub_code(s->env, s);
             gen_enter(s, val, level);
         } break;
         case 0xc9: /* leave */
@@ -5086,7 +5103,7 @@ reswitch:
                 ot = OT_BYTE;
             else
                 ot = dflag + OT_WORD;
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             reg = ((modrm >> 3) & 7) | rex_r;
 
             /* generate a generic store */
@@ -5098,7 +5115,7 @@ reswitch:
                 ot = OT_BYTE;
             else
                 ot = dflag + OT_WORD;
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             mod = (modrm >> 6) & 3;
             if (mod != 3) {
                 s->rip_offset = insn_const_size(ot);
@@ -5117,14 +5134,14 @@ reswitch:
                 ot = OT_BYTE;
             else
                 ot = OT_WORD + dflag;
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             reg = ((modrm >> 3) & 7) | rex_r;
 
             gen_ldst_modrm(s, modrm, ot, OR_TMP0, 0);
             gen_op_mov_reg_T0(ot, reg);
             break;
         case 0x8e: /* mov seg, Gv */
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             reg = (modrm >> 3) & 7;
             if (reg >= 6 || reg == R_CS)
                 goto illegal_op;
@@ -5144,7 +5161,7 @@ reswitch:
             }
             break;
         case 0x8c: /* mov Gv, seg */
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             reg = (modrm >> 3) & 7;
             mod = (modrm >> 6) & 3;
             if (reg >= 6)
@@ -5167,7 +5184,7 @@ reswitch:
             d_ot = dflag + OT_WORD;
             /* ot is the size of source */
             ot = (b & 1) + OT_BYTE;
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             reg = ((modrm >> 3) & 7) | rex_r;
             mod = (modrm >> 6) & 3;
             rm = (modrm & 7) | REX_B(s);
@@ -5203,7 +5220,7 @@ reswitch:
 
         case 0x8d: /* lea */
             ot = dflag + OT_WORD;
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             mod = (modrm >> 6) & 3;
             if (mod == 3)
                 goto illegal_op;
@@ -5229,8 +5246,7 @@ reswitch:
                 ot = dflag + OT_WORD;
 #ifdef TARGET_X86_64
             if (s->aflag == 2) {
-                offset_addr = cpu_ldq_code(s->env, s->pc);
-                s->pc += 8;
+                offset_addr = x86_ldq_code(s->env, s);
                 gen_op_movq_A0_im(offset_addr);
             } else
 #endif
@@ -5284,8 +5300,7 @@ reswitch:
             if (dflag == 2) {
                 uint64_t tmp;
                 /* 64 bit case */
-                tmp = cpu_ldq_code(s->env, s->pc);
-                s->pc += 8;
+                tmp = x86_ldq_code(s->env, s);
                 reg = (b & 7) | REX_B(s);
                 gen_movtl_T0_im(tmp);
                 gen_op_mov_reg_T0(OT_QUAD, reg);
@@ -5312,7 +5327,7 @@ reswitch:
                 ot = OT_BYTE;
             else
                 ot = dflag + OT_WORD;
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             reg = ((modrm >> 3) & 7) | rex_r;
             mod = (modrm >> 6) & 3;
             if (mod == 3) {
@@ -5355,7 +5370,7 @@ reswitch:
             op = R_GS;
         do_lxx:
             ot = dflag ? OT_LONG : OT_WORD;
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             reg = ((modrm >> 3) & 7) | rex_r;
             mod = (modrm >> 6) & 3;
             if (mod == 3)
@@ -5386,7 +5401,7 @@ reswitch:
             else
                 ot = dflag + OT_WORD;
 
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             mod = (modrm >> 6) & 3;
             op = (modrm >> 3) & 7;
 
@@ -5405,7 +5420,7 @@ reswitch:
                 gen_shift(s, op, ot, opreg, OR_ECX);
             } else {
                 if (shift == 2) {
-                    shift = cpu_ldub_code(s->env, s->pc++);
+                    shift = x86_ldub_code(s->env, s);
                 }
                 gen_shifti(s, op, ot, opreg, shift);
             }
@@ -5438,7 +5453,7 @@ reswitch:
             shift = 0;
         do_shiftd:
             ot = dflag + OT_WORD;
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             mod = (modrm >> 6) & 3;
             rm = (modrm & 7) | REX_B(s);
             reg = ((modrm >> 3) & 7) | rex_r;
@@ -5451,7 +5466,7 @@ reswitch:
             gen_op_mov_TN_reg(ot, 1, reg);
 
             if (shift) {
-                val = cpu_ldub_code(s->env, s->pc++);
+                val = x86_ldub_code(s->env, s);
                 tcg_gen_movi_tl(cpu_T3, val);
             } else {
                 tcg_gen_mov_tl(cpu_T3, cpu_regs[R_ECX]);
@@ -5468,7 +5483,7 @@ reswitch:
                 gen_exception(s, EXCP07_PREX, pc_start - s->cs_base);
                 break;
             }
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             mod = (modrm >> 6) & 3;
             rm = modrm & 7;
             op = ((b & 7) << 3) | ((modrm >> 3) & 7);
@@ -6095,7 +6110,7 @@ reswitch:
 
             gen_save_eip(s, pc_start);
 
-            val = cpu_ldub_code(s->env, s->pc++);
+            val = x86_ldub_code(s->env, s);
             gen_op_movl_T0_im(val);
             gen_check_io(s, ot, pc_start - s->cs_base, SVM_IOIO_TYPE_MASK | svm_is_rep(prefixes));
             tcg_gen_trunc_tl_i32(cpu_tmp2_i32, cpu_T[0]);
@@ -6111,7 +6126,7 @@ reswitch:
 
             gen_save_eip(s, pc_start);
 
-            val = cpu_ldub_code(s->env, s->pc++);
+            val = x86_ldub_code(s->env, s);
             gen_op_movl_T0_im(val);
             gen_check_io(s, ot, pc_start - s->cs_base, svm_is_rep(prefixes));
             gen_op_mov_TN_reg(ot, 1, R_EAX);
@@ -6164,8 +6179,7 @@ reswitch:
                 g_sqi.events.on_translate_jump_start(s, s->tb, pc_start, JT_RET);
             }
 #endif
-            val = cpu_ldsw_code(s->env, s->pc);
-            s->pc += 2;
+            val = (int16_t) x86_lduw_code(s->env, s);
             gen_pop_T0(s);
             if (CODE64(s) && s->dflag)
                 s->dflag = 2;
@@ -6200,8 +6214,7 @@ reswitch:
                 g_sqi.events.on_translate_jump_start(s, s->tb, pc_start, JT_LRET);
             }
 #endif
-            val = cpu_ldsw_code(s->env, s->pc);
-            s->pc += 2;
+            val = (int16_t) x86_lduw_code(s->env, s);
         do_lret:
             if (s->pe && !s->vm86) {
                 if (s->cc_op != CC_OP_DYNAMIC)
@@ -6349,7 +6362,7 @@ reswitch:
             break;
 
         case 0x190 ... 0x19f: /* setcc Gv */
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             gen_setcc(s, b);
             gen_ldst_modrm(s, modrm, OT_BYTE, OR_TMP0, 1);
             break;
@@ -6359,7 +6372,7 @@ reswitch:
             TCGv t0;
 
             ot = dflag + OT_WORD;
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             reg = ((modrm >> 3) & 7) | rex_r;
             mod = (modrm >> 6) & 3;
             t0 = tcg_temp_new();
@@ -6498,7 +6511,7 @@ reswitch:
         /* bit operations */
         case 0x1ba: /* bt/bts/btr/btc Gv, im */
             ot = dflag + OT_WORD;
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             op = (modrm >> 3) & 7;
             mod = (modrm >> 6) & 3;
             rm = (modrm & 7) | REX_B(s);
@@ -6510,7 +6523,7 @@ reswitch:
                 gen_op_mov_TN_reg(ot, 0, rm);
             }
             /* load shift */
-            val = cpu_ldub_code(s->env, s->pc++);
+            val = x86_ldub_code(s->env, s);
             gen_op_movl_T1_im(val);
             if (op < 4)
                 goto illegal_op;
@@ -6529,7 +6542,7 @@ reswitch:
             op = 3;
         do_btx:
             ot = dflag + OT_WORD;
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             reg = ((modrm >> 3) & 7) | rex_r;
             mod = (modrm >> 6) & 3;
             rm = (modrm & 7) | REX_B(s);
@@ -6590,7 +6603,7 @@ reswitch:
             TCGv t0;
 
             ot = dflag + OT_WORD;
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             reg = ((modrm >> 3) & 7) | rex_r;
             gen_ldst_modrm(s, modrm, ot, OR_TMP0, 0);
             gen_extu(ot, cpu_T[0]);
@@ -6662,7 +6675,7 @@ reswitch:
         case 0xd4: /* aam */
             if (CODE64(s))
                 goto illegal_op;
-            val = cpu_ldub_code(s->env, s->pc++);
+            val = x86_ldub_code(s->env, s);
             if (val == 0) {
                 gen_exception(s, EXCP00_DIVZ, pc_start - s->cs_base);
             } else {
@@ -6673,7 +6686,7 @@ reswitch:
         case 0xd5: /* aad */
             if (CODE64(s))
                 goto illegal_op;
-            val = cpu_ldub_code(s->env, s->pc++);
+            val = x86_ldub_code(s->env, s);
             gen_helper_aad(tcg_constant_i32(val));
             s->cc_op = CC_OP_LOGICB;
             break;
@@ -6711,7 +6724,7 @@ reswitch:
             gen_interrupt(s, EXCP03_INT3, pc_start - s->cs_base, s->pc - s->cs_base);
             break;
         case 0xcd: /* int N */
-            val = cpu_ldub_code(s->env, s->pc++);
+            val = x86_ldub_code(s->env, s);
 #ifdef CONFIG_SYMBEX
             if (unlikely(*g_sqi.events.on_translate_soft_interrupt_signals_count && s->instrument)) {
                 g_sqi.events.on_translate_soft_interrupt_start(s, s->tb, pc_start, val);
@@ -6785,7 +6798,7 @@ reswitch:
             if (CODE64(s))
                 goto illegal_op;
             ot = dflag ? OT_LONG : OT_WORD;
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             reg = (modrm >> 3) & 7;
             mod = (modrm >> 6) & 3;
             if (mod == 3)
@@ -6989,7 +7002,7 @@ reswitch:
             }
             break;
         case 0x100:
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             mod = (modrm >> 6) & 3;
             op = (modrm >> 3) & 7;
             switch (op) {
@@ -7057,7 +7070,7 @@ reswitch:
             }
             break;
         case 0x101:
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             mod = (modrm >> 6) & 3;
             op = (modrm >> 3) & 7;
             rm = modrm & 7;
@@ -7311,7 +7324,7 @@ reswitch:
                 /* d_ot is the size of destination */
                 d_ot = dflag + OT_WORD;
 
-                modrm = cpu_ldub_code(s->env, s->pc++);
+                modrm = x86_ldub_code(s->env, s);
                 reg = ((modrm >> 3) & 7) | rex_r;
                 mod = (modrm >> 6) & 3;
                 rm = (modrm & 7) | REX_B(s);
@@ -7343,7 +7356,7 @@ reswitch:
                 t1 = tcg_temp_new();
                 t2 = tcg_temp_new();
                 ot = OT_WORD;
-                modrm = cpu_ldub_code(s->env, s->pc++);
+                modrm = x86_ldub_code(s->env, s);
                 reg = (modrm >> 3) & 7;
                 mod = (modrm >> 6) & 3;
                 rm = modrm & 7;
@@ -7386,7 +7399,7 @@ reswitch:
             if (!s->pe || s->vm86)
                 goto illegal_op;
             ot = dflag ? OT_LONG : OT_WORD;
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             reg = ((modrm >> 3) & 7) | rex_r;
             gen_ldst_modrm(s, modrm, OT_WORD, OR_TMP0, 0);
             t0 = tcg_temp_new();
@@ -7404,7 +7417,7 @@ reswitch:
             s->cc_op = CC_OP_EFLAGS;
         } break;
         case 0x118:
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             mod = (modrm >> 6) & 3;
             op = (modrm >> 3) & 7;
             switch (op) {
@@ -7423,7 +7436,7 @@ reswitch:
             }
             break;
         case 0x119 ... 0x11f: /* nop (multi byte) */
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             gen_nop_modrm(s, modrm);
             break;
         case 0x120: /* mov reg, crN */
@@ -7431,7 +7444,7 @@ reswitch:
             if (s->cpl != 0) {
                 gen_exception(s, EXCP0D_GPF, pc_start - s->cs_base);
             } else {
-                modrm = cpu_ldub_code(s->env, s->pc++);
+                modrm = x86_ldub_code(s->env, s);
                 if ((modrm & 0xc0) != 0xc0)
                     goto illegal_op;
                 rm = (modrm & 7) | REX_B(s);
@@ -7472,7 +7485,7 @@ reswitch:
             if (s->cpl != 0) {
                 gen_exception(s, EXCP0D_GPF, pc_start - s->cs_base);
             } else {
-                modrm = cpu_ldub_code(s->env, s->pc++);
+                modrm = x86_ldub_code(s->env, s);
                 if ((modrm & 0xc0) != 0xc0)
                     goto illegal_op;
                 rm = (modrm & 7) | REX_B(s);
@@ -7513,7 +7526,7 @@ reswitch:
             if (!(s->cpuid_features & CPUID_SSE2))
                 goto illegal_op;
             ot = s->dflag == 2 ? OT_QUAD : OT_LONG;
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             mod = (modrm >> 6) & 3;
             if (mod == 3)
                 goto illegal_op;
@@ -7522,7 +7535,7 @@ reswitch:
             gen_ldst_modrm(s, modrm, ot, reg, 1);
             break;
         case 0x1ae:
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             mod = (modrm >> 6) & 3;
             op = (modrm >> 3) & 7;
             switch (op) {
@@ -7593,7 +7606,7 @@ reswitch:
             }
             break;
         case 0x10d: /* 3DNow! prefetch(w) */
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             mod = (modrm >> 6) & 3;
             if (mod == 3)
                 goto illegal_op;
@@ -7615,7 +7628,7 @@ reswitch:
             if (!(s->cpuid_ext_features & CPUID_EXT_POPCNT))
                 goto illegal_op;
 
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             reg = ((modrm >> 3) & 7);
 
             if (s->prefix & PREFIX_DATA)
