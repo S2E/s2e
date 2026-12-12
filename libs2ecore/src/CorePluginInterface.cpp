@@ -25,11 +25,7 @@
 #include <cpu/i386/cpu.h>
 #include <tcg/tcg.h>
 #include <tcg/tcg-op.h>
-
-extern "C" {
-#include <tcg/exec/helper-proto.h>
-#include <tcg/exec/helper-gen.h>
-}
+#include <cpu/se_helper-gen.h>
 
 #include <cpu/exec.h>
 
