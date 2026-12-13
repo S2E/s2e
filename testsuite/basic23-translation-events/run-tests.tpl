@@ -15,4 +15,6 @@ echo === Checking that each check ran
 SUMMARY=$(grep "TranslationEventChecker: instruction ends" $S2E_LAST/debug.txt | tail -n 1)
 echo "$SUMMARY"
 echo "$SUMMARY" | grep -q "with a nonzero cs_base: [1-9]"
+echo "$SUMMARY" | grep -q "jmp masks: [1-9]"
+echo "$SUMMARY" | grep -q "load masks: [1-9]"
 echo "$SUMMARY" | grep -q "errors: 0$"

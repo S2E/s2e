@@ -39,7 +39,18 @@ static inline int tcg_is_dyngen_addr(void *addr) {
            (a < ((uintptr_t) tcg_ctx->code_gen_buffer + (uintptr_t) tcg_ctx->code_gen_buffer_size));
 }
 
-void tcg_calc_regmask(TCGContext *s, uint64_t *rmask, uint64_t *wmask, uint64_t *accesses_mem);
+/// Computes the registers that the last instruction of the current translation
+/// reads and writes, from the ops after its insn_start.
+///
+/// @param s the context
+/// @param rmask receives the mask of the registers that the instruction reads
+/// @param wmask receives the mask of the registers that the instruction writes
+/// @param accesses_mem receives 1 if the instruction accesses memory
+/// @param ignored_helpers helpers whose calls do not count, in a list that ends
+///        with NULL, or NULL. A call to any other helper sets every bit of both
+///        masks and @p accesses_mem.
+void tcg_calc_regmask(TCGContext *s, uint64_t *rmask, uint64_t *wmask, uint64_t *accesses_mem,
+                      const void *const *ignored_helpers);
 #endif
 
 #ifdef __cplusplus

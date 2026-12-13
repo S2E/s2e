@@ -80,6 +80,15 @@ void se_tr_insn_rewind(SEDisasContext *se) {
     se->tb->se_tb_call_eip = se->saved_call_eip;
 }
 
+/// The helpers that the instrumentation of the S2E events calls. These calls are
+/// not part of the instruction, so the register masks ignore them.
+static const void *const se_instrumentation_helpers[] = {
+    helper_s2e_tcg_execution_handler,
+    helper_se_call,
+    helper_se_ret,
+    NULL,
+};
+
 static void se_tr_reg_access_end(SEDisasContext *se) {
     uint64_t rmask, wmask, accesses_mem;
 
@@ -87,7 +96,7 @@ static void se_tr_reg_access_end(SEDisasContext *se) {
         return;
     }
 
-    tcg_calc_regmask(tcg_ctx, &rmask, &wmask, &accesses_mem);
+    tcg_calc_regmask(tcg_ctx, &rmask, &wmask, &accesses_mem, se_instrumentation_helpers);
 
     g_sqi.events.on_translate_register_access(se->tb, se->ins_pc, rmask, wmask, (int) accesses_mem);
 

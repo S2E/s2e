@@ -25,6 +25,8 @@
 
 #include <tcg/tcg-s2e.h>
 
+#include <tcg/tcg-internal.h>
+
 /// Finds the general-purpose register that a global holds.
 ///
 /// @param s the context, which holds the register layout that cpu_gen_init()
@@ -47,15 +49,33 @@ static int temp_reg_index(const TCGContext *s, const TCGTemp *ts) {
     return off / s->env_sizeof_reg;
 }
 
-// Computes the register mask of the last instruction in the current context
-void tcg_calc_regmask(TCGContext *s, uint64_t *rmask, uint64_t *wmask, uint64_t *accesses_mem) {
+/// Checks whether a call op calls one of the given helpers.
+///
+/// @param op the call op
+/// @param helpers a list of helper functions that ends with NULL, or NULL
+static bool is_call_to(const TCGOp *op, const void *const *helpers) {
+    if (!helpers) {
+        return false;
+    }
+
+    for (; *helpers; ++helpers) {
+        if (tcg_call_func(op) == *helpers) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void tcg_calc_regmask(TCGContext *s, uint64_t *rmask, uint64_t *wmask, uint64_t *accesses_mem,
+                      const void *const *ignored_helpers) {
     const TCGOp *op;
     const TCGOpDef *def;
     int c, i, reg, nb_oargs, nb_iargs;
 
     *rmask = *wmask = *accesses_mem = 0;
 
-    // We must go in reverse as we need only the last instruction
+    // Only the ops after the last insn_start belong to the instruction.
     QTAILQ_FOREACH_REVERSE(op, &s->ops, link) {
         c = op->opc;
         def = &tcg_op_defs[c];
@@ -65,11 +85,19 @@ void tcg_calc_regmask(TCGContext *s, uint64_t *rmask, uint64_t *wmask, uint64_t 
         }
 
         if (c == INDEX_op_call) {
-            /* We don't track register masks for helpers anymore, assume access everything */
+            if (is_call_to(op, ignored_helpers)) {
+                continue;
+            }
+
+            // A helper can read and write any register and memory.
             *rmask |= -1;
             *wmask |= -1;
             *accesses_mem |= 1;
             return;
+        }
+
+        if (c == INDEX_op_qemu_ld || c == INDEX_op_qemu_st || c == INDEX_op_qemu_ld2 || c == INDEX_op_qemu_st2) {
+            *accesses_mem = 1;
         }
 
         nb_oargs = def->nb_oargs;

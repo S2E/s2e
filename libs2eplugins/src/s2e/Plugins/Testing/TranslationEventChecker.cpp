@@ -52,6 +52,7 @@ void TranslationEventChecker::initialize() {
 void TranslationEventChecker::disconnect() {
     m_insnStartConnection.disconnect();
     m_insnEndConnection.disconnect();
+    m_regAccessConnection.disconnect();
 }
 
 void TranslationEventChecker::onTranslateBlockStart(ExecutionSignal *signal, S2EExecutionState *state,
@@ -68,6 +69,8 @@ void TranslationEventChecker::onTranslateBlockStart(ExecutionSignal *signal, S2E
         sigc::mem_fun(*this, &TranslationEventChecker::onTranslateInstructionStart));
     m_insnEndConnection = core->onTranslateInstructionEnd.connect(
         sigc::mem_fun(*this, &TranslationEventChecker::onTranslateInstructionEnd));
+    m_regAccessConnection = core->onTranslateRegisterAccessEnd.connect(
+        sigc::mem_fun(*this, &TranslationEventChecker::onTranslateRegisterAccess));
 }
 
 void TranslationEventChecker::onTranslateBlockComplete(S2EExecutionState *state, TranslationBlock *tb, uint64_t pc) {
@@ -87,6 +90,33 @@ void TranslationEventChecker::onTranslateInstructionEnd(ExecutionSignal *signal,
                                                         TranslationBlock *tb, uint64_t pc) {
     signal->connect(sigc::bind(sigc::mem_fun(*this, &TranslationEventChecker::onInstructionEnd), pc - tb->cs_base,
                                tb->cs_base != 0));
+}
+
+/// Checks the masks of two instructions whose operands are known from their
+/// first bytes: "jmp rel8" (eb), which uses no register and no memory, and
+/// "mov (%ebx), %eax" (8b 03), which loads EAX from memory.
+void TranslationEventChecker::onTranslateRegisterAccess(ExecutionSignal *signal, S2EExecutionState *state,
+                                                        TranslationBlock *tb, uint64_t pc, uint64_t rmask,
+                                                        uint64_t wmask, bool accessesMemory) {
+    uint8_t code[2];
+    if (!state->mem()->read(pc, code, sizeof(code))) {
+        return;
+    }
+
+    std::stringstream ss;
+    ss << hexval(pc) << ": rmask=" << hexval(rmask) << " wmask=" << hexval(wmask) << " mem=" << accessesMemory;
+
+    if (code[0] == 0xeb) {
+        ++m_jmpChecks;
+        if (rmask || wmask || accessesMemory) {
+            error(state, "jmp rel8 at " + ss.str());
+        }
+    } else if (code[0] == 0x8b && code[1] == 0x03) {
+        ++m_loadChecks;
+        if (rmask != (1 << R_EBX) || wmask != (1 << R_EAX) || !accessesMemory) {
+            error(state, "mov (%ebx), %eax at " + ss.str());
+        }
+    }
 }
 
 void TranslationEventChecker::onInstructionStart(S2EExecutionState *state, uint64_t pc, uint64_t eip) {
@@ -118,6 +148,7 @@ void TranslationEventChecker::onInstructionEnd(S2EExecutionState *state, uint64_
 
 void TranslationEventChecker::onStateKill(S2EExecutionState *state) {
     getInfoStream(state) << "instruction ends: " << m_endChecks << ", with a nonzero cs_base: " << m_csBaseEndChecks
+                         << ", jmp masks: " << m_jmpChecks << ", load masks: " << m_loadChecks
                          << ", errors: " << m_errors << "\n";
 }
 

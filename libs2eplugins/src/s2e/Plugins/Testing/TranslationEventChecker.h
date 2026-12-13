@@ -50,6 +50,7 @@ class TranslationEventChecker : public Plugin {
 
     sigc::connection m_insnStartConnection;
     sigc::connection m_insnEndConnection;
+    sigc::connection m_regAccessConnection;
 
     /// The pc of the last instruction whose start handler ran.
     uint64_t m_lastStartPc = 0;
@@ -59,6 +60,8 @@ class TranslationEventChecker : public Plugin {
 
     uint64_t m_endChecks = 0;
     uint64_t m_csBaseEndChecks = 0;
+    uint64_t m_jmpChecks = 0;
+    uint64_t m_loadChecks = 0;
     uint64_t m_errors = 0;
 
 public:
@@ -77,6 +80,8 @@ private:
                                      uint64_t pc);
     void onTranslateInstructionEnd(ExecutionSignal *signal, S2EExecutionState *state, TranslationBlock *tb,
                                    uint64_t pc);
+    void onTranslateRegisterAccess(ExecutionSignal *signal, S2EExecutionState *state, TranslationBlock *tb, uint64_t pc,
+                                   uint64_t rmask, uint64_t wmask, bool accessesMemory);
 
     void onInstructionStart(S2EExecutionState *state, uint64_t pc, uint64_t eip);
     void onInstructionEnd(S2EExecutionState *state, uint64_t pc, uint64_t eip, bool nonzeroCsBase);

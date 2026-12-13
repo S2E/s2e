@@ -21,10 +21,11 @@
 /// @file
 /// Runs code in a code segment whose base is not zero, which the test creates
 /// in the LDT with modify_ldt(), so that the TranslationEventChecker plugin can
-/// check the pc that the instruction end handlers receive. The code starts 32
-/// bytes before the end of a page, so that its first translation block ends at
-/// the page boundary without a jump of its own, where the instruction end event
-/// of its last instruction must run once.
+/// check the pc that the instruction end handlers receive. The code also has a
+/// "jmp rel8" and a "mov (%ebx), %eax", whose register masks the plugin checks.
+/// It starts 32 bytes before the end of a page, so that the translation block
+/// that starts after the jmp ends at the page boundary without a jump of its
+/// own, where the instruction end event of its last instruction must run once.
 
 #include <asm/ldt.h>
 #include <inttypes.h>
@@ -48,7 +49,8 @@ __asm__(".text\n"
         ".p2align 12\n"
         ".fill 4096 - 32, 1, 0xcc\n"
         "segment_code:\n"
-        "    mov (%ebx), %eax\n"
+        "    jmp 1f\n"
+        "1:  mov (%ebx), %eax\n"
         "    .fill 32, 1, 0x90\n"
         "    lret\n");
 
