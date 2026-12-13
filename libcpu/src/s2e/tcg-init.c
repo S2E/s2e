@@ -45,10 +45,6 @@ extern TCGContext tcg_init_ctx;
 bool one_insn_per_tb;
 bool icount_align_option;
 
-/* Minimum size of the code gen buffer.  This number is randomly chosen,
-   but not so small that we can't have a fair number of TB's live.  */
-#define MIN_CODE_GEN_BUFFER_SIZE (128 * 1024 * 1024)
-
 static void cpu_gen_init(TCGContext *ctx) {
     extern CPUArchState *env;
     ctx->env_offset_eip = offsetof(CPUArchState, eip);
@@ -71,15 +67,15 @@ static void cpu_gen_init(TCGContext *ctx) {
     ctx->tlb_fast_offset = (int) offsetof(ArchCPU, parent_obj.neg.tlb.f) - (int) offsetof(ArchCPU, env);
 }
 
-/* Must be called before using the QEMU cpus. The size of the translation
-   buffer is MIN_CODE_GEN_BUFFER_SIZE, whatever the value of 'tb_size'. */
+/* Must be called before using the QEMU cpus. 'tb_size' is the size of the
+   translation buffer in bytes, or 0 for the default size of tcg_region_init(). */
 void tcg_exec_init(unsigned long tb_size) {
     /* What upstream's tcg_init_machine() does before tcg_init(). */
     tcg_allowed = true;
     page_init();
     tb_htable_init();
 
-    tcg_init(MIN_CODE_GEN_BUFFER_SIZE, 0, 1);
+    tcg_init(tb_size, 0, 1);
     cpu_gen_init(&tcg_init_ctx);
 
     /* There's no guest base to take into account, so go ahead and
