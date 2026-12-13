@@ -57,16 +57,16 @@ typedef struct SEDisasContext {
     /// The pc of the instruction being translated.
     target_ulong ins_pc;
 
-    /// The eip of the next instruction, valid when has_next_eip is set.
-    target_ulong next_eip;
-    bool has_next_eip;
-
     /// The immediate operand of the last "ret imm16", which helper_se_ret()
     /// receives.
     int ret_imm;
 
-    /// Set when the instruction end event was sent for the current instruction.
+    /// Set when se_tr_insn_end() sent the instruction end event of the current
+    /// instruction. se_tr_block_end() then does not send it again.
     bool done_instr_end;
+
+    /// Set when se_tr_block_end() ran for the current instruction.
+    bool done_block_end;
 
     /// Set when the register access event was sent for the current instruction.
     bool done_reg_access_end;
@@ -118,18 +118,18 @@ void se_tr_insn_rewind(SEDisasContext *se);
 /// the TB gets its instruction end event from se_tr_block_end().
 void se_tr_insn_end(SEDisasContext *se, bool ends_tb, target_ulong next_eip);
 
-/// Sends the instruction end and block end events, and emits the call and
-/// return instrumentation for TBs of type TB_CALL, TB_CALL_IND and TB_RET.
-/// The decoder calls it on each path that leaves the TB, after the write
-/// of the new eip and before the exit op.
+/// Sends the instruction end event, unless se_tr_insn_end() sent it, then the
+/// block end event. Emits the call and return instrumentation for TBs of type
+/// TB_CALL, TB_CALL_IND and TB_RET. The decoder calls it on each path that
+/// leaves the TB, after the write of the new eip and before the exit op.
 ///
 /// @param static_target 1 when the target is known at translation time
 /// @param target_eip the eip of the target, when static_target is 1
 /// @param next_pc the pc that follows the last byte of the instruction
 void se_tr_block_end(SEDisasContext *se, int static_target, target_ulong target_eip, target_ulong next_pc);
 
-/// Calls se_tr_block_end() with an unknown target, unless the current
-/// instruction already sent its instruction end event.
+/// Calls se_tr_block_end() with an unknown target, unless it already ran for the
+/// current instruction.
 void se_tr_block_end_default(SEDisasContext *se, target_ulong next_pc);
 
 /// Sets the type of the TB. The decoder calls it for the instruction that

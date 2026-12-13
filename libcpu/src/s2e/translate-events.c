@@ -60,6 +60,7 @@ void se_tr_tb_start(SEDisasContext *se, target_ulong pc) {
 void se_tr_insn_start(SEDisasContext *se, target_ulong pc) {
     se->ins_pc = pc;
     se->done_instr_end = false;
+    se->done_block_end = false;
     se->done_reg_access_end = false;
 
     if (unlikely(*g_sqi.events.on_translate_instruction_start_signals_count)) {
@@ -67,8 +68,6 @@ void se_tr_insn_start(SEDisasContext *se, target_ulong pc) {
     }
 
     se->tb->pcOfLastInstr = pc;
-    se->has_next_eip = false;
-    se->next_eip = -1;
 }
 
 void se_tr_insn_checkpoint(SEDisasContext *se) {
@@ -95,10 +94,11 @@ static void se_tr_reg_access_end(SEDisasContext *se) {
     se->done_reg_access_end = true;
 }
 
-static void se_tr_instr_end(SEDisasContext *se) {
+/// @param next_eip the eip of the next instruction, or -1 when the instruction
+///        ends the TB
+static void se_tr_instr_end(SEDisasContext *se, uint64_t next_eip) {
     if (unlikely(*g_sqi.events.on_translate_instruction_end_signals_count)) {
-        g_sqi.events.on_translate_instruction_end(se->context, se->tb, se->ins_pc,
-                                                  se->has_next_eip ? se->next_eip : (uint64_t) -1);
+        g_sqi.events.on_translate_instruction_end(se->context, se->tb, se->ins_pc, next_eip);
     }
 }
 
@@ -107,13 +107,11 @@ void se_tr_insn_end(SEDisasContext *se, bool ends_tb, target_ulong next_eip) {
         se_tr_reg_access_end(se);
     }
 
+    // An instruction that ends the TB got its instruction end event from
+    // se_tr_block_end().
     if (!ends_tb) {
-        // Allow proper pc update for onTranslateInstruction events
-        se->next_eip = next_eip;
-        se->has_next_eip = true;
-
-        // Jumps are treated specially, as they end the TB
-        se_tr_instr_end(se);
+        se_tr_instr_end(se, next_eip);
+        se->done_instr_end = true;
     }
 }
 
@@ -154,7 +152,11 @@ static void se_tr_call_ret(SEDisasContext *se, bool is_call, target_ulong next_p
 }
 
 void se_tr_block_end(SEDisasContext *se, int static_target, target_ulong target_eip, target_ulong next_pc) {
-    se_tr_instr_end(se);
+    // In a TB that ends with DISAS_TOO_MANY, se_tr_insn_end() already sent the
+    // event of the last instruction.
+    if (!se->done_instr_end) {
+        se_tr_instr_end(se, -1);
+    }
 
     if (unlikely(*g_sqi.events.on_translate_block_end_signals_count)) {
         g_sqi.events.on_translate_block_end(se->tb, se->ins_pc, static_target, target_eip);
@@ -168,11 +170,11 @@ void se_tr_block_end(SEDisasContext *se, int static_target, target_ulong target_
         }
     }
 
-    se->done_instr_end = true;
+    se->done_block_end = true;
 }
 
 void se_tr_block_end_default(SEDisasContext *se, target_ulong next_pc) {
-    if (!se->done_instr_end) {
+    if (!se->done_block_end) {
         se_tr_block_end(se, 0, 0, next_pc);
     }
 }

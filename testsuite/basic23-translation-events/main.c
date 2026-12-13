@@ -21,7 +21,10 @@
 /// @file
 /// Runs code in a code segment whose base is not zero, which the test creates
 /// in the LDT with modify_ldt(), so that the TranslationEventChecker plugin can
-/// check the pc that the instruction end handlers receive.
+/// check the pc that the instruction end handlers receive. The code starts 32
+/// bytes before the end of a page, so that its first translation block ends at
+/// the page boundary without a jump of its own, where the instruction end event
+/// of its last instruction must run once.
 
 #include <asm/ldt.h>
 #include <inttypes.h>
@@ -30,7 +33,8 @@
 
 #include <s2e/s2e.h>
 
-/// The base of the code segment.
+/// The base of the code segment. It is a multiple of the page size, so that
+/// the page boundaries of eip and of the linear address coincide.
 #define SEGMENT_BASE 0x1000
 
 /// The selector of entry 0 of the LDT, with the requested privilege level 3.
@@ -41,8 +45,11 @@
 extern char segment_code[];
 
 __asm__(".text\n"
+        ".p2align 12\n"
+        ".fill 4096 - 32, 1, 0xcc\n"
         "segment_code:\n"
         "    mov (%ebx), %eax\n"
+        "    .fill 32, 1, 0x90\n"
         "    lret\n");
 
 int main(void) {

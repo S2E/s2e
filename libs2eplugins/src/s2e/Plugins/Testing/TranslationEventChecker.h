@@ -39,13 +39,23 @@ class ProcessExecutionDetector;
 /// ProcessExecutionDetector tracks, for the testsuite. Each failed check prints
 /// a warning that starts with "ERROR", and each state that ends prints the
 /// number of checks and errors.
-
+///
+/// The check that the instruction end handler runs once keeps the last
+/// instruction start in the plugin, so it works only for a program that runs in
+/// one state.
 class TranslationEventChecker : public Plugin {
     S2E_PLUGIN
 
     ProcessExecutionDetector *m_detector;
 
+    sigc::connection m_insnStartConnection;
     sigc::connection m_insnEndConnection;
+
+    /// The pc of the last instruction whose start handler ran.
+    uint64_t m_lastStartPc = 0;
+
+    /// Set when the end handler ran for the instruction at m_lastStartPc.
+    bool m_lastEnded = true;
 
     uint64_t m_endChecks = 0;
     uint64_t m_csBaseEndChecks = 0;
@@ -63,9 +73,12 @@ private:
     void onTranslateBlockStart(ExecutionSignal *signal, S2EExecutionState *state, TranslationBlock *tb, uint64_t pc);
     void onTranslateBlockComplete(S2EExecutionState *state, TranslationBlock *tb, uint64_t pc);
 
+    void onTranslateInstructionStart(ExecutionSignal *signal, S2EExecutionState *state, TranslationBlock *tb,
+                                     uint64_t pc);
     void onTranslateInstructionEnd(ExecutionSignal *signal, S2EExecutionState *state, TranslationBlock *tb,
                                    uint64_t pc);
 
+    void onInstructionStart(S2EExecutionState *state, uint64_t pc, uint64_t eip);
     void onInstructionEnd(S2EExecutionState *state, uint64_t pc, uint64_t eip, bool nonzeroCsBase);
 
     void onStateKill(S2EExecutionState *state);

@@ -1,5 +1,5 @@
 test:
-    description: "Checks the pc of the instruction end event with a nonzero code segment base"
+    description: "Checks the pc of the instruction end event with a nonzero code segment base, and that the event runs once per instruction"
 
     targets:
         - linux32-basic23-translation-events

@@ -50,6 +50,7 @@ void TranslationEventChecker::initialize() {
 }
 
 void TranslationEventChecker::disconnect() {
+    m_insnStartConnection.disconnect();
     m_insnEndConnection.disconnect();
 }
 
@@ -63,6 +64,8 @@ void TranslationEventChecker::onTranslateBlockStart(ExecutionSignal *signal, S2E
     }
 
     CorePlugin *core = s2e()->getCorePlugin();
+    m_insnStartConnection = core->onTranslateInstructionStart.connect(
+        sigc::mem_fun(*this, &TranslationEventChecker::onTranslateInstructionStart));
     m_insnEndConnection = core->onTranslateInstructionEnd.connect(
         sigc::mem_fun(*this, &TranslationEventChecker::onTranslateInstructionEnd));
 }
@@ -75,10 +78,20 @@ void TranslationEventChecker::onTranslateBlockComplete(S2EExecutionState *state,
 // handlers of the execution signals receive eip, which is that address minus
 // the base of the code segment.
 
+void TranslationEventChecker::onTranslateInstructionStart(ExecutionSignal *signal, S2EExecutionState *state,
+                                                          TranslationBlock *tb, uint64_t pc) {
+    signal->connect(sigc::bind(sigc::mem_fun(*this, &TranslationEventChecker::onInstructionStart), pc - tb->cs_base));
+}
+
 void TranslationEventChecker::onTranslateInstructionEnd(ExecutionSignal *signal, S2EExecutionState *state,
                                                         TranslationBlock *tb, uint64_t pc) {
     signal->connect(sigc::bind(sigc::mem_fun(*this, &TranslationEventChecker::onInstructionEnd), pc - tb->cs_base,
                                tb->cs_base != 0));
+}
+
+void TranslationEventChecker::onInstructionStart(S2EExecutionState *state, uint64_t pc, uint64_t eip) {
+    m_lastStartPc = eip;
+    m_lastEnded = false;
 }
 
 void TranslationEventChecker::onInstructionEnd(S2EExecutionState *state, uint64_t pc, uint64_t eip,
@@ -93,6 +106,14 @@ void TranslationEventChecker::onInstructionEnd(S2EExecutionState *state, uint64_
         ss << "the instruction end handler of " << hexval(eip) << " received " << hexval(pc);
         error(state, ss.str());
     }
+
+    if (m_lastEnded && m_lastStartPc == eip) {
+        std::stringstream ss;
+        ss << "the instruction end handler of " << hexval(eip) << " ran twice";
+        error(state, ss.str());
+    }
+
+    m_lastEnded = true;
 }
 
 void TranslationEventChecker::onStateKill(S2EExecutionState *state) {
