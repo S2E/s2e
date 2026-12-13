@@ -82,6 +82,21 @@ add_custom_target(
     DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/fpu/softfloat.c
 )
 
+# The TCG runtime helpers, for the bitcode library (op_helper.bc in
+# libcpu/src/CMakeLists.txt). The LLVM translator calls the bitcode version of
+# a helper when the library has one. Otherwise, it declares the helper and KLEE
+# calls its native code. Same options as softfloat.bc, plus the definitions
+# that tcg.h needs.
+separate_arguments(TCG_RUNTIME_BC_FLAGS UNIX_COMMAND "${COMMON_FLAGS}")
+set(TCG_RUNTIME_BC_FLAGS ${TCG_RUNTIME_BC_FLAGS} ${BC_INC_DIRS} -Wno-unused-function -Oz
+    -mllvm -inline-threshold=50 -DSYMBEX_LLVM_LIB -march=x86-64 -emit-llvm -fno-slp-vectorize -fno-tree-vectorize)
+add_custom_target(
+    tcg_runtime_bc ALL
+    clang-19 ${CMAKE_CURRENT_SOURCE_DIR}/tcg-rt/tcg-runtime.c -c ${TCG_RUNTIME_BC_FLAGS} -o ${CMAKE_CURRENT_BINARY_DIR}/tcg-runtime.bc
+    COMMAND clang-19 ${CMAKE_CURRENT_SOURCE_DIR}/tcg-rt/tcg-runtime-gvec.c -c ${TCG_RUNTIME_BC_FLAGS} -o ${CMAKE_CURRENT_BINARY_DIR}/tcg-runtime-gvec.bc
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tcg-rt/tcg-runtime.c ${CMAKE_CURRENT_SOURCE_DIR}/tcg-rt/tcg-runtime-gvec.c
+)
+
 # check-tcg-llvm runs translation blocks as host code and through the LLVM
 # translator, and compares the results. The LLVM translator loads the helpers
 # from a bitcode version of check-tcg-llvm-helpers.c.

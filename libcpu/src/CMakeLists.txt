@@ -46,7 +46,7 @@ endforeach()
 separate_arguments(BC_INC_DIRS)
 
 # The bitcode library that KLEE interprets: the helpers, the softmmu access
-# path (accel/cputlb.c) and softfloat.
+# path (accel/cputlb.c), softfloat and the TCG runtime helpers.
 #
 # The bitcode is optimized for size because KLEE interprets every instruction
 # of it. -Oz alone does not inline functions of a few instructions, such as
@@ -60,7 +60,7 @@ add_custom_target(
     op_helper_bc ALL
     clang-19 ${CMAKE_CURRENT_SOURCE_DIR}/target-i386/op_helper.c -c ${BC_FLAGS} -o ${CMAKE_CURRENT_BINARY_DIR}/op_helper-org.bc
     COMMAND clang-19 ${CMAKE_CURRENT_SOURCE_DIR}/accel/cputlb.c -c ${BC_FLAGS} -o ${CMAKE_CURRENT_BINARY_DIR}/cputlb.bc
-    COMMAND llvm-link-19 ${CMAKE_CURRENT_BINARY_DIR}/op_helper-org.bc ${CMAKE_CURRENT_BINARY_DIR}/cputlb.bc ${LIBTCG_DIR}/src/softfloat.bc -o ${CMAKE_CURRENT_BINARY_DIR}/op_helper.bc
+    COMMAND llvm-link-19 ${CMAKE_CURRENT_BINARY_DIR}/op_helper-org.bc ${CMAKE_CURRENT_BINARY_DIR}/cputlb.bc ${LIBTCG_DIR}/src/softfloat.bc ${LIBTCG_DIR}/src/tcg-runtime.bc ${LIBTCG_DIR}/src/tcg-runtime-gvec.bc -o ${CMAKE_CURRENT_BINARY_DIR}/op_helper.bc
     COMMAND ${CMAKE_COMMAND} -DLLVM_DIS=llvm-dis-19 -DBITCODE=${CMAKE_CURRENT_BINARY_DIR}/op_helper.bc -P ${CMAKE_CURRENT_SOURCE_DIR}/check-no-inline-asm.cmake
     DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/target-i386/op_helper.c ${CMAKE_CURRENT_SOURCE_DIR}/accel/cputlb.c
 )
