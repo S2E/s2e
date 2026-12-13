@@ -41,6 +41,7 @@
 #include <cpu/exec/translator.h>
 
 #ifdef CONFIG_SYMBEX
+#include "s2e/translate-events.h"
 #include <cpu/se_libcpu.h>
 #endif
 
@@ -94,9 +95,6 @@ typedef struct DisasContext {
     int override; /* -1 if no override */
     int prefix;
     int aflag, dflag;
-#ifdef CONFIG_SYMBEX
-    int retim_value;
-#endif
     target_ulong pc; /* pc = eip + cs_base */
     /* current block context */
     target_ulong cs_base; /* base of CS segment */
@@ -127,16 +125,7 @@ typedef struct DisasContext {
     int cpuid_ext3_features;
 
 #ifdef CONFIG_SYMBEX
-    void *cpuState;
-    target_ulong insPc;  /* pc of the instruction being translated */
-    int useNextPc;       /* indicates whether nextPc is valid */
-    target_ulong nextPc; /* pc of the instruction following insPc */
-    int enable_jmp_im;
-    int done_instr_end; /* 1 when onTranslateInstructionEnd was called */
-
-    int done_reg_access_end; /* 1 when onTranslateRegisterAccess was called */
-    int instrument;          /* 1 when it is ok to call plugin code */
-    int invalid_instr;       /* tb contains invalid instruction */
+    SEDisasContext se;
 #endif
     CPUX86State *env;
     // enum ETranslationBlockType tb_type;
@@ -144,8 +133,8 @@ typedef struct DisasContext {
 } DisasContext;
 
 #ifdef CONFIG_SYMBEX
-#define SET_TB_TYPE(t)       s->base.tb->se_tb_type = t;
-#define SET_TB_CALL_EIP(eip) s->base.tb->se_tb_call_eip = eip;
+#define SET_TB_TYPE(t)       se_tr_set_tb_type(&s->se, t);
+#define SET_TB_CALL_EIP(eip) se_tr_set_call_target(&s->se, eip);
 #else
 #define SET_TB_TYPE(t)
 #define SET_TB_CALL_EIP(call_eip)
@@ -197,23 +186,6 @@ static inline uint32_t x86_ldl_code(CPUX86State *env, DisasContext *s) {
 static inline uint64_t x86_ldq_code(CPUX86State *env, DisasContext *s) {
     return translator_ldq_end(env, &s->base, advance_pc(env, s, 8), MO_LE);
 }
-
-#ifdef CONFIG_SYMBEX
-static inline void instr_translate_compute_reg_mask_end(DisasContext *dc) {
-    uint64_t rmask, wmask, accesses_mem;
-
-    if (dc->done_reg_access_end) {
-        return;
-    }
-
-    tcg_calc_regmask(tcg_ctx, &rmask, &wmask, &accesses_mem);
-
-    g_sqi.events.on_translate_register_access(dc->base.tb, dc->insPc, rmask, wmask, (int) accesses_mem);
-
-    dc->done_reg_access_end = 1;
-}
-
-#endif
 
 static void gen_eob(DisasContext *s);
 static void gen_jmp(DisasContext *s, target_ulong eip);
@@ -360,66 +332,6 @@ static inline void gen_save_eip(DisasContext *s, target_ulong pc) {
     tcg_gen_movi_tl(cpu_tmp0, pc - s->cs_base);
     tcg_gen_st_tl(cpu_tmp0, tcg_env, offsetof(CPUArchState, eip));
 }
-
-#ifdef CONFIG_SYMBEX
-void *g_invokeCallRetInstrumentation __attribute__((weak));
-
-static inline void instr_gen_call_ret(DisasContext *s, int isCall) {
-    if (likely(!*g_sqi.events.on_call_return_signals_count)) {
-        return;
-    }
-
-    // Ignore 16-bit mode
-    if ((s->base.tb->flags >> VM_SHIFT) & 1) {
-        return;
-    }
-
-    int instrument = g_sqi.events.on_call_return_translate(s->pc, isCall);
-    if (!instrument) {
-        return;
-    }
-
-    TCGLabel *clabel = gen_new_label();
-    TCGv_ptr ptr = tcg_constant_ptr(&g_invokeCallRetInstrumentation);
-
-    tcg_gen_ld_i64(cpu_tmp1_i64, ptr, 0);
-
-    tcg_gen_brcondi_i64(TCG_COND_EQ, cpu_tmp1_i64, 0, clabel);
-
-    tcg_gen_movi_tl(cpu_T[1], s->insPc);
-
-    if (isCall) {
-        gen_helper_se_call(cpu_T[1]);
-    } else {
-        gen_helper_se_ret(cpu_T[1], tcg_constant_i32(s->retim_value));
-    }
-
-    gen_set_label(clabel);
-}
-
-static inline void gen_instr_end(DisasContext *s) {
-    if (unlikely(*g_sqi.events.on_translate_instruction_end_signals_count && s->instrument))
-        g_sqi.events.on_translate_instruction_end(s, s->base.tb, s->insPc, s->useNextPc ? s->nextPc : (uint64_t) -1);
-}
-
-static inline void gen_eob_event(DisasContext *s, int static_target, target_ulong target_pc) {
-    gen_instr_end(s);
-
-    if (unlikely(*g_sqi.events.on_translate_block_end_signals_count && s->instrument))
-        g_sqi.events.on_translate_block_end(s->base.tb, s->insPc, static_target, target_pc);
-
-    if (unlikely(*g_sqi.events.on_call_return_signals_count && s->instrument)) {
-        if (s->base.tb->se_tb_type == TB_CALL || s->base.tb->se_tb_type == TB_CALL_IND) {
-            instr_gen_call_ret(s, 1);
-        } else if (s->base.tb->se_tb_type == TB_RET) {
-            instr_gen_call_ret(s, 0);
-        }
-    }
-
-    s->done_instr_end = 1;
-}
-
-#endif
 
 static inline void gen_op_mov_reg_v(int ot, int reg, TCGv t0) {
     switch (ot) {
@@ -2109,9 +2021,7 @@ static void gen_lea_modrm(DisasContext *s, int modrm, int *reg_ptr, int *offset_
                     if (CODE64(s) && !havesib) {
                         disp += s->pc + s->rip_offset;
 #ifdef CONFIG_SYMBEX
-                        if (unlikely(*g_sqi.events.on_translate_lea_rip_relative_signals_count && s->instrument)) {
-                            g_sqi.events.on_translate_lea_rip_relative(s, s->base.tb, s->base.tb->pcOfLastInstr, disp);
-                        }
+                        se_tr_lea_rip_relative(&s->se, disp);
 #endif
                     }
                 } else {
@@ -2393,7 +2303,7 @@ static inline void gen_goto_tb(DisasContext *s, int tb_num, target_ulong eip) {
 /* jump to same page: we can use a direct jump */
 #ifdef CONFIG_SYMBEX
         gen_jmp_im(s, eip);
-        gen_eob_event(s, 1, eip);
+        se_tr_block_end(&s->se, 1, eip, s->pc);
         tcg_gen_goto_tb(tb_num);
 #else
         tcg_gen_goto_tb(tb_num);
@@ -2404,7 +2314,7 @@ static inline void gen_goto_tb(DisasContext *s, int tb_num, target_ulong eip) {
         /* jump to another page: currently not optimized */
         gen_jmp_im(s, eip);
 #ifdef CONFIG_SYMBEX
-        gen_eob_event(s, 1, eip);
+        se_tr_block_end(&s->se, 1, eip, s->pc);
 #endif
         gen_eob(s);
     }
@@ -2433,14 +2343,14 @@ static inline void gen_jcc(DisasContext *s, int b, target_ulong val, target_ulon
 
         gen_jmp_im(s, next_eip);
 #ifdef CONFIG_SYMBEX
-        gen_eob_event(s, 1, next_eip);
+        se_tr_block_end(&s->se, 1, next_eip, s->pc);
 #endif
         tcg_gen_br(l2);
 
         gen_set_label(l1);
         gen_jmp_im(s, val);
 #ifdef CONFIG_SYMBEX
-        gen_eob_event(s, 1, val);
+        se_tr_block_end(&s->se, 1, val, s->pc);
 #endif
         gen_set_label(l2);
         gen_eob(s);
@@ -2753,10 +2663,7 @@ static void gen_exception(DisasContext *s, int trapno, target_ulong cur_eip) {
         gen_op_set_cc_op(s->cc_op);
     gen_jmp_im(s, cur_eip);
 #ifdef CONFIG_SYMBEX
-    if (trapno == 6) {
-        s->invalid_instr = 1;
-    }
-    gen_eob_event(s, 0, 0);
+    se_tr_exception(&s->se, trapno == EXCP06_ILLOP, s->pc);
 #endif
     gen_helper_raise_exception(tcg_constant_i32(trapno));
     s->base.is_jmp = DISAS_NORETURN;
@@ -2769,8 +2676,7 @@ static void gen_interrupt(DisasContext *s, int intno, target_ulong cur_eip, targ
         gen_op_set_cc_op(s->cc_op);
     gen_jmp_im(s, cur_eip);
 #ifdef CONFIG_SYMBEX
-    SET_TB_TYPE(TB_INTERRUPT);
-    gen_eob_event(s, 0, 0);
+    se_tr_interrupt(&s->se, s->pc);
 #endif
     gen_helper_raise_interrupt(tcg_constant_i32(intno), tcg_constant_i32(next_eip - cur_eip));
     s->base.is_jmp = DISAS_NORETURN;
@@ -2789,10 +2695,8 @@ static void gen_eob(DisasContext *s) {
     }
 
 #ifdef CONFIG_SYMBEX
-    if (!s->done_instr_end) {
-        // Catch all the remaining cases
-        gen_eob_event(s, 0, 0);
-    }
+    // Catch all the remaining cases
+    se_tr_block_end_default(&s->se, s->pc);
 #endif
 
     if (s->cc_op != CC_OP_DYNAMIC)
@@ -2823,7 +2727,7 @@ static void gen_jmp_tb(DisasContext *s, target_ulong eip, int tb_num) {
     } else {
         gen_jmp_im(s, eip);
 #ifdef CONFIG_SYMBEX
-        gen_eob_event(s, 1, eip);
+        se_tr_block_end(&s->se, 1, eip, s->pc);
 #endif
         gen_eob(s);
     }
@@ -4215,11 +4119,9 @@ reswitch:
         case 0x13f: /* s2e_op */
         {
 #ifdef CONFIG_SYMBEX
-            if (likely(*g_sqi.mode.allow_custom_instructions)) {
-                instr_gen_pc_update(s, pc_start, s->cs_base);
-
+            if (se_tr_custom_instruction_allowed()) {
                 uint64_t arg = x86_ldq_code(s->env, s);
-                g_sqi.events.tcg_emit_custom_instruction(arg);
+                se_tr_custom_instruction(&s->se, pc_start, arg);
             } else {
                 goto illegal_op;
             }
@@ -4617,9 +4519,7 @@ reswitch:
                 gen_lea_modrm(s, modrm, &reg_addr, &offset_addr);
                 if (op >= 2 && op != 3 && op != 5) {
 #ifdef CONFIG_SYMBEX
-                    if (s->instrument) {
-                        g_sqi.events.on_translate_indirect_cti_start(s, s->base.tb, s->insPc, rm, op, offset_addr);
-                    }
+                    se_tr_indirect_cti_start(&s->se, rm, op, offset_addr);
 #endif
                     gen_op_ld_T0_A0(ot + s->mem_index);
                 }
@@ -4992,9 +4892,7 @@ reswitch:
 #ifdef CONFIG_SYMBEX
             struct special_instruction_data_t data;
             data.immediate_value = val;
-            if (unlikely(*g_sqi.events.on_translate_special_instruction_end_signals_count)) {
-                g_sqi.events.on_translate_special_instruction_end(s, s->base.tb, pc_start, PUSHIM, &data, 0);
-            }
+            se_tr_special_instruction_end(&s->se, pc_start, PUSHIM, &data);
 #endif
 
             break;
@@ -6175,9 +6073,7 @@ reswitch:
         case 0xc2: /* ret im */
             SET_TB_TYPE(TB_RET);
 #ifdef CONFIG_SYMBEX
-            if (unlikely(*g_sqi.events.on_translate_jump_start_signals_count && s->instrument)) {
-                g_sqi.events.on_translate_jump_start(s, s->base.tb, pc_start, JT_RET);
-            }
+            se_tr_jump_start(&s->se, pc_start, JT_RET);
 #endif
             val = (int16_t) x86_lduw_code(s->env, s);
             gen_pop_T0(s);
@@ -6185,7 +6081,7 @@ reswitch:
                 s->dflag = 2;
 
 #ifdef CONFIG_SYMBEX
-            s->retim_value = val;
+            se_tr_set_ret_imm(&s->se, val);
 #endif
             gen_stack_update(s, val + (2 << s->dflag));
             if (s->dflag == 0)
@@ -6196,9 +6092,7 @@ reswitch:
         case 0xc3: /* ret */
             SET_TB_TYPE(TB_RET);
 #ifdef CONFIG_SYMBEX
-            if (unlikely(*g_sqi.events.on_translate_jump_start_signals_count && s->instrument)) {
-                g_sqi.events.on_translate_jump_start(s, s->base.tb, pc_start, JT_RET);
-            }
+            se_tr_jump_start(&s->se, pc_start, JT_RET);
 #endif
             gen_pop_T0(s);
             gen_pop_update(s);
@@ -6210,9 +6104,7 @@ reswitch:
         case 0xca: /* lret im */
             SET_TB_TYPE(TB_RET);
 #ifdef CONFIG_SYMBEX
-            if (unlikely(*g_sqi.events.on_translate_jump_start_signals_count && s->instrument)) {
-                g_sqi.events.on_translate_jump_start(s, s->base.tb, pc_start, JT_LRET);
-            }
+            se_tr_jump_start(&s->se, pc_start, JT_LRET);
 #endif
             val = (int16_t) x86_lduw_code(s->env, s);
         do_lret:
@@ -6242,9 +6134,7 @@ reswitch:
         case 0xcb: /* lret */
             SET_TB_TYPE(TB_RET);
 #ifdef CONFIG_SYMBEX
-            if (unlikely(*g_sqi.events.on_translate_jump_start_signals_count && s->instrument)) {
-                g_sqi.events.on_translate_jump_start(s, s->base.tb, pc_start, JT_LRET);
-            }
+            se_tr_jump_start(&s->se, pc_start, JT_LRET);
 #endif
             val = 0;
             goto do_lret;
@@ -6717,18 +6607,14 @@ reswitch:
             break;
         case 0xcc: /* int3 */
 #ifdef CONFIG_SYMBEX
-            if (unlikely(*g_sqi.events.on_translate_soft_interrupt_signals_count && s->instrument)) {
-                g_sqi.events.on_translate_soft_interrupt_start(s, s->base.tb, pc_start, 3);
-            }
+            se_tr_soft_interrupt(&s->se, pc_start, 3);
 #endif
             gen_interrupt(s, EXCP03_INT3, pc_start - s->cs_base, s->pc - s->cs_base);
             break;
         case 0xcd: /* int N */
             val = x86_ldub_code(s->env, s);
 #ifdef CONFIG_SYMBEX
-            if (unlikely(*g_sqi.events.on_translate_soft_interrupt_signals_count && s->instrument)) {
-                g_sqi.events.on_translate_soft_interrupt_start(s, s->base.tb, pc_start, val);
-            }
+            se_tr_soft_interrupt(&s->se, pc_start, val);
 #endif
 
             if (s->vm86 && s->iopl != 3) {
@@ -6750,7 +6636,7 @@ reswitch:
             gen_update_cc_op(s);
             gen_jmp_im(s, s->pc - s->cs_base);
 #ifdef CONFIG_SYMBEX
-            gen_eob_event(s, 0, 0);
+            se_tr_block_end(&s->se, 0, 0, s->pc);
 #endif
             gen_helper_icebp();
             s->base.is_jmp = DISAS_NORETURN;
@@ -6882,14 +6768,14 @@ reswitch:
             gen_set_label(l3);
             gen_jmp_im(s, next_eip);
 #ifdef CONFIG_SYMBEX
-            gen_eob_event(s, 1, next_eip);
+            se_tr_block_end(&s->se, 1, next_eip, s->pc);
 #endif
             gen_eob(s);
 
             gen_set_label(l1);
             gen_jmp_im(s, tval);
 #ifdef CONFIG_SYMBEX
-            gen_eob_event(s, 1, tval);
+            se_tr_block_end(&s->se, 1, tval, s->pc);
 #endif
             gen_eob(s);
         } break;
@@ -6914,9 +6800,7 @@ reswitch:
             gen_jmp_im(s, pc_start - s->cs_base);
             gen_helper_rdtsc();
 #ifdef CONFIG_SYMBEX
-            if (unlikely(*g_sqi.events.on_translate_special_instruction_end_signals_count)) {
-                g_sqi.events.on_translate_special_instruction_end(s, s->base.tb, pc_start, RDTSC, NULL, 0);
-            }
+            se_tr_special_instruction_end(&s->se, pc_start, RDTSC, NULL);
 #endif
             break;
         case 0x133: /* rdpmc */
@@ -6937,9 +6821,7 @@ reswitch:
                 gen_jmp_im(s, pc_start - s->cs_base);
                 gen_helper_sysenter();
 #ifdef CONFIG_SYMBEX
-                if (unlikely(*g_sqi.events.on_translate_special_instruction_end_signals_count)) {
-                    g_sqi.events.on_translate_special_instruction_end(s, s->base.tb, pc_start, SYSENTER, NULL, 0);
-                }
+                se_tr_special_instruction_end(&s->se, pc_start, SYSENTER, NULL);
 #endif
                 gen_eob(s);
             }
@@ -6964,9 +6846,7 @@ reswitch:
             gen_jmp_im(s, pc_start - s->cs_base);
             gen_helper_syscall(tcg_constant_i32(s->pc - pc_start));
 #ifdef CONFIG_SYMBEX
-            if (unlikely(*g_sqi.events.on_translate_special_instruction_end_signals_count)) {
-                g_sqi.events.on_translate_special_instruction_end(s, s->base.tb, pc_start, SYSCALL, NULL, 0);
-            }
+            se_tr_special_instruction_end(&s->se, pc_start, SYSCALL, NULL);
 #endif
             gen_eob(s);
             break;
@@ -7773,29 +7653,15 @@ static void i386_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cpu) 
     cpu_ptr1 = tcg_temp_new_ptr();
 
 #ifdef CONFIG_SYMBEX
-    dc->instrument = 1;
-
-    dc->enable_jmp_im = 1;
-    dc->cpuState = env;
-    dc->base.tb->se_tb_type = TB_DEFAULT;
-    dc->base.tb->se_tb_call_eip = 0;
+    se_tr_init(&dc->se, dc, dc->base.tb);
 #endif
 }
 
 static void i386_tr_tb_start(DisasContextBase *dcbase, CPUState *cpu) {
 #ifdef CONFIG_SYMBEX
     DisasContext *dc = container_of(dcbase, DisasContext, base);
-    TranslationBlock *tb = dc->base.tb;
 
-    /* Make sure to refer to the original TB instead of the
-       temporary one in case we regenerate LLVM bitcode */
-    tcg_gen_movi_i64(cpu_tmp1_i64, (uint64_t) tb);
-    tcg_gen_st_i64(cpu_tmp1_i64, tcg_env,
-                   (int) offsetof(ArchCPU, parent_obj.se_current_tb) - (int) offsetof(ArchCPU, env));
-
-    if (unlikely(*g_sqi.events.on_translate_block_start_signals_count && dc->instrument)) {
-        g_sqi.events.on_translate_block_start(dc, tb, dc->base.pc_first);
-    }
+    se_tr_tb_start(&dc->se, dc->base.pc_first);
 #endif
 }
 
@@ -7804,17 +7670,7 @@ static void i386_tr_insn_start(DisasContextBase *dcbase, CPUState *cpu) {
     target_ulong pc = dc->base.pc_next;
 
 #ifdef CONFIG_SYMBEX
-    dc->insPc = pc;
-    dc->done_instr_end = 0;
-    dc->done_reg_access_end = 0;
-
-    if (unlikely(*g_sqi.events.on_translate_instruction_start_signals_count && dc->instrument)) {
-        g_sqi.events.on_translate_instruction_start(dc, dc->base.tb, pc);
-    }
-
-    dc->base.tb->pcOfLastInstr = pc;
-    dc->useNextPc = 0;
-    dc->nextPc = -1;
+    se_tr_insn_start(&dc->se, pc);
 #endif
 
     // This is required for precise pc generation. The trailing zero pads out
@@ -7829,8 +7685,7 @@ static void i386_tr_translate_insn(DisasContextBase *dcbase, CPUState *cpu) {
     target_ulong pc_start = dc->base.pc_next;
     int orig_cc_op = dc->cc_op;
 #ifdef CONFIG_SYMBEX
-    enum ETranslationBlockType orig_tb_type = dc->base.tb->se_tb_type;
-    uint64_t orig_tb_call_eip = dc->base.tb->se_tb_call_eip;
+    se_tr_insn_checkpoint(&dc->se);
 #endif
 
     switch (sigsetjmp(dc->jmpbuf, 0)) {
@@ -7843,8 +7698,7 @@ static void i386_tr_translate_insn(DisasContextBase *dcbase, CPUState *cpu) {
             tcg_remove_ops_after(dc->base.insn_start);
             dc->cc_op = orig_cc_op;
 #ifdef CONFIG_SYMBEX
-            dc->base.tb->se_tb_type = orig_tb_type;
-            dc->base.tb->se_tb_call_eip = orig_tb_call_eip;
+            se_tr_insn_rewind(&dc->se);
 #endif
             gen_exception(dc, EXCP0D_GPF, pc_start - dc->cs_base);
             break;
@@ -7853,19 +7707,7 @@ static void i386_tr_translate_insn(DisasContextBase *dcbase, CPUState *cpu) {
     }
 
 #ifdef CONFIG_SYMBEX
-    // Compute the register mask and send the onRegisterAccess event
-    if (unlikely(*g_sqi.events.on_translate_register_access_signals_count && dc->instrument)) {
-        instr_translate_compute_reg_mask_end(dc);
-    }
-
-    if (!dc->base.is_jmp) {
-        // Allow proper pc update for onTranslateInstruction events
-        dc->nextPc = dc->pc - dc->cs_base;
-        dc->useNextPc = 1;
-
-        // Jumps are treated specially, as they end the TB
-        gen_instr_end(dc);
-    }
+    se_tr_insn_end(&dc->se, dc->base.is_jmp != DISAS_NEXT, dc->pc - dc->cs_base);
 #endif
 
     dc->base.pc_next = dc->pc;
@@ -7892,7 +7734,7 @@ static void i386_tr_tb_stop(DisasContextBase *dcbase, CPUState *cpu) {
         case DISAS_TOO_MANY:
             gen_jmp_im(dc, dc->base.pc_next - dc->cs_base);
 #ifdef CONFIG_SYMBEX
-            gen_eob_event(dc, 1, dc->base.pc_next - dc->cs_base);
+            se_tr_block_end(&dc->se, 1, dc->base.pc_next - dc->cs_base, dc->pc);
 #endif
             gen_eob(dc);
             break;
@@ -7922,12 +7764,6 @@ void x86_translate_code(CPUState *cpu, TranslationBlock *tb, int *max_insns, vad
     translator_loop(cpu, tb, max_insns, pc, host_pc, &i386_tr_ops, &dc.base,
                     TARGET_LONG_BITS == 32 ? TCG_TYPE_I32 : TCG_TYPE_I64);
 
-#ifdef CONFIG_SYMBEX
-    if (dc.invalid_instr) {
-        tb->se_tb_type = TB_EXCP;
-    }
-#endif
-
 #ifdef DEBUG_DISAS
     /* S2E: translator_loop() does not print the instructions, because
        qemu_loglevel_mask() never enables CPU_LOG_TB_IN_ASM. */
@@ -7952,8 +7788,6 @@ void x86_translate_code(CPUState *cpu, TranslationBlock *tb, int *max_insns, vad
 #endif
 
 #ifdef CONFIG_SYMBEX
-    if (unlikely(*g_sqi.events.on_translate_block_complete_signals_count && dc.instrument)) {
-        g_sqi.events.on_translate_block_complete(tb, dc.insPc);
-    }
+    se_tr_tb_complete(&dc.se);
 #endif
 }
