@@ -36,6 +36,11 @@ extern "C" {
 
 extern "C" {
 
+// The WDK declares ExAllocatePool and ExAllocatePoolWithQuota deprecated (C4996). These hooks must still
+// wrap them because the drivers under test call them.
+#pragma warning(push)
+#pragma warning(disable: 4996)
+
 PVOID S2EHook_ExAllocatePool(
     _In_ POOL_TYPE PoolType,
     _In_ SIZE_T NumberOfBytes
@@ -57,6 +62,8 @@ PVOID S2EHook_ExAllocatePoolWithQuota(
     return FaultInjTemplate1<PVOID>(CallSite, "ExAllocatePoolWithQuota", RaiseOnFailure, nullptr,
                                     &ExAllocatePoolWithQuota, PoolType, NumberOfBytes);
 }
+
+#pragma warning(pop)
 
 PVOID S2EHook_ExAllocatePoolWithQuotaTag(
     _In_ POOL_TYPE PoolType,
