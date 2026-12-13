@@ -117,6 +117,7 @@ void init_s2e_libcpu_interface(struct se_libcpu_interface_t *sqi) {
     sqi->events.on_page_directory_change = s2e_on_page_directory_change;
     sqi->events.on_page_fault = s2e_on_page_fault;
     sqi->events.on_tlb_miss = s2e_on_tlb_miss;
+    sqi->events.on_exception = s2e_on_exception;
     sqi->events.after_memory_access = s2e_after_memory_access;
     sqi->events.trace_port_access = s2e_trace_port_access;
     sqi->events.tcg_execution_handler = helper_s2e_tcg_execution_handler;

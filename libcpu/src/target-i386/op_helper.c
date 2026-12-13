@@ -1448,7 +1448,17 @@ static void handle_even_inj(int intno, int is_int, int error_code, int is_hw, in
 // This function is implemented in the symbolic execution engines.
 // It interecpts all the original calls to the interrupt handler routine.
 static void do_interrupt_all(int intno, int is_int, int error_code, target_ulong next_eip, int is_hw) {
+#ifdef SYMBEX_LLVM_LIB
+    // S2E: KLEE runs this code in the middle of a translation block, and the
+    // engine's handler can only deliver an interrupt between two blocks. The
+    // interrupt is therefore delivered here, in KLEE.
+    if (unlikely(*g_sqi.events.on_exception_signals_count)) {
+        g_sqi.events.on_exception(intno);
+    }
+    se_do_interrupt_all(intno, is_int, error_code, next_eip, is_hw);
+#else
     g_sqi.exec.do_interrupt_all(intno, is_int, error_code, next_eip, is_hw);
+#endif
 }
 
 // This function will be called by the symbolic execution engine if running concretely

@@ -181,6 +181,7 @@ struct se_libcpu_interface_t {
         void (*on_page_directory_change)(uint64_t previous, uint64_t current);
         void (*on_page_fault)(uint64_t addr, int is_write, void *retaddr);
         void (*on_tlb_miss)(uint64_t addr, int is_write, void *retaddr);
+        void (*on_exception)(unsigned intno);
 
         void (*after_memory_access)(uint64_t vaddr, uint64_t value, unsigned size, unsigned flags, uintptr_t retaddr);
 
