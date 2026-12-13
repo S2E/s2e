@@ -148,6 +148,11 @@ void AddressTracker::onModuleLoad(S2EExecutionState *state, const ModuleDescript
         return;
     }
 
+    // Call targets are also recorded when code is translated (see onTranslateLeaRipRelative() and
+    // onTranslateSpecialInstructionEnd()). Code of this module that another process translated before
+    // the module map knew this module may lack them, so it must be translated again.
+    se_tb_safe_flush();
+
     auto pd = m_vmi->getFromDisk(module.Path, module.Name, true);
     if (!pd) {
         getWarningsStream(state) << "cannot get PE file for " << module.Name << "\n";
