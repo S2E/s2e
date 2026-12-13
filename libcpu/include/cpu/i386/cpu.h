@@ -45,6 +45,28 @@ typedef struct SegmentCache {
     uint32_t flags;
 } SegmentCache;
 
+#ifdef HOST_WORDS_BIGENDIAN
+#define ZMM_B(n) _b_ZMMReg[63 - (n)]
+#define ZMM_W(n) _w_ZMMReg[31 - (n)]
+#define ZMM_L(n) _l_ZMMReg[15 - (n)]
+#define ZMM_H(n) _h_ZMMReg[31 - (n)]
+#define ZMM_S(n) _s_ZMMReg[15 - (n)]
+#define ZMM_Q(n) _q_ZMMReg[7 - (n)]
+#define ZMM_D(n) _d_ZMMReg[7 - (n)]
+#define ZMM_X(n) _x_ZMMReg[3 - (n)]
+#define ZMM_Y(n) _y_ZMMReg[1 - (n)]
+#else
+#define ZMM_B(n) _b_ZMMReg[n]
+#define ZMM_W(n) _w_ZMMReg[n]
+#define ZMM_L(n) _l_ZMMReg[n]
+#define ZMM_H(n) _h_ZMMReg[n]
+#define ZMM_S(n) _s_ZMMReg[n]
+#define ZMM_Q(n) _q_ZMMReg[n]
+#define ZMM_D(n) _d_ZMMReg[n]
+#define ZMM_X(n) _x_ZMMReg[n]
+#define ZMM_Y(n) _y_ZMMReg[n]
+#endif
+
 typedef union {
     floatx80 d __attribute__((aligned(16)));
     MMXReg mmx;
@@ -62,6 +84,8 @@ typedef struct {
 #define CPU_NB_EREGS CPU_NB_REGS32
 #define CPU_NB_REGS  CPU_NB_REGS32
 #endif
+
+#define NB_OPMASK_REGS 8
 
 typedef struct CPUX86State {
     /* standard registers */
@@ -87,9 +111,11 @@ typedef struct CPUX86State {
     float_status mmx_status; /* for 3DNow! float ops */
     float_status sse_status;
     uint32_t mxcsr;
-    XMMReg xmm_regs[CPU_NB_REGS];
-    XMMReg xmm_t0;
+    ZMMReg xmm_regs[CPU_NB_EREGS] QEMU_ALIGNED(16);
+    ZMMReg xmm_t0 QEMU_ALIGNED(16);
     MMXReg mmx_t0;
+
+    uint64_t opmask_regs[NB_OPMASK_REGS];
 
     /* symbex note: the contents of the structure from this point
        can never be symbolic. */

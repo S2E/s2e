@@ -4549,8 +4549,8 @@ void helper_fxsave(target_ulong ptr, int data64) {
         /* Fast FXSAVE leaves out the XMM registers */
         if (!(env->efer & MSR_EFER_FFXSR) || (env->hflags & HF_CPL_MASK) || !(env->hflags & HF_LMA_MASK)) {
             for (i = 0; i < nb_xmm_regs; i++) {
-                stq(addr, RR_cpu_dyn(&env->xmm_regs[i].XMM_Q(0), 8));
-                stq(addr + 8, RR_cpu_dyn(&env->xmm_regs[i].XMM_Q(1), 8));
+                stq(addr, RR_cpu_dyn(&env->xmm_regs[i].ZMM_Q(0), 8));
+                stq(addr + 8, RR_cpu_dyn(&env->xmm_regs[i].ZMM_Q(1), 8));
                 addr += 16;
             }
         }
@@ -4602,8 +4602,8 @@ void helper_fxrstor(target_ulong ptr, int data64) {
         /* Fast FXRESTORE leaves out the XMM registers */
         if (!(env->efer & MSR_EFER_FFXSR) || (env->hflags & HF_CPL_MASK) || !(env->hflags & HF_LMA_MASK)) {
             for (i = 0; i < nb_xmm_regs; i++) {
-                WR_cpu_dyn(&env->xmm_regs[i].XMM_Q(0), 8, ldq(addr));
-                WR_cpu_dyn(&env->xmm_regs[i].XMM_Q(1), 8, ldq(addr + 8));
+                WR_cpu_dyn(&env->xmm_regs[i].ZMM_Q(0), 8, ldq(addr));
+                WR_cpu_dyn(&env->xmm_regs[i].ZMM_Q(1), 8, ldq(addr + 8));
                 addr += 16;
             }
         }

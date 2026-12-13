@@ -58,9 +58,6 @@ typedef struct BNDCSReg {
     uint64_t status;
 } BNDCSReg;
 
-// AVX-512 constants
-#define NB_OPMASK_REGS 8
-
 typedef union X86LegacyXSaveArea {
     struct {
         uint16_t fcw;
@@ -207,7 +204,7 @@ int VCPU::setFPU(kvm_fpu *fpu) {
     for (unsigned i = 0; i < CPU_NB_REGS; ++i) {
         XMMReg reg;
         memcpy(&reg, fpu->xmm[i], sizeof(reg));
-        WR_cpu(m_env, xmm_regs[i], reg);
+        WR_cpu(m_env, xmm_regs[i].ZMM_X(0), reg);
     }
     WR_cpu(m_env, mxcsr, fpu->mxcsr);
     return 0;
@@ -259,7 +256,7 @@ int VCPU::setXSAVE(kvm_xsave *xsave) {
         // Restore XMM (low 128 bits)
         XMMReg xmm_reg;
         memcpy(&xmm_reg, xsave_area->legacy.xmm_regs[i], sizeof(xmm_reg));
-        WR_cpu(m_env, xmm_regs[i], xmm_reg);
+        WR_cpu(m_env, xmm_regs[i].ZMM_X(0), xmm_reg);
     }
 
     return 0;
@@ -392,7 +389,7 @@ int VCPU::getFPU(kvm_fpu *fpu) {
     }
     for (int i = 0; i < CPU_NB_REGS; ++i) {
         XMMReg reg;
-        RR_cpu(m_env, xmm_regs[i], reg);
+        RR_cpu(m_env, xmm_regs[i].ZMM_X(0), reg);
         memcpy(fpu->xmm[i], &reg, sizeof(reg));
     }
     RR_cpu(m_env, mxcsr, fpu->mxcsr);
@@ -442,7 +439,7 @@ int VCPU::getXSAVE(kvm_xsave *xsave) {
     for (i = 0; i < CPU_NB_REGS; i++) {
         // XMM (low 128 bits) in legacy area
         XMMReg xmm_reg;
-        RR_cpu(m_env, xmm_regs[i], xmm_reg);
+        RR_cpu(m_env, xmm_regs[i].ZMM_X(0), xmm_reg);
         memcpy(xsave_area->legacy.xmm_regs[i], &xmm_reg, sizeof(xmm_reg));
     }
 
