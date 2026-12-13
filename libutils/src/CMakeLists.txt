@@ -60,6 +60,7 @@ add_library (
     utils/cpuinfo-i386.c
     utils/cutils.c
     utils/event.c
+    utils/guest-random.c
     utils/hexdump.c
     utils/host-utils.c
     utils/interval-tree.c

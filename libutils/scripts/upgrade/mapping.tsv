@@ -103,3 +103,8 @@ include/utils/host/x86_64/aes-round.h	host/include/x86_64/host/crypto/aes-round.
 include/utils/host/x86_64/clmul.h	host/include/x86_64/host/crypto/clmul.h
 src/utils/aes.c	crypto/aes.c
 src/utils/clmul.c	crypto/clmul.c
+# --- guest random numbers ------------------------------------------------
+# The RDRAND helper calls qemu_guest_getrandom(). src/utils/guest-random.c is
+# S2E's own and replaces util/guest-random.c, which needs QEMU's crypto
+# library.
+include/utils/guest-random.h	include/qemu/guest-random.h
