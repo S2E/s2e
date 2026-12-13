@@ -139,8 +139,9 @@ void se_tr_set_tb_type(SEDisasContext *se, enum ETranslationBlockType type);
 /// Sets the eip of the target of a direct call.
 void se_tr_set_call_target(SEDisasContext *se, uint64_t eip);
 
-/// Sends the jump start event of a return (JT_RET or JT_LRET). The decoder
-/// calls it before the ops of the instruction.
+/// Sets the type of the TB to TB_RET, then sends the jump start event of a
+/// return (JT_RET or JT_LRET). The decoder calls it before the ops of the
+/// instruction.
 void se_tr_jump_start(SEDisasContext *se, target_ulong pc, enum JumpType type);
 
 /// Records the immediate operand of "ret imm16" for the return

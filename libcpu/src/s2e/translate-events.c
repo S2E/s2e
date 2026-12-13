@@ -197,6 +197,8 @@ void se_tr_set_call_target(SEDisasContext *se, uint64_t eip) {
 }
 
 void se_tr_jump_start(SEDisasContext *se, target_ulong pc, enum JumpType type) {
+    se_tr_set_tb_type(se, TB_RET);
+
     if (unlikely(*g_sqi.events.on_translate_jump_start_signals_count)) {
         g_sqi.events.on_translate_jump_start(se->context, se->tb, pc, type);
     }

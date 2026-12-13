@@ -6072,7 +6072,6 @@ reswitch:
         /************************/
         /* control */
         case 0xc2: /* ret im */
-            SET_TB_TYPE(TB_RET);
 #ifdef CONFIG_SYMBEX
             se_tr_jump_start(&s->se, pc_start, JT_RET);
 #endif
@@ -6091,7 +6090,6 @@ reswitch:
             gen_eob(s);
             break;
         case 0xc3: /* ret */
-            SET_TB_TYPE(TB_RET);
 #ifdef CONFIG_SYMBEX
             se_tr_jump_start(&s->se, pc_start, JT_RET);
 #endif
@@ -6103,7 +6101,6 @@ reswitch:
             gen_eob(s);
             break;
         case 0xca: /* lret im */
-            SET_TB_TYPE(TB_RET);
 #ifdef CONFIG_SYMBEX
             se_tr_jump_start(&s->se, pc_start, JT_LRET);
 #endif
@@ -6133,7 +6130,6 @@ reswitch:
             gen_eob(s);
             break;
         case 0xcb: /* lret */
-            SET_TB_TYPE(TB_RET);
 #ifdef CONFIG_SYMBEX
             se_tr_jump_start(&s->se, pc_start, JT_LRET);
 #endif
