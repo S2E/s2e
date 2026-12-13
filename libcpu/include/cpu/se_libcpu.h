@@ -113,6 +113,8 @@ struct se_libcpu_interface_t {
     /* Register access */
     struct regs {
         void (*read_concrete)(unsigned offset, uint8_t *buf, unsigned size);
+        /* Reads the register without concretizing it. Returns 0 if a byte is symbolic. */
+        int (*read_if_concrete)(unsigned offset, uint8_t *buf, unsigned size);
         void (*write_concrete)(unsigned offset, uint8_t *buf, unsigned size);
         void (*set_cc_op_eflags)(struct CPUX86State *state);
     } regs;

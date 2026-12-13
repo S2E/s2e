@@ -334,10 +334,20 @@ void cpu_dump_state(CPUState *cpu, FILE *f, int flags) {
     char cc_op_name[32];
     static const char *seg_name[6] = {"ES", "CS", "SS", "DS", "FS", "GS"};
 
-    eflags = cpu_get_eflags_dirty(env);
-    assert(!(eflags & 0xffc08028));
+#ifdef CONFIG_SYMBEX
+    // S2E: the flag guarantees that the registers before eip are concrete and
+    // that env holds their values. Without it, RR_cpu would concretize the
+    // symbolic ones, and the direct reads below could return stale values.
+    if (!*g_sqi.mode.fast_concrete_invocation) {
+        cpu_fprintf(f, "General-purpose, flag, FPU and SSE registers not shown: they may be symbolic\n");
+        flags &= ~(X86_DUMP_GPREGS | X86_DUMP_CCOP | X86_DUMP_FPU);
+    }
+#endif
 
     if (flags & X86_DUMP_GPREGS) {
+        eflags = cpu_get_eflags_dirty(env);
+        assert(!(eflags & 0xffc08028));
+
 #ifdef TARGET_X86_64
         if (env->hflags & HF_CS64_MASK) {
             cpu_fprintf(f,

@@ -67,6 +67,7 @@ void init_s2e_libcpu_interface(struct se_libcpu_interface_t *sqi) {
     sqi->tlb.update_tlb_entry = s2e_update_tlb_entry;
 
     sqi->regs.read_concrete = s2e_read_register_concrete;
+    sqi->regs.read_if_concrete = s2e_read_register_if_concrete;
     sqi->regs.write_concrete = s2e_write_register_concrete;
     sqi->regs.set_cc_op_eflags = s2e_set_cc_op_eflags;
 
