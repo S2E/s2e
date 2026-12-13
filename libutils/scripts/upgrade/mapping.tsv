@@ -88,3 +88,18 @@ src/utils/qemu-thread-common.h	util/qemu-thread-common.h
 src/utils/qemu-thread-posix.c	util/qemu-thread-posix.c
 src/utils/qht.c	util/qht.c
 src/utils/rcu.c	util/rcu.c
+# --- crypto -------------------------------------------------------------
+# The AES rounds and carry-less multiplies that the i386 SSE helpers call.
+# aes-round.h and clmul.h pick the host header themselves instead of relying
+# on a per-host include directory; see their S2E comments. crypto/ and
+# include/crypto/ are not in upstream-dirs, because the rest of them
+# (ciphers, hashes, TLS) is not imported.
+include/utils/aes.h	include/crypto/aes.h
+include/utils/aes-round.h	include/crypto/aes-round.h
+include/utils/clmul.h	include/crypto/clmul.h
+include/utils/host/generic/aes-round.h	host/include/generic/host/crypto/aes-round.h
+include/utils/host/generic/clmul.h	host/include/generic/host/crypto/clmul.h
+include/utils/host/x86_64/aes-round.h	host/include/x86_64/host/crypto/aes-round.h
+include/utils/host/x86_64/clmul.h	host/include/x86_64/host/crypto/clmul.h
+src/utils/aes.c	crypto/aes.c
+src/utils/clmul.c	crypto/clmul.c

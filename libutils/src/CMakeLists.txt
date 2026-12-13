@@ -52,9 +52,11 @@ add_library (
     q/error.c
     q/unicode.c
 
+    utils/aes.c
     utils/bitmap.c
     utils/bufferiszero.c
     utils/cacheflush.c
+    utils/clmul.c
     utils/cpuinfo-i386.c
     utils/cutils.c
     utils/event.c
