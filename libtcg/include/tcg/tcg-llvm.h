@@ -242,6 +242,8 @@ public:
 
     /* Code generation */
     llvm::Value *generateCondition(TCGCond cond, llvm::Value *a, llvm::Value *b);
+    llvm::Value *generateCtpop(llvm::Value *x);
+    llvm::Value *generateCountZeros(bool leading, llvm::Value *x, llvm::Value *zeroValue);
     llvm::Value *generateQemuMemOp(bool ld, llvm::Value *value, llvm::Value *addr, int mem_index, int bits);
 
     int generateOperation(const TCGOp *op);

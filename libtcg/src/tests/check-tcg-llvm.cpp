@@ -103,6 +103,14 @@ TCGTemp *s_eip;
 TCGTemp *s_addr;
 TCGType s_addrType;
 
+TCGArg arg(TCGv_i32 v) {
+    return tcgv_i32_arg(v);
+}
+
+TCGArg arg(TCGv_i64 v) {
+    return tcgv_i64_arg(v);
+}
+
 struct TestCase {
     std::string name;
 
@@ -421,8 +429,80 @@ const struct {
     {TCG_COND_LEU, "leu"}, {TCG_COND_GTU, "gtu"}, {TCG_COND_TSTEQ, "tsteq"}, {TCG_COND_TSTNE, "tstne"},
 };
 
+void gen_muluh_i32(TCGv_i32 d, TCGv_i32 a, TCGv_i32 b) {
+    tcg_gen_mulu2_i32(tcg_temp_new_i32(), d, a, b);
+}
+
+void gen_muluh_i64(TCGv_i64 d, TCGv_i64 a, TCGv_i64 b) {
+    tcg_gen_mulu2_i64(tcg_temp_new_i64(), d, a, b);
+}
+
+void gen_mulsh_i32(TCGv_i32 d, TCGv_i32 a, TCGv_i32 b) {
+    tcg_gen_muls2_i32(tcg_temp_new_i32(), d, a, b);
+}
+
+void gen_mulsh_i64(TCGv_i64 d, TCGv_i64 a, TCGv_i64 b) {
+    tcg_gen_muls2_i64(tcg_temp_new_i64(), d, a, b);
+}
+
 // The macros below define a test case for each of the two integer types. W is
 // i32 or i64, T the matching TCGType.
+
+/// out0 = op(in0, in1)
+#define BINARY_W(NAME, OPC, EXPANDER, W, T)                                                 \
+    addCase(                                                                                \
+        NAME "_" #W, OPC, T,                                                                \
+        [](bool raw) {                                                                      \
+            if (raw) {                                                                      \
+                tcg_gen_op3(OPC, T, arg(s_out_##W[0]), arg(s_in_##W[0]), arg(s_in_##W[1])); \
+            } else {                                                                        \
+                EXPANDER##_##W(s_out_##W[0], s_in_##W[0], s_in_##W[1]);                     \
+            }                                                                               \
+        },                                                                                  \
+        true)
+
+#define BINARY(NAME, OPC, EXPANDER)                   \
+    BINARY_W(NAME, OPC, EXPANDER, i32, TCG_TYPE_I32); \
+    BINARY_W(NAME, OPC, EXPANDER, i64, TCG_TYPE_I64)
+
+/// out0 = op(in0)
+#define UNARY_W(NAME, OPC, EXPANDER, W, T)                                \
+    addCase(                                                              \
+        NAME "_" #W, OPC, T,                                              \
+        [](bool raw) {                                                    \
+            if (raw) {                                                    \
+                tcg_gen_op2(OPC, T, arg(s_out_##W[0]), arg(s_in_##W[0])); \
+            } else {                                                      \
+                EXPANDER##_##W(s_out_##W[0], s_in_##W[0]);                \
+            }                                                             \
+        },                                                                \
+        true)
+
+/// (out1:out0) = op(in0, in1), a double-word product
+#define MUL2_W(NAME, OPC, EXPANDER, W, T)                                                                      \
+    addCase(                                                                                                   \
+        NAME "_" #W, OPC, T,                                                                                   \
+        [](bool raw) {                                                                                         \
+            if (raw) {                                                                                         \
+                tcg_gen_op4(OPC, T, arg(s_out_##W[0]), arg(s_out_##W[1]), arg(s_in_##W[0]), arg(s_in_##W[1])); \
+            } else {                                                                                           \
+                EXPANDER##_##W(s_out_##W[0], s_out_##W[1], s_in_##W[0], s_in_##W[1]);                          \
+            }                                                                                                  \
+        },                                                                                                     \
+        true)
+
+/// out0 = (in1:in0) >> POS
+#define EXTRACT2_W(POS, W, T)                                                                                  \
+    addCase(                                                                                                   \
+        "extract2_" #POS "_" #W, INDEX_op_extract2, T,                                                         \
+        [](bool raw) {                                                                                         \
+            if (raw) {                                                                                         \
+                tcg_gen_op4(INDEX_op_extract2, T, arg(s_out_##W[0]), arg(s_in_##W[0]), arg(s_in_##W[1]), POS); \
+            } else {                                                                                           \
+                tcg_gen_extract2_##W(s_out_##W[0], s_in_##W[0], s_in_##W[1], POS);                             \
+            }                                                                                                  \
+        },                                                                                                     \
+        true)
 
 /// The condition ops, for each condition. The TST conditions test
 /// in0 & in1.
@@ -446,7 +526,14 @@ const struct {
         });                                                                                              \
     }
 
-#define ALL_W(W, T) CONDITIONS_W(W, T)
+#define ALL_W(W, T)                                        \
+    MUL2_W("mulu2", INDEX_op_mulu2, tcg_gen_mulu2, W, T);  \
+    MUL2_W("muls2", INDEX_op_muls2, tcg_gen_muls2, W, T);  \
+    UNARY_W("ctpop", INDEX_op_ctpop, tcg_gen_ctpop, W, T); \
+    EXTRACT2_W(1, W, T);                                   \
+    EXTRACT2_W(8, W, T);                                   \
+    EXTRACT2_W(31, W, T);                                  \
+    CONDITIONS_W(W, T)
 
 void addMemoryCases() {
     // Memory ops of up to 64 bits
@@ -476,8 +563,32 @@ void addEipCases() {
 }
 
 void addCases() {
+    BINARY("andc", INDEX_op_andc, tcg_gen_andc);
+    BINARY("orc", INDEX_op_orc, tcg_gen_orc);
+    BINARY("eqv", INDEX_op_eqv, tcg_gen_eqv);
+    BINARY("nand", INDEX_op_nand, tcg_gen_nand);
+    BINARY("nor", INDEX_op_nor, tcg_gen_nor);
+    BINARY("clz", INDEX_op_clz, tcg_gen_clz);
+    BINARY("ctz", INDEX_op_ctz, tcg_gen_ctz);
+    BINARY("muluh", INDEX_op_muluh, gen_muluh);
+    BINARY("mulsh", INDEX_op_mulsh, gen_mulsh);
+
     ALL_W(i32, TCG_TYPE_I32);
     ALL_W(i64, TCG_TYPE_I64);
+
+    EXTRACT2_W(32, i64, TCG_TYPE_I64);
+    EXTRACT2_W(63, i64, TCG_TYPE_I64);
+
+    addCase(
+        "extrh_i64_i32", INDEX_op_extrh_i64_i32, TCG_TYPE_I32,
+        [](bool raw) {
+            if (raw) {
+                tcg_gen_op2(INDEX_op_extrh_i64_i32, TCG_TYPE_I32, arg(s_out_i32[0]), arg(s_in_i64[0]));
+            } else {
+                tcg_gen_extrh_i64_i32(s_out_i32[0], s_in_i64[0]);
+            }
+        },
+        true);
 
     addMemoryCases();
     addEipCases();

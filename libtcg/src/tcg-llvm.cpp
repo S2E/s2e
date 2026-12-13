@@ -621,6 +621,49 @@ Value *TCGLLVMTranslator::generateCondition(TCGCond cond, Value *a, Value *b) {
     }
 }
 
+/// Counts the bits that are set in @p x with additions and masks. KLEE lowers
+/// llvm.ctpop in the bitcode library, but not in the functions of translation
+/// blocks (see the KFunction constructor).
+Value *TCGLLVMTranslator::generateCtpop(Value *x) {
+    unsigned bits = x->getType()->getIntegerBitWidth();
+    auto mask = [&](uint64_t m) { return ConstantInt::get(x->getType(), APInt(64, m).trunc(bits)); };
+
+    // Sum adjacent groups of 1, 2 and 4 bits. Each byte then holds the
+    // number of bits that were set in it.
+    x = m_builder.CreateSub(x, m_builder.CreateAnd(m_builder.CreateLShr(x, 1), mask(0x5555555555555555ull)));
+    x = m_builder.CreateAdd(m_builder.CreateAnd(x, mask(0x3333333333333333ull)),
+                            m_builder.CreateAnd(m_builder.CreateLShr(x, 2), mask(0x3333333333333333ull)));
+    x = m_builder.CreateAnd(m_builder.CreateAdd(x, m_builder.CreateLShr(x, 4)), mask(0x0f0f0f0f0f0f0f0full));
+
+    // Add the bytes together. The result fits in the low byte.
+    for (unsigned shift = 8; shift < bits; shift *= 2) {
+        x = m_builder.CreateAdd(x, m_builder.CreateLShr(x, shift));
+    }
+    return m_builder.CreateAnd(x, mask(0x7f));
+}
+
+/// @return the result of clz (count leading zeros) or ctz (count trailing
+/// zeros) on @p x, or @p zeroValue when @p x is 0.
+Value *TCGLLVMTranslator::generateCountZeros(bool leading, Value *x, Value *zeroValue) {
+    unsigned bits = x->getType()->getIntegerBitWidth();
+    Value *ones;
+    if (leading) {
+        // Set all the bits below the most significant set bit. The number of
+        // bits that remain clear is the count of leading zeros.
+        ones = x;
+        for (unsigned shift = 1; shift < bits; shift *= 2) {
+            ones = m_builder.CreateOr(ones, m_builder.CreateLShr(ones, shift));
+        }
+        ones = m_builder.CreateNot(ones);
+    } else {
+        // Keep only the bits below the least significant set bit.
+        ones = m_builder.CreateAnd(m_builder.CreateNot(x), m_builder.CreateSub(x, ConstantInt::get(x->getType(), 1)));
+    }
+
+    Value *isZero = m_builder.CreateICmpEQ(x, Constant::getNullValue(x->getType()));
+    return m_builder.CreateSelect(isZero, zeroValue, generateCtpop(ones));
+}
+
 Value *TCGLLVMTranslator::generateQemuMemOp(bool ld, Value *value, Value *addr, int mem_index, int bits) {
     assert(addr->getType() == intType(TARGET_LONG_BITS));
     assert(ld || value->getType() == intType(bits));
@@ -1146,6 +1189,84 @@ int TCGLLVMTranslator::generateOperation(const TCGOp *op) {
             ret = m_builder.CreateAnd(arg1, APInt(bits, ~(mask << ofs)));
             ret = m_builder.CreateOr(ret, t1);
             setValue(op->args[0], ret);
+        } break;
+
+        case INDEX_op_andc: {
+            Value *b = getValue(op->args[2]);
+            setValue(op->args[0], m_builder.CreateAnd(getValue(op->args[1]), m_builder.CreateNot(b)));
+        } break;
+
+        case INDEX_op_orc: {
+            Value *b = getValue(op->args[2]);
+            setValue(op->args[0], m_builder.CreateOr(getValue(op->args[1]), m_builder.CreateNot(b)));
+        } break;
+
+        case INDEX_op_eqv: {
+            setValue(op->args[0],
+                     m_builder.CreateNot(m_builder.CreateXor(getValue(op->args[1]), getValue(op->args[2]))));
+        } break;
+
+        case INDEX_op_nand: {
+            setValue(op->args[0],
+                     m_builder.CreateNot(m_builder.CreateAnd(getValue(op->args[1]), getValue(op->args[2]))));
+        } break;
+
+        case INDEX_op_nor: {
+            setValue(op->args[0],
+                     m_builder.CreateNot(m_builder.CreateOr(getValue(op->args[1]), getValue(op->args[2]))));
+        } break;
+
+        case INDEX_op_mulu2:
+        case INDEX_op_muls2:
+        case INDEX_op_muluh:
+        case INDEX_op_mulsh: {
+            // The double-width product. mulu2 and muls2 return both halves,
+            // muluh and mulsh only the high half.
+            bool isSigned = op->opc == INDEX_op_muls2 || op->opc == INDEX_op_mulsh;
+            bool bothHalves = op->opc == INDEX_op_mulu2 || op->opc == INDEX_op_muls2;
+            unsigned firstInput = bothHalves ? 2 : 1;
+            Value *a = getValue(op->args[firstInput]);
+            Value *b = getValue(op->args[firstInput + 1]);
+            unsigned bits = a->getType()->getIntegerBitWidth();
+            Type *wide = intType(bits * 2);
+
+            a = isSigned ? m_builder.CreateSExt(a, wide) : m_builder.CreateZExt(a, wide);
+            b = isSigned ? m_builder.CreateSExt(b, wide) : m_builder.CreateZExt(b, wide);
+            Value *product = m_builder.CreateMul(a, b);
+            Value *high = m_builder.CreateTrunc(m_builder.CreateLShr(product, bits), intType(bits));
+
+            if (bothHalves) {
+                setValue(op->args[0], m_builder.CreateTrunc(product, intType(bits)));
+                setValue(op->args[1], high);
+            } else {
+                setValue(op->args[0], high);
+            }
+        } break;
+
+        case INDEX_op_extract2: {
+            // The low bits of the result come from args[1] and the high bits
+            // from args[2].
+            Value *low = getValue(op->args[1]);
+            Value *high = getValue(op->args[2]);
+            unsigned bits = low->getType()->getIntegerBitWidth();
+            unsigned pos = op->args[3];
+            assert(pos > 0 && pos < bits);
+            setValue(op->args[0],
+                     m_builder.CreateOr(m_builder.CreateLShr(low, pos), m_builder.CreateShl(high, bits - pos)));
+        } break;
+
+        case INDEX_op_extrh_i64_i32: {
+            setValue(op->args[0], m_builder.CreateTrunc(m_builder.CreateLShr(getValue(op->args[1]), 32), intType(32)));
+        } break;
+
+        case INDEX_op_ctpop: {
+            setValue(op->args[0], generateCtpop(getValue(op->args[1])));
+        } break;
+
+        case INDEX_op_clz:
+        case INDEX_op_ctz: {
+            bool leading = op->opc == INDEX_op_clz;
+            setValue(op->args[0], generateCountZeros(leading, getValue(op->args[1]), getValue(op->args[2])));
         } break;
 
         case INDEX_op_mb:
