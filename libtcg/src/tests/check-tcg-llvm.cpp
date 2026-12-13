@@ -111,6 +111,15 @@ TCGArg arg(TCGv_i64 v) {
     return tcgv_i64_arg(v);
 }
 
+TCGv_i64 addrToI64() {
+    if (s_addrType == TCG_TYPE_I64) {
+        return temp_tcgv_i64(s_addr);
+    }
+    TCGv_i64 a = tcg_temp_new_i64();
+    tcg_gen_extu_i32_i64(a, temp_tcgv_i32(s_addr));
+    return a;
+}
+
 struct TestCase {
     std::string name;
 
@@ -561,7 +570,58 @@ void gen_mulsh_i64(TCGv_i64 d, TCGv_i64 a, TCGv_i64 b) {
     CONDITIONS_W(W, T);                                    \
     CARRY_W(W, T)
 
+const MemOpIdx OI_128 = make_memop_idx(MO_128, 0);
+
+/// tcg_op_supported() accepts qemu_ld2 and qemu_st2 on any x86_64 host, but
+/// the expanders only emit them with this condition.
+bool hasLdSt128() {
+    return TCG_TARGET_HAS_qemu_ldst_i128;
+}
+
 void addMemoryCases() {
+    // The 128-bit ops: one host op (qemu_ld2, qemu_st2) when the backend has
+    // them, and a call to helper_ld_i128 or helper_st_i128 otherwise.
+    addCase(
+        "qemu_ld2", INDEX_op_qemu_ld2, TCG_TYPE_I128,
+        [](bool raw) {
+            if (raw) {
+                tcg_gen_op4(INDEX_op_qemu_ld2, TCG_TYPE_I128, arg(s_out_i64[0]), arg(s_out_i64[1]), temp_arg(s_addr),
+                            OI_128);
+            } else {
+                TCGv_i128 v = tcg_temp_new_i128();
+                tcg_gen_qemu_ld_i128_chk(v, s_addr, 0, MO_128, s_addrType);
+                tcg_gen_extr_i128_i64(s_out_i64[0], s_out_i64[1], v);
+            }
+        },
+        true, nullptr, hasLdSt128);
+
+    addCase(
+        "qemu_st2", INDEX_op_qemu_st2, TCG_TYPE_I128,
+        [](bool raw) {
+            if (raw) {
+                tcg_gen_op4(INDEX_op_qemu_st2, TCG_TYPE_I128, arg(s_in_i64[1]), arg(s_in_i64[2]), temp_arg(s_addr),
+                            OI_128);
+            } else {
+                TCGv_i128 v = tcg_temp_new_i128();
+                tcg_gen_concat_i64_i128(v, s_in_i64[1], s_in_i64[2]);
+                tcg_gen_qemu_st_i128_chk(v, s_addr, 0, MO_128, s_addrType);
+            }
+        },
+        true, nullptr, hasLdSt128);
+
+    // A helper call that returns an Int128 has two outputs.
+    addCase("call_ld_i128", INDEX_op_call, TCG_TYPE_I64, [](bool) {
+        TCGv_i128 v = tcg_temp_new_i128();
+        gen_helper_ld_i128(v, tcg_env, addrToI64(), tcg_constant_i32(OI_128));
+        tcg_gen_extr_i128_i64(s_out_i64[0], s_out_i64[1], v);
+    });
+
+    addCase("call_st_i128", INDEX_op_call, TCG_TYPE_I64, [](bool) {
+        TCGv_i128 v = tcg_temp_new_i128();
+        tcg_gen_concat_i64_i128(v, s_in_i64[1], s_in_i64[2]);
+        gen_helper_st_i128(tcg_env, addrToI64(), v, tcg_constant_i32(OI_128));
+    });
+
     // Memory ops of up to 64 bits
     addCase("qemu_ld_sb", INDEX_op_qemu_ld, TCG_TYPE_I64,
             [](bool) { tcg_gen_qemu_ld_i64_chk(s_out_i64[0], s_addr, 0, MO_SB, s_addrType); });
