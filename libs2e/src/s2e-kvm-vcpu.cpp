@@ -884,6 +884,15 @@ int VCPU::sys_ioctl(int fd, int request, uint64_t arg1) {
             }
         } break;
 
+        case KVM_SET_XCRS: {
+            if (m_handlingDeviceState) {
+                check_xcrs((kvm_xcrs *) arg1);
+                ret = 0;
+            } else {
+                ret = setXCRS((kvm_xcrs *) arg1);
+            }
+        } break;
+
         /***********************************************/
         case KVM_GET_REGS: {
             if (m_handlingDeviceState) {
@@ -969,6 +978,10 @@ int VCPU::sys_ioctl(int fd, int request, uint64_t arg1) {
 
         case KVM_GET_DEBUGREGS: {
             ret = getDebugRegs((kvm_debugregs *) arg1);
+        } break;
+
+        case KVM_GET_XCRS: {
+            ret = getXCRS((kvm_xcrs *) arg1);
         } break;
 
         /***********************************************/

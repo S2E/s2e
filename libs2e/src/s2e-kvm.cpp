@@ -330,6 +330,7 @@ int S2EKVM::checkExtension(int capability) {
         case KVM_CAP_NR_VCPUS:
         case KVM_CAP_MAX_VCPUS:
         case KVM_CAP_XSAVE:
+        case KVM_CAP_XCRS:
         case KVM_CAP_DEBUGREGS:
         case KVM_CAP_IOEVENTFD:
         case KVM_CAP_IOEVENTFD_ANY_LENGTH:

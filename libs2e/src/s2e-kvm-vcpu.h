@@ -187,6 +187,7 @@ private:
     int setFPU(kvm_fpu *fpu);
     int setXSAVE(kvm_xsave *xsave);
     int setDebugRegs(kvm_debugregs *dregs);
+    int setXCRS(const kvm_xcrs *xcrs);
     int setSystemRegisters(kvm_sregs *sregs);
     int setMSRs(kvm_msrs *msrs);
     int setMPState(kvm_mp_state *mp);
@@ -195,6 +196,7 @@ private:
     int getFPU(kvm_fpu *fpu);
     int getXSAVE(kvm_xsave *xsave);
     int getDebugRegs(kvm_debugregs *dregs);
+    int getXCRS(kvm_xcrs *xcrs);
     int getSystemRegisters(kvm_sregs *sregs);
     int getMSRs(kvm_msrs *msrs);
     int getMPState(kvm_mp_state *mp);
@@ -202,6 +204,7 @@ private:
     void check_registers(const kvm_regs *regs) const;
     void check_system_registers(const kvm_sregs *sregs);
     void check_debug_registers(const kvm_debugregs *dregs) const;
+    void check_xcrs(const kvm_xcrs *xcrs) const;
     int set_device_state_msrs(const kvm_msrs *msrs);
 
     int interrupt_exiting_process();

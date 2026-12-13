@@ -527,6 +527,19 @@ int VCPU::setDebugRegs(kvm_debugregs *dregs) {
     return 0;
 }
 
+/// libcpu only has XCR0. The entries of other registers are ignored.
+int VCPU::setXCRS(const kvm_xcrs *xcrs) {
+    if (xcrs->nr_xcrs > KVM_MAX_XCRS || xcrs->flags) {
+        return -EINVAL;
+    }
+    for (unsigned i = 0; i < xcrs->nr_xcrs; ++i) {
+        if (xcrs->xcrs[i].xcr == 0) {
+            m_env->xcr0 = xcrs->xcrs[i].value;
+        }
+    }
+    return 0;
+}
+
 ///
 /// The functions below check the cpu state that the kvm client writes while
 /// it handles a device state snapshot. The symbolic execution engine manages
@@ -607,6 +620,14 @@ void VCPU::check_debug_registers(const kvm_debugregs *dregs) const {
     check_client_value("dr", 7, dregs->dr7, m_env->dr[7]);
 }
 
+void VCPU::check_xcrs(const kvm_xcrs *xcrs) const {
+    for (unsigned i = 0; i < xcrs->nr_xcrs && i < KVM_MAX_XCRS; ++i) {
+        if (xcrs->xcrs[i].xcr == 0) {
+            check_client_value("xcr", 0, xcrs->xcrs[i].value, m_env->xcr0);
+        }
+    }
+}
+
 int VCPU::set_device_state_msrs(const kvm_msrs *msrs) {
     for (unsigned i = 0; i < msrs->nmsrs; ++i) {
         const auto &entry = msrs->entries[i];
@@ -627,6 +648,14 @@ int VCPU::getDebugRegs(kvm_debugregs *dregs) {
     }
     dregs->dr6 = m_env->dr[6];
     dregs->dr7 = m_env->dr[7];
+    return 0;
+}
+
+int VCPU::getXCRS(kvm_xcrs *xcrs) {
+    memset(xcrs, 0, sizeof(*xcrs));
+    xcrs->nr_xcrs = 1;
+    xcrs->xcrs[0].xcr = 0;
+    xcrs->xcrs[0].value = m_env->xcr0;
     return 0;
 }
 
