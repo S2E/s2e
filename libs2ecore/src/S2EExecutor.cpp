@@ -300,7 +300,7 @@ S2EExecutor::S2EExecutor(S2E *s2e, TCGLLVMTranslator *translator)
     __DEFINE_EXT_FUNCTION(floatx80_compare_quiet)
     __DEFINE_EXT_FUNCTION(set_float_rounding_mode)
 
-    __DEFINE_EXT_FUNCTION(cpu_x86_handle_mmu_fault)
+    __DEFINE_EXT_FUNCTION(se_x86_tlb_fill)
     __DEFINE_EXT_FUNCTION(cpu_x86_update_cr0)
     __DEFINE_EXT_FUNCTION(cpu_x86_update_cr3)
     __DEFINE_EXT_FUNCTION(cpu_x86_update_cr4)

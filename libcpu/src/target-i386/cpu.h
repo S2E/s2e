@@ -318,7 +318,6 @@ int cpu_x86_signal_handler(int host_signum, void *pinfo, void *puc);
 
 /* helper.c */
 
-#define cpu_handle_mmu_fault cpu_x86_handle_mmu_fault
 void cpu_x86_set_a20(CPUX86State *env, int a20_state);
 
 static inline int hw_breakpoint_enabled(unsigned long dr7, int index) {
@@ -458,6 +457,13 @@ void do_interrupt_x86_hardirq(CPUX86State *env, int intno, int is_hw);
 void raise_exception(CPUX86State *env, int exception_index);
 void raise_exception_err(CPUX86State *env, int exception_index, int error_code);
 void raise_exception_err_ra(CPUX86State *env, int exception_index, int error_code, uintptr_t retaddr);
+int get_pg_mode(CPUX86State *env);
+
+#if defined(TARGET_X86_64)
+#define TCG_PHYS_ADDR_BITS 40
+#else
+#define TCG_PHYS_ADDR_BITS 36
+#endif
 
 /* tcg-cpu.c */
 extern const CPUClass g_x86_cpu_class;

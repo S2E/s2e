@@ -51,6 +51,41 @@ struct CPUX86State *env = 0;
     } while (0)
 #endif
 
+int get_pg_mode(CPUX86State *env) {
+    int pg_mode = PG_MODE_PG;
+    if (!(env->cr[0] & CR0_PG_MASK)) {
+        return 0;
+    }
+    if (env->cr[0] & CR0_WP_MASK) {
+        pg_mode |= PG_MODE_WP;
+    }
+    if (env->cr[4] & CR4_PAE_MASK) {
+        pg_mode |= PG_MODE_PAE;
+        if (env->efer & MSR_EFER_NXE) {
+            pg_mode |= PG_MODE_NXE;
+        }
+    }
+    if (env->cr[4] & CR4_PSE_MASK) {
+        pg_mode |= PG_MODE_PSE;
+    }
+    if (env->cr[4] & CR4_SMEP_MASK) {
+        pg_mode |= PG_MODE_SMEP;
+    }
+    if (env->hflags & HF_LMA_MASK) {
+        pg_mode |= PG_MODE_LMA;
+        if (env->cr[4] & CR4_PKE_MASK) {
+            pg_mode |= PG_MODE_PKE;
+        }
+        if (env->cr[4] & CR4_PKS_MASK) {
+            pg_mode |= PG_MODE_PKS;
+        }
+        if (env->cr[4] & CR4_LA57_MASK) {
+            pg_mode |= PG_MODE_LA57;
+        }
+    }
+    return pg_mode;
+}
+
 static int x86_mmu_index_kernel_pl(CPUX86State *env, unsigned pl) {
     int mmu_index_32 = (env->hflags & HF_LMA_MASK) ? 0 : 1;
     int mmu_index_base = !(env->hflags & HF_SMAP_MASK)         ? MMU_KNOSMAP64_IDX
@@ -4940,14 +4975,19 @@ void helper_boundl(target_ulong a0, int v) {
  */
 
 /* Fills the TLB for one page, or raises the guest exception if the access
-   faults. A retaddr of 0 means that the caller is not generated code. */
+   faults. A retaddr of 0 means that the caller is not generated code. The
+   page table walk is in se_x86_tlb_fill() (excp_helper.c), which is native
+   code. */
 bool x86_cpu_tlb_fill(CPUState *cs, vaddr addr, int size, MMUAccessType access_type, int mmu_idx, bool probe,
                       uintptr_t retaddr) {
     CPUX86State *env = cpu_env(cs);
-    int ret;
+    int excp;
 
 #if defined(CONFIG_SYMBEX)
-    if (unlikely(*g_sqi.events.on_tlb_miss_signals_count)) {
+    /* The page table walk fills the entries of MMU_PHYS_IDX and
+       MMU_NESTED_IDX, whose addresses are physical. Plugins expect the virtual
+       addresses of guest accesses, so these misses are not reported. */
+    if (unlikely(*g_sqi.events.on_tlb_miss_signals_count) && mmu_idx < MMU_PHYS_IDX) {
         g_sqi.events.on_tlb_miss(addr, access_type, (void *) retaddr);
     }
 #endif
@@ -4956,25 +4996,23 @@ bool x86_cpu_tlb_fill(CPUState *cs, vaddr addr, int size, MMUAccessType access_t
     /* The offset inside the page can be symbolic when this runs in KLEE, and
        the page table walk is native code. Only the page address, which is
        always concrete, is passed to it. */
-    ret = cpu_x86_handle_mmu_fault(env, addr & TARGET_PAGE_MASK, access_type, mmu_idx);
+    excp = se_x86_tlb_fill(env, addr & TARGET_PAGE_MASK, access_type, mmu_idx, probe, retaddr);
 #else
-    ret = cpu_x86_handle_mmu_fault(env, addr, access_type, mmu_idx);
+    excp = se_x86_tlb_fill(env, addr, access_type, mmu_idx, probe, retaddr);
 #endif
 
-    if (!ret) {
+    if (excp < 0) {
         return true;
     }
 
     if (probe) {
-        /* cpu_x86_handle_mmu_fault() has already written the fault to CR2 (or
-           the VMCB) and to the exception fields, which a probe must not do. */
-        cpu_abort(env_cpu(env), "page fault while probing address 0x%" VADDR_PRIx "\n", addr);
+        return false;
     }
 
 #if defined(CONFIG_SYMBEX) && defined(CONFIG_SYMBEX_MP)
     /* The page table walk recorded the page address as the fault address.
        Replace it with the address of the access. */
-    if (cs->exception_index == EXCP0E_PAGE) {
+    if (excp == EXCP0E_PAGE) {
         if (env->intercept_exceptions & (1 << EXCP0E_PAGE)) {
             stq_phys(env->vm_vmcb + offsetof(struct vmcb, control.exit_info_2), addr);
         } else {
@@ -4988,7 +5026,7 @@ bool x86_cpu_tlb_fill(CPUState *cs, vaddr addr, int size, MMUAccessType access_t
         g_sqi.events.on_page_fault(addr, access_type, (void *) retaddr);
     }
 #endif
-    raise_exception_err_ra(env, cs->exception_index, env->error_code, retaddr);
+    raise_exception_err_ra(env, excp, env->error_code, retaddr);
 }
 
 /* Raises the exception for an access that violates the alignment its

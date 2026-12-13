@@ -280,6 +280,23 @@ typedef struct CPUX86State {
 /* Requires the complete CPUX86State: defines ArchCPU and the CPU caches. */
 #include <cpu/state.h>
 
+static inline MemTxAttrs cpu_get_mem_attrs(CPUX86State *env) {
+    /* S2E: no compound literal, which C++ does not have. */
+    MemTxAttrs attrs = {};
+    attrs.secure = (env->hflags & HF_SMM_MASK) != 0;
+    return attrs;
+}
+
+static inline int32_t x86_get_a20_mask(CPUX86State *env) {
+    if (env->hflags & HF_SMM_MASK) {
+        return -1;
+    } else {
+        return env->a20_mask;
+    }
+}
+
+void x86_stq_phys(CPUState *cs, hwaddr addr, uint64_t val);
+
 void do_cpu_init(CPUX86State *env);
 
 /// Creates the CPU and loads a CPU model into it.
@@ -360,7 +377,8 @@ void cpu_x86_update_cr0(CPUX86State *env, uint32_t new_cr0);
 void cpu_x86_update_cr3(CPUX86State *env, target_ulong new_cr3);
 void cpu_x86_update_cr4(CPUX86State *env, uint32_t new_cr4);
 
-int cpu_x86_handle_mmu_fault(CPUX86State *env, target_ulong addr, int is_write, int mmu_idx);
+int se_x86_tlb_fill(CPUX86State *env, vaddr addr, MMUAccessType access_type, int mmu_idx, bool probe,
+                    uintptr_t retaddr);
 
 void cpu_set_eflags(CPUX86State *env, target_ulong eflags);
 
