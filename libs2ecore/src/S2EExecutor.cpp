@@ -807,6 +807,12 @@ void S2EExecutor::doStateSwitch(S2EExecutionStatePtr oldState, S2EExecutionState
         g_s2e_state = newState;
         g_se_dirty_mask_addend = g_s2e_state->mem()->getDirtyMaskStoreAddend();
 
+        // While the flag is set, RR_cpu reads the native copy of the registers,
+        // which still holds the previous state's values. The new state does not
+        // run concretely, so the flag stays clear until updateConcreteFastPath()
+        // runs for it.
+        g_s2e_fast_concrete_invocation = false;
+
         // XXX: specify which state should be used
         s2e_kvm_restore_device_state();
 
