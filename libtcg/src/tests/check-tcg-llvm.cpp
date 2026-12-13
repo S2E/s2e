@@ -633,8 +633,21 @@ void addMemoryCases() {
             [](bool) { tcg_gen_qemu_st_i64_chk(s_in_i64[1], s_addr, 0, MO_UQ, s_addrType); });
 }
 
-/// Writes to the eip global, which holds the PC, as upstream's cpu_eip.
+/// A non-constant value written to the eip global must go through
+/// tcg_llvm_fork_and_concretize(), as a store op to eip does. In S2E, the
+/// handler of that function forks the state for each value of a symbolic PC.
 void addEipCases() {
+    addCase(
+        "eip_global", INDEX_op_mov, TCG_TYPE_I64,
+        [](bool) {
+            if (s_eip->base_type == TCG_TYPE_I64) {
+                tcg_gen_mov_i64(temp_tcgv_i64(s_eip), s_in_i64[0]);
+            } else {
+                tcg_gen_mov_i32(temp_tcgv_i32(s_eip), s_in_i32[0]);
+            }
+        },
+        false, [](llvm::Function *f) { g_assert_cmpuint(countCalls(f, "tcg_llvm_fork_and_concretize"), ==, 1); });
+
     // A constant is concrete, so there is nothing to fork on.
     addCase(
         "eip_global_const", INDEX_op_mov, TCG_TYPE_I64,

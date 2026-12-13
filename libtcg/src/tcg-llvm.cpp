@@ -399,10 +399,17 @@ void TCGLLVMTranslator::setValue(TCGArg arg, Value *v) {
     int idx = temp_idx(arg_temp(arg));
     assert(idx >= 0 && idx < TCG_MAX_TEMPS);
 
+    const TCGTemp *tmp = &m_tcgContext->temps[idx];
+
+    // A write to the eip global sets the PC, as a store at env_offset_eip
+    // does in generateQemuCpuStore().
+    if (tmp->kind == TEMP_GLOBAL && tmp->mem_offset == m_tcgContext->env_offset_eip &&
+        getValueBits(idx) == TARGET_LONG_BITS) {
+        v = handleSymbolicPcAssignment(v);
+    }
+
     delValue(idx);
     m_values[idx] = v;
-
-    const TCGTemp *tmp = &m_tcgContext->temps[idx];
 
     if (!v->hasName() && !isa<Constant>(v)) {
         if (tmp->kind == TEMP_GLOBAL) {
