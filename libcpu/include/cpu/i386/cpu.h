@@ -67,6 +67,16 @@ typedef struct SegmentCache {
 #define ZMM_Y(n) _y_ZMMReg[n]
 #endif
 
+typedef struct BNDReg {
+    uint64_t lb;
+    uint64_t ub;
+} BNDReg;
+
+typedef struct BNDCSReg {
+    uint64_t cfgu;
+    uint64_t sts;
+} BNDCSReg;
+
 typedef union {
     floatx80 d __attribute__((aligned(16)));
     MMXReg mmx;
@@ -117,6 +127,11 @@ typedef struct CPUX86State {
 
     uint64_t opmask_regs[NB_OPMASK_REGS];
 
+    /* S2E: the MPX bound registers must be in the symbolic part. The upstream
+       decoder keeps them in TCG globals, which instructions such as bndmov
+       load from guest memory. */
+    BNDReg bnd_regs[4];
+
     /* symbex note: the contents of the structure from this point
        can never be symbolic. */
     target_ulong eip;
@@ -140,8 +155,13 @@ typedef struct CPUX86State {
     target_ulong cr[5]; /* NOTE: cr1 is unused */
     int32_t a20_mask;
 
+    BNDCSReg bndcs_regs;
+    uint64_t msr_bndcfgs;
+
     /* KVM-only so far */
     uint16_t fpop;
+    uint16_t fpcs;
+    uint16_t fpds;
     uint64_t fpip;
     uint64_t fpdp;
 
@@ -161,6 +181,9 @@ typedef struct CPUX86State {
     uint16_t intercept_dr_read;
     uint16_t intercept_dr_write;
     uint32_t intercept_exceptions;
+    uint64_t nested_cr3;
+    uint32_t nested_pg_mode;
+    uint32_t int_ctl;
 
 #ifdef TARGET_X86_64
     target_ulong lstar;
@@ -188,6 +211,10 @@ typedef struct CPUX86State {
         CPUWatchpoint *cpu_watchpoint[4];
     }; /* break/watchpoints for dr[0..3] */
     uint32_t smbase;
+    uint64_t msr_smi_count;
+
+    uint32_t pkru;
+    uint32_t pkrs;
     int old_exception; /* exception in flight */
     /* S2E: the DR6 bits B0-B3 of a #DB that waits for the next instruction to
        complete, because mov ss or pop ss hit a data breakpoint and set

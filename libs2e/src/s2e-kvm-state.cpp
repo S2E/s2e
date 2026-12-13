@@ -47,17 +47,6 @@
 namespace s2e {
 namespace kvm {
 
-// MPX (Memory Protection Extensions) register types
-typedef struct BNDReg {
-    uint64_t lower;
-    uint64_t upper;
-} BNDReg;
-
-typedef struct BNDCSReg {
-    uint64_t cfgu;
-    uint64_t status;
-} BNDCSReg;
-
 typedef union X86LegacyXSaveArea {
     struct {
         uint16_t fcw;
