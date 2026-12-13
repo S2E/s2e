@@ -5861,7 +5861,6 @@ uint32_t helper_cc_compute_c(int op) {
     }
 }
 
-uint64_t helper_set_cc_op_eflags(void);
 uint64_t helper_set_cc_op_eflags(void) {
     WR_cpu(env, cc_src, helper_cc_compute_all(CC_OP));
     WR_cpu(env, cc_op, CC_OP_EFLAGS);

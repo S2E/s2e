@@ -44,12 +44,6 @@
 #define RR_cpu(cpu, reg, value) value = (cpu)->reg
 #endif
 
-extern "C" {
-// XXX: fix this declaration
-void helper_wrmsr_v(target_ulong index, uint64_t val);
-uint64_t helper_rdmsr_v(uint64_t index);
-}
-
 namespace s2e {
 namespace kvm {
 

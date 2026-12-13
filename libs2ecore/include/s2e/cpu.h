@@ -85,10 +85,6 @@ extern const uint8_t parity_table[256];
 extern const uint8_t rclw_table[32];
 extern const uint8_t rclb_table[32];
 
-void se_do_interrupt_all(int intno, int is_int, int error_code,
-                             target_ulong next_eip, int is_hw);
-uint64_t helper_set_cc_op_eflags(void);
-
 void s2e_gen_pc_update(void *context, target_ulong pc, target_ulong cs_base);
 void s2e_gen_flags_update(void *context);
 

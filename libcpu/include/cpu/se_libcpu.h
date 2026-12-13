@@ -39,7 +39,12 @@ struct CPUX86State;
 typedef uintptr_t (*se_libcpu_tb_exec_t)(struct CPUX86State *env1, struct TranslationBlock *tb);
 typedef void (*se_do_interrupt_all_t)(int intno, int is_int, int error_code, uintptr_t next_eip, int is_hw);
 
+/* Functions of the i386 helpers that libs2e and libs2ecore call directly. They
+   are not part of the helper list. */
 void se_do_interrupt_all(int intno, int is_int, int error_code, target_ulong next_eip, int is_hw);
+uint64_t helper_set_cc_op_eflags(void);
+void helper_wrmsr_v(target_ulong index, uint64_t val);
+uint64_t helper_rdmsr_v(uint64_t index);
 
 #define MEM_TRACE_FLAG_IO      1
 #define MEM_TRACE_FLAG_WRITE   2
