@@ -40,3 +40,16 @@ include/cpu/exec/tb-flush.h	include/exec/tb-flush.h
 include/cpu/accel/cpu-loop.h	include/accel/tcg/cpu-loop.h
 src/accel/translator.c	accel/tcg/translator.c
 include/cpu/exec/translator.h	include/exec/translator.h
+# --- headers of upstream's x86 cpu.h and helpers -------------------------
+# Of these, libcpu's own code includes only cpu/apic.h, which also declares
+# cpu_is_bsp() for the QEMU 1.0 helpers. topology.h takes its QAPI enum from
+# the hand-written cpu/qapi-deps.h. include/hw/, include/standard-headers/
+# and target/i386/kvm/ are not in upstream-dirs, because the other files
+# there are not imported.
+include/cpu/apic.h	include/hw/i386/apic.h
+include/cpu/exec/target_page.h	include/exec/target_page.h
+include/cpu/exec/watchpoint.h	include/exec/watchpoint.h
+include/cpu/hw/hyperv/hyperv-proto.h	include/hw/hyperv/hyperv-proto.h
+include/cpu/hw/i386/topology.h	include/hw/i386/topology.h
+include/cpu/i386/kvm/hyperv-proto.h	target/i386/kvm/hyperv-proto.h
+include/cpu/standard-headers/asm-x86/kvm_para.h	include/standard-headers/asm-x86/kvm_para.h
