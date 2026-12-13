@@ -289,7 +289,7 @@ void s2e_on_translate_instruction_end(void *context, TranslationBlock *tb, uint6
             if (nextpc != (uint64_t) -1) {
                 s2e_gen_pc_update(context, nextpc + tb->cs_base, tb->cs_base);
             }
-            s2e_tcg_instrument_code(signal, pc);
+            s2e_tcg_instrument_code(signal, pc - tb->cs_base);
             se_tb->executionSignals.push_back(new ExecutionSignal);
         }
     } catch (s2e::CpuExitException &) {

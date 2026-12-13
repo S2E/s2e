@@ -1,0 +1,8 @@
+test:
+    description: "Checks the pc of the instruction end event with a nonzero code segment base"
+
+    targets:
+        - linux32-basic23-translation-events
+
+    build-options:
+        post-project-generation-script: fix-config.sh
