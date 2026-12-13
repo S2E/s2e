@@ -583,6 +583,44 @@ void TCGLLVMTranslator::generateQemuCpuStore(const TCGArg *args, unsigned memBit
     m_builder.CreateStore(m_builder.CreateTrunc(valueToStore, intType(memBits)), gep);
 }
 
+/// @return the i1 value of the TCG condition (a cond b)
+Value *TCGLLVMTranslator::generateCondition(TCGCond cond, Value *a, Value *b) {
+    assert(a->getType() == b->getType());
+
+    switch (cond) {
+        case TCG_COND_NEVER:
+            return m_builder.getFalse();
+        case TCG_COND_ALWAYS:
+            return m_builder.getTrue();
+        case TCG_COND_EQ:
+            return m_builder.CreateICmpEQ(a, b);
+        case TCG_COND_NE:
+            return m_builder.CreateICmpNE(a, b);
+        case TCG_COND_LT:
+            return m_builder.CreateICmpSLT(a, b);
+        case TCG_COND_GE:
+            return m_builder.CreateICmpSGE(a, b);
+        case TCG_COND_LE:
+            return m_builder.CreateICmpSLE(a, b);
+        case TCG_COND_GT:
+            return m_builder.CreateICmpSGT(a, b);
+        case TCG_COND_LTU:
+            return m_builder.CreateICmpULT(a, b);
+        case TCG_COND_GEU:
+            return m_builder.CreateICmpUGE(a, b);
+        case TCG_COND_LEU:
+            return m_builder.CreateICmpULE(a, b);
+        case TCG_COND_GTU:
+            return m_builder.CreateICmpUGT(a, b);
+        case TCG_COND_TSTEQ:
+            return m_builder.CreateICmpEQ(m_builder.CreateAnd(a, b), Constant::getNullValue(a->getType()));
+        case TCG_COND_TSTNE:
+            return m_builder.CreateICmpNE(m_builder.CreateAnd(a, b), Constant::getNullValue(a->getType()));
+        default:
+            tcg_abort();
+    }
+}
+
 Value *TCGLLVMTranslator::generateQemuMemOp(bool ld, Value *value, Value *addr, int mem_index, int bits) {
     assert(addr->getType() == intType(TARGET_LONG_BITS));
     assert(ld || value->getType() == intType(bits));
@@ -749,58 +787,29 @@ int TCGLLVMTranslator::generateOperation(const TCGOp *op) {
             startNewBasicBlock();
             break;
 
-#define __OP_BRCOND_C(tcg_cond, cond)                                                 \
-    case tcg_cond:                                                                    \
-        v = m_builder.CreateICmp##cond(getValue(op->args[0]), getValue(op->args[1])); \
-        break;
-
-#define __OP_BRCOND(opc_name, bits)                                \
-    case opc_name: {                                               \
-        assert(getValue(op->args[0])->getType() == intType(bits)); \
-        assert(getValue(op->args[1])->getType() == intType(bits)); \
-        switch (op->args[2]) {                                     \
-            __OP_BRCOND_C(TCG_COND_EQ, EQ)                         \
-            __OP_BRCOND_C(TCG_COND_NE, NE)                         \
-            __OP_BRCOND_C(TCG_COND_LT, SLT)                        \
-            __OP_BRCOND_C(TCG_COND_GE, SGE)                        \
-            __OP_BRCOND_C(TCG_COND_LE, SLE)                        \
-            __OP_BRCOND_C(TCG_COND_GT, SGT)                        \
-            __OP_BRCOND_C(TCG_COND_LTU, ULT)                       \
-            __OP_BRCOND_C(TCG_COND_GEU, UGE)                       \
-            __OP_BRCOND_C(TCG_COND_LEU, ULE)                       \
-            __OP_BRCOND_C(TCG_COND_GTU, UGT)                       \
-            default:                                               \
-                tcg_abort();                                       \
-        }                                                          \
-        BasicBlock *bb = BasicBlock::Create(getContext());         \
-        m_builder.CreateCondBr(v, getLabel(op->args[3]), bb);      \
-        startNewBasicBlock(bb);                                    \
-    } break;
-
         case INDEX_op_brcond: {
-            // Generic brcond - determine bits from operand types
-            assert(getValue(op->args[0])->getType() == getValue(op->args[1])->getType());
-            switch (op->args[2]) {
-                __OP_BRCOND_C(TCG_COND_EQ, EQ)
-                __OP_BRCOND_C(TCG_COND_NE, NE)
-                __OP_BRCOND_C(TCG_COND_LT, SLT)
-                __OP_BRCOND_C(TCG_COND_GE, SGE)
-                __OP_BRCOND_C(TCG_COND_LE, SLE)
-                __OP_BRCOND_C(TCG_COND_GT, SGT)
-                __OP_BRCOND_C(TCG_COND_LTU, ULT)
-                __OP_BRCOND_C(TCG_COND_GEU, UGE)
-                __OP_BRCOND_C(TCG_COND_LEU, ULE)
-                __OP_BRCOND_C(TCG_COND_GTU, UGT)
-                default:
-                    tcg_abort();
-            }
+            Value *cond = generateCondition((TCGCond) op->args[2], getValue(op->args[0]), getValue(op->args[1]));
             BasicBlock *bb = BasicBlock::Create(getContext());
-            m_builder.CreateCondBr(v, getLabel(op->args[3]), bb);
+            m_builder.CreateCondBr(cond, getLabel(op->args[3]), bb);
             startNewBasicBlock(bb);
         } break;
 
-#undef __OP_BRCOND_C
-#undef __OP_BRCOND
+        case INDEX_op_setcond: {
+            Value *cond = generateCondition((TCGCond) op->args[3], getValue(op->args[1]), getValue(op->args[2]));
+            setValue(op->args[0], m_builder.CreateZExt(cond, getValue(op->args[1])->getType()));
+        } break;
+
+        case INDEX_op_negsetcond: {
+            Value *cond = generateCondition((TCGCond) op->args[3], getValue(op->args[1]), getValue(op->args[2]));
+            setValue(op->args[0], m_builder.CreateSExt(cond, getValue(op->args[1])->getType()));
+        } break;
+
+        case INDEX_op_movcond: {
+            // A select does not fork the state in KLEE when the condition is
+            // symbolic, as a branch would.
+            Value *cond = generateCondition((TCGCond) op->args[5], getValue(op->args[1]), getValue(op->args[2]));
+            setValue(op->args[0], m_builder.CreateSelect(cond, getValue(op->args[3]), getValue(op->args[4])));
+        } break;
 
         case INDEX_op_set_label: {
             assert(getLabel(op->args[0])->getParent() == 0);

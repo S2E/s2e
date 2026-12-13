@@ -416,25 +416,34 @@ const struct {
     TCGCond cond;
     const char *name;
 } s_conds[] = {
-    {TCG_COND_EQ, "eq"}, {TCG_COND_NE, "ne"},   {TCG_COND_LT, "lt"},   {TCG_COND_GE, "ge"},   {TCG_COND_LE, "le"},
-    {TCG_COND_GT, "gt"}, {TCG_COND_LTU, "ltu"}, {TCG_COND_GEU, "geu"}, {TCG_COND_LEU, "leu"}, {TCG_COND_GTU, "gtu"},
+    {TCG_COND_EQ, "eq"},   {TCG_COND_NE, "ne"},   {TCG_COND_LT, "lt"},       {TCG_COND_GE, "ge"},
+    {TCG_COND_LE, "le"},   {TCG_COND_GT, "gt"},   {TCG_COND_LTU, "ltu"},     {TCG_COND_GEU, "geu"},
+    {TCG_COND_LEU, "leu"}, {TCG_COND_GTU, "gtu"}, {TCG_COND_TSTEQ, "tsteq"}, {TCG_COND_TSTNE, "tstne"},
 };
 
 // The macros below define a test case for each of the two integer types. W is
 // i32 or i64, T the matching TCGType.
 
-/// brcond, for each condition
-#define CONDITIONS_W(W, T)                                             \
-    for (const auto &cc : s_conds) {                                   \
-        TCGCond cond = cc.cond;                                        \
-        std::string suffix = std::string("_") + cc.name + "_" #W;      \
-        addCase("brcond" + suffix, INDEX_op_brcond, T, [cond](bool) {  \
-            TCGLabel *taken = gen_new_label();                         \
-            tcg_gen_movi_##W(s_out_##W[0], 1);                         \
-            tcg_gen_brcond_##W(cond, s_in_##W[0], s_in_##W[1], taken); \
-            tcg_gen_movi_##W(s_out_##W[0], 2);                         \
-            gen_set_label(taken);                                      \
-        });                                                            \
+/// The condition ops, for each condition. The TST conditions test
+/// in0 & in1.
+#define CONDITIONS_W(W, T)                                                                               \
+    for (const auto &cc : s_conds) {                                                                     \
+        TCGCond cond = cc.cond;                                                                          \
+        std::string suffix = std::string("_") + cc.name + "_" #W;                                        \
+        addCase("setcond" + suffix, INDEX_op_setcond, T,                                                 \
+                [cond](bool) { tcg_gen_setcond_##W(cond, s_out_##W[0], s_in_##W[0], s_in_##W[1]); });    \
+        addCase("negsetcond" + suffix, INDEX_op_negsetcond, T,                                           \
+                [cond](bool) { tcg_gen_negsetcond_##W(cond, s_out_##W[0], s_in_##W[0], s_in_##W[1]); }); \
+        addCase("movcond" + suffix, INDEX_op_movcond, T, [cond](bool) {                                  \
+            tcg_gen_movcond_##W(cond, s_out_##W[0], s_in_##W[0], s_in_##W[1], s_in_##W[2], s_in_##W[3]); \
+        });                                                                                              \
+        addCase("brcond" + suffix, INDEX_op_brcond, T, [cond](bool) {                                    \
+            TCGLabel *taken = gen_new_label();                                                           \
+            tcg_gen_movi_##W(s_out_##W[0], 1);                                                           \
+            tcg_gen_brcond_##W(cond, s_in_##W[0], s_in_##W[1], taken);                                   \
+            tcg_gen_movi_##W(s_out_##W[0], 2);                                                           \
+            gen_set_label(taken);                                                                        \
+        });                                                                                              \
     }
 
 #define ALL_W(W, T) CONDITIONS_W(W, T)

@@ -241,6 +241,7 @@ public:
     void startNewBasicBlock(llvm::BasicBlock *bb = NULL);
 
     /* Code generation */
+    llvm::Value *generateCondition(TCGCond cond, llvm::Value *a, llvm::Value *b);
     llvm::Value *generateQemuMemOp(bool ld, llvm::Value *value, llvm::Value *addr, int mem_index, int bits);
 
     int generateOperation(const TCGOp *op);
