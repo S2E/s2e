@@ -31,6 +31,7 @@ extern "C" {
 #define NB_MMU_MODES 2
 #define TARGET_PAGE_BITS 12
 
+#define CPU_NB_EREGS64 32
 #define CPU_NB_REGS64 16
 #define CPU_NB_REGS32 8
 

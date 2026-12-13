@@ -56,14 +56,16 @@ typedef struct {
 } MTRRVar;
 
 #ifdef TARGET_X86_64
-#define CPU_NB_REGS CPU_NB_REGS64
+#define CPU_NB_EREGS CPU_NB_EREGS64
+#define CPU_NB_REGS  CPU_NB_REGS64
 #else
-#define CPU_NB_REGS CPU_NB_REGS32
+#define CPU_NB_EREGS CPU_NB_REGS32
+#define CPU_NB_REGS  CPU_NB_REGS32
 #endif
 
 typedef struct CPUX86State {
     /* standard registers */
-    target_ulong regs[CPU_NB_REGS];
+    target_ulong regs[CPU_NB_EREGS];
 
     /* emulator internal eflags handling */
     uint32_t cc_op;
