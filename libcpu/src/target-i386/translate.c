@@ -7614,15 +7614,10 @@ static void i386_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cpu) 
     dc->cc_op = CC_OP_DYNAMIC;
     dc->cs_base = dc->base.tb->cs_base;
     dc->popl_esp_hack = 0;
-    /* select memory access functions */
-    dc->mem_index = 0;
-    if (flags & HF_SOFTMMU_MASK) {
-        if (dc->cpl == 3) {
-            dc->mem_index = 2 * 4;
-        } else {
-            dc->mem_index = 1 * 4;
-        }
-    }
+    /* select memory access functions. The memory operations take the operand
+       size and the MMU index in one value, the size in the low 2 bits and the
+       index plus one above them (gen_op_ld_v()). */
+    dc->mem_index = (cpu_mmu_index(cpu, false) + 1) * 4;
     dc->cpuid_features = env->features[FEAT_1_EDX];
     dc->cpuid_ext_features = env->features[FEAT_1_ECX];
     dc->cpuid_ext2_features = env->features[FEAT_8000_0001_EDX];

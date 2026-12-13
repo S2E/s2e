@@ -28,7 +28,10 @@ extern "C" {
 
 /*******************************************/
 
-#define NB_MMU_MODES 2
+/* S2E: upstream sizes the TLB for every target (22 modes). libcpu's TLB
+   tables are static arrays of CPU_TLB_SIZE entries per mode, so it has only
+   the 8 modes that x86 uses (MMU_KSMAP64_IDX to MMU_NESTED_IDX). */
+#define NB_MMU_MODES 8
 #define TARGET_PAGE_BITS 12
 
 #define CPU_NB_EREGS64 32
@@ -153,6 +156,7 @@ extern "C" {
 #define HF_SVME_SHIFT       20 /* SVME enabled (copy of EFER.SVME) */
 #define HF_SVMI_SHIFT       21 /* SVM intercepts are active */
 #define HF_OSFXSR_SHIFT     22 /* CR4.OSFXSR */
+#define HF_SMAP_SHIFT       23 /* CR4.SMAP */
 
 #define HF_CPL_MASK          (3 << HF_CPL_SHIFT)
 #define HF_SOFTMMU_MASK      (1 << HF_SOFTMMU_SHIFT)
@@ -174,6 +178,7 @@ extern "C" {
 #define HF_SVME_MASK         (1 << HF_SVME_SHIFT)
 #define HF_SVMI_MASK         (1 << HF_SVMI_SHIFT)
 #define HF_OSFXSR_MASK       (1 << HF_OSFXSR_SHIFT)
+#define HF_SMAP_MASK         (1 << HF_SMAP_SHIFT)
 
 /* hflags2 */
 

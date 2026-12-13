@@ -312,10 +312,40 @@ static inline bool cpu_has_work(CPUX86State *env) {
 target_ulong cpu_get_eflags(CPUX86State *env);
 void cpu_restore_eflags(CPUX86State *env);
 
-/* MMU index of the current privilege level. cpu_mmu_index() in
-   cpu/accel/cpu-mmu-index.h is the CPUState version. */
-static inline int x86_mmu_index(CPUX86State *env) {
-    return (env->hflags & HF_CPL_MASK) == 3 ? 1 : 0;
+/* MMU modes definitions */
+#define MMU_KSMAP64_IDX   0
+#define MMU_KSMAP32_IDX   1
+#define MMU_USER64_IDX    2
+#define MMU_USER32_IDX    3
+#define MMU_KNOSMAP64_IDX 4
+#define MMU_KNOSMAP32_IDX 5
+#define MMU_PHYS_IDX      6
+#define MMU_NESTED_IDX    7
+
+static inline bool is_mmu_index_smap(int mmu_index) {
+    return (mmu_index & ~1) == MMU_KSMAP64_IDX;
+}
+
+static inline bool is_mmu_index_user(int mmu_index) {
+    return (mmu_index & ~1) == MMU_USER64_IDX;
+}
+
+static inline bool is_mmu_index_32(int mmu_index) {
+    assert(mmu_index < MMU_PHYS_IDX);
+    return mmu_index & 1;
+}
+
+/* S2E: defined here rather than in tcg-cpu.c, which is not part of the
+   bitcode that KLEE runs. The helpers in that bitcode compute the index with
+   cpu_mmu_index(), which calls this function. */
+static inline int x86_mmu_index_pl(CPUX86State *env, unsigned pl) {
+    int mmu_index_32 = (env->hflags & HF_CS64_MASK) ? 0 : 1;
+    int mmu_index_base = pl == 3                         ? MMU_USER64_IDX
+                         : !(env->hflags & HF_SMAP_MASK) ? MMU_KNOSMAP64_IDX
+                         : (env->eflags & AC_MASK)       ? MMU_KNOSMAP64_IDX
+                                                         : MMU_KSMAP64_IDX;
+
+    return mmu_index_base + mmu_index_32;
 }
 
 int check_hw_breakpoints(CPUX86State *env, int force_dr6_update);

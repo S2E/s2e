@@ -36,43 +36,44 @@
 
 #include <cpu/accel/cpu-ldst.h>
 
-/* MMU index of kernel mode, see x86_mmu_index(). */
-#define SOFTMMU_COMPAT_KERNEL_IDX 0
+/* MMU index of the accesses that the CPU makes to system structures such as
+   the GDT and the TSS. Defined in target-i386/op_helper.c. */
+int cpu_mmu_index_kernel(CPUX86State *env);
 
 /*
  * Kernel-mode accessors.
  */
 
 static inline uint32_t cpu_ldub_kernel(CPUArchState *env, target_ulong ptr) {
-    return cpu_ldub_mmuidx_ra(env, ptr, SOFTMMU_COMPAT_KERNEL_IDX, 0);
+    return cpu_ldub_mmuidx_ra(env, ptr, cpu_mmu_index_kernel(env), 0);
 }
 
 static inline uint32_t cpu_lduw_kernel(CPUArchState *env, target_ulong ptr) {
-    return cpu_lduw_mmuidx_ra(env, ptr, SOFTMMU_COMPAT_KERNEL_IDX, 0);
+    return cpu_lduw_mmuidx_ra(env, ptr, cpu_mmu_index_kernel(env), 0);
 }
 
 static inline uint32_t cpu_ldl_kernel(CPUArchState *env, target_ulong ptr) {
-    return cpu_ldl_mmuidx_ra(env, ptr, SOFTMMU_COMPAT_KERNEL_IDX, 0);
+    return cpu_ldl_mmuidx_ra(env, ptr, cpu_mmu_index_kernel(env), 0);
 }
 
 static inline uint64_t cpu_ldq_kernel(CPUArchState *env, target_ulong ptr) {
-    return cpu_ldq_mmuidx_ra(env, ptr, SOFTMMU_COMPAT_KERNEL_IDX, 0);
+    return cpu_ldq_mmuidx_ra(env, ptr, cpu_mmu_index_kernel(env), 0);
 }
 
 static inline void cpu_stb_kernel(CPUArchState *env, target_ulong ptr, uint32_t v) {
-    cpu_stb_mmuidx_ra(env, ptr, v, SOFTMMU_COMPAT_KERNEL_IDX, 0);
+    cpu_stb_mmuidx_ra(env, ptr, v, cpu_mmu_index_kernel(env), 0);
 }
 
 static inline void cpu_stw_kernel(CPUArchState *env, target_ulong ptr, uint32_t v) {
-    cpu_stw_mmuidx_ra(env, ptr, v, SOFTMMU_COMPAT_KERNEL_IDX, 0);
+    cpu_stw_mmuidx_ra(env, ptr, v, cpu_mmu_index_kernel(env), 0);
 }
 
 static inline void cpu_stl_kernel(CPUArchState *env, target_ulong ptr, uint32_t v) {
-    cpu_stl_mmuidx_ra(env, ptr, v, SOFTMMU_COMPAT_KERNEL_IDX, 0);
+    cpu_stl_mmuidx_ra(env, ptr, v, cpu_mmu_index_kernel(env), 0);
 }
 
 static inline void cpu_stq_kernel(CPUArchState *env, target_ulong ptr, uint64_t v) {
-    cpu_stq_mmuidx_ra(env, ptr, v, SOFTMMU_COMPAT_KERNEL_IDX, 0);
+    cpu_stq_mmuidx_ra(env, ptr, v, cpu_mmu_index_kernel(env), 0);
 }
 
 /*

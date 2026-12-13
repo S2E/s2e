@@ -176,7 +176,8 @@ static bool x86_debug_check_breakpoint(CPUState *cs) {
 }
 
 static int x86_cpu_mmu_index(CPUState *cs, bool ifetch) {
-    return x86_mmu_index(cpu_env(cs));
+    CPUX86State *env = cpu_env(cs);
+    return x86_mmu_index_pl(env, env->hflags & HF_CPL_MASK);
 }
 
 static const TCGCPUOps s_x86_tcg_ops = {

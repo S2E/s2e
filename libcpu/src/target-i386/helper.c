@@ -602,7 +602,7 @@ int cpu_x86_handle_mmu_fault(CPUX86State *env, target_ulong addr, int is_write1,
     uint32_t page_offset;
     target_ulong vaddr, virt_addr;
 
-    is_user = mmu_idx == MMU_USER_IDX;
+    is_user = is_mmu_index_user(mmu_idx);
 #if defined(DEBUG_MMU)
     printf("MMU fault: addr=" TARGET_FMT_lx " w=%d u=%d eip=" TARGET_FMT_lx "\n", addr, is_write1, is_user, env->eip);
 #endif

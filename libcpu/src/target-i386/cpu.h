@@ -362,11 +362,6 @@ static inline int hw_breakpoint_len(unsigned long dr7, int index) {
 
 // #define CPU_SAVE_VERSION 12
 
-/* MMU modes definitions */
-#define MMU_MODE0_SUFFIX _kernel
-#define MMU_MODE1_SUFFIX _user
-#define MMU_USER_IDX     1
-
 #undef EAX
 #define EAX      (RR_cpu(env, regs[R_EAX]))
 #define EAX_W(v) (WR_cpu(env, regs[R_EAX], v))
