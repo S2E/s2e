@@ -196,7 +196,18 @@ int VCPU::setFPU(kvm_fpu *fpu) {
         WR_cpu(m_env, xmm_regs[i].ZMM_X(0), reg);
     }
     WR_cpu(m_env, mxcsr, fpu->mxcsr);
+    updateFloatStatus(fpu->fcw, fpu->mxcsr);
     return 0;
+}
+
+void VCPU::updateFloatStatus(uint32_t fpuc, uint32_t mxcsr) {
+    float_status fp_status, sse_status;
+    RR_cpu(m_env, fp_status, fp_status);
+    RR_cpu(m_env, sse_status, sse_status);
+    cpu_x86_fpuc_to_float_status(fpuc, &fp_status);
+    cpu_x86_mxcsr_to_float_status(mxcsr, &sse_status, &fp_status);
+    WR_cpu(m_env, fp_status, fp_status);
+    WR_cpu(m_env, sse_status, sse_status);
 }
 
 int VCPU::setXSAVE(kvm_xsave *xsave) {
@@ -248,6 +259,7 @@ int VCPU::setXSAVE(kvm_xsave *xsave) {
         WR_cpu(m_env, xmm_regs[i].ZMM_X(0), xmm_reg);
     }
 
+    updateFloatStatus(xsave_area->legacy.fcw, xsave_area->legacy.mxcsr);
     return 0;
 }
 

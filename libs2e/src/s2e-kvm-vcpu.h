@@ -140,6 +140,11 @@ private:
     static void setCpuSegment(SegmentCache *libcpu_seg, const kvm_segment *kvm_seg);
     static void getCpuSegment(kvm_segment *kvm_seg, const SegmentCache *libcpu_seg);
     static void get8086Segment(kvm_segment *kvm_seg, const SegmentCache *libcpu_seg);
+
+    /// Sets the rounding and denormal settings of the FPU and SSE units from
+    /// their control words, as the FLDCW and LDMXCSR instructions do.
+    void updateFloatStatus(uint32_t fpuc, uint32_t mxcsr);
+
     static void coroutineFcn(void *opaque);
 
     int initCpuLock(void);

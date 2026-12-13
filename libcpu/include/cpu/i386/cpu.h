@@ -334,6 +334,14 @@ int cpu_x86_handle_mmu_fault(CPUX86State *env, target_ulong addr, int is_write, 
 
 void cpu_set_eflags(CPUX86State *env, target_ulong eflags);
 
+/// Sets the rounding mode and the rounding precision of @p fp_status from the
+/// FPU control word, as FLDCW does.
+void cpu_x86_fpuc_to_float_status(uint32_t fpuc, float_status *fp_status);
+
+/// Sets the rounding mode and the denormal settings that @p mxcsr selects, as
+/// LDMXCSR does. The flush-to-zero bit goes to @p fp_status.
+void cpu_x86_mxcsr_to_float_status(uint32_t mxcsr, float_status *sse_status, float_status *fp_status);
+
 uint32_t cpu_compute_hflags(const CPUX86State *env);
 
 /* Returns the vector of the pending hardware interrupt and clears the bit

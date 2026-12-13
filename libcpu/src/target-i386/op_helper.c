@@ -4015,15 +4015,15 @@ static void set_x86_rounding_mode(unsigned mode, float_status *status) {
     set_float_rounding_mode(x86_round_mode[mode], status);
 }
 
-static void update_fp_status(void) {
+void cpu_x86_fpuc_to_float_status(uint32_t fpuc, float_status *fp_status) {
     int rnd_mode;
     FloatX80RoundPrec rnd_prec;
 
     /* set rounding mode */
-    rnd_mode = (env->fpuc & FPU_RC_MASK) >> FPU_RC_SHIFT;
-    set_x86_rounding_mode(rnd_mode, &env->fp_status);
+    rnd_mode = (fpuc & FPU_RC_MASK) >> FPU_RC_SHIFT;
+    set_x86_rounding_mode(rnd_mode, fp_status);
 
-    switch ((env->fpuc >> 8) & 3) {
+    switch ((fpuc >> 8) & 3) {
         case 0:
             rnd_prec = floatx80_precision_s;
             break;
@@ -4035,7 +4035,11 @@ static void update_fp_status(void) {
             rnd_prec = floatx80_precision_x;
             break;
     }
-    set_floatx80_rounding_precision(rnd_prec, &env->fp_status);
+    set_floatx80_rounding_precision(rnd_prec, fp_status);
+}
+
+static void update_fp_status(void) {
+    cpu_x86_fpuc_to_float_status(env->fpuc, &env->fp_status);
 }
 
 void helper_fldcw(uint32_t val) {
@@ -5506,11 +5510,11 @@ void helper_vmexit(uint32_t exit_code, uint64_t exit_info_1) {
 #define SSE_RC_CHOP 0x6000
 #define SSE_FZ      0x8000
 
-static void update_sse_status(void) {
+void cpu_x86_mxcsr_to_float_status(uint32_t mxcsr, float_status *sse_status, float_status *fp_status) {
     int rnd_type;
 
     /* set rounding mode */
-    switch (MXCSR & SSE_RC_MASK) {
+    switch (mxcsr & SSE_RC_MASK) {
         default:
         case SSE_RC_NEAR:
             rnd_type = float_round_nearest_even;
@@ -5525,13 +5529,17 @@ static void update_sse_status(void) {
             rnd_type = float_round_to_zero;
             break;
     }
-    set_float_rounding_mode(rnd_type, &env->sse_status);
+    set_float_rounding_mode(rnd_type, sse_status);
 
     /* set denormals are zero */
-    set_flush_inputs_to_zero((MXCSR & SSE_DAZ) ? 1 : 0, &env->sse_status);
+    set_flush_inputs_to_zero((mxcsr & SSE_DAZ) ? 1 : 0, sse_status);
 
     /* set flush to zero */
-    set_flush_to_zero((MXCSR & SSE_FZ) ? 1 : 0, &env->fp_status);
+    set_flush_to_zero((mxcsr & SSE_FZ) ? 1 : 0, fp_status);
+}
+
+static void update_sse_status(void) {
+    cpu_x86_mxcsr_to_float_status(MXCSR, &env->sse_status, &env->fp_status);
 }
 
 void helper_ldmxcsr(uint32_t val) {
