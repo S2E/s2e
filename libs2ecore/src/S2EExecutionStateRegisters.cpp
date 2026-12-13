@@ -176,9 +176,39 @@ bool S2EExecutionStateRegisters::flagsRegistersAreSymbolic() const {
     return false;
 }
 
+/// Returns the name of the register at @p offset in CPUX86State, for the
+/// reason that the concretizer records.
+static std::string getSymbolicRegionName(unsigned offset) {
+    static const char *gprNames[] = {"eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi",
+                                     "r8",  "r9",  "r10", "r11", "r12", "r13", "r14", "r15"};
+    static_assert(CPU_NB_REGS <= sizeof(gprNames) / sizeof(gprNames[0]));
+
+    // regs has room for the APX registers, which are not named here.
+    if (offset < CPU_OFFSET(regs) + CPU_NB_REGS * sizeof(env->regs[0])) {
+        return gprNames[(offset - CPU_OFFSET(regs)) / sizeof(env->regs[0])];
+    }
+
+    static const struct {
+        unsigned offset;
+        unsigned size;
+        const char *name;
+    } fields[] = {
+        {CPU_OFFSET(cc_op), sizeof(env->cc_op), "cc_op"},
+        {CPU_OFFSET(cc_src), sizeof(env->cc_src), "cc_src"},
+        {CPU_OFFSET(cc_dst), sizeof(env->cc_dst), "cc_dst"},
+        {CPU_OFFSET(cc_src2), sizeof(env->cc_src2), "cc_src2"},
+    };
+
+    for (const auto &field : fields) {
+        if (offset >= field.offset && offset < field.offset + field.size) {
+            return field.name;
+        }
+    }
+
+    return "CPUOffset-" + std::to_string(offset);
+}
+
 bool S2EExecutionStateRegisters::readSymbolicRegion(unsigned offset, void *_buf, unsigned size, bool concretize) const {
-    static const char *regNames[] = {"eax", "ecx", "edx",   "ebx",    "esp",    "ebp",
-                                     "esi", "edi", "cc_op", "cc_src", "cc_dst", "cc_src2"};
     assert(*m_active);
     // assert(((uint64_t) env) == s_symbolicRegs->address);
     assert(offset + size <= CPU_OFFSET(eip));
@@ -210,14 +240,10 @@ bool S2EExecutionStateRegisters::readSymbolicRegion(unsigned offset, void *_buf,
                 return false;
             }
 
-            size_t regIndex = offset / sizeof(target_ulong);
-            std::string regName = regIndex < (sizeof(regNames) / sizeof(regNames[0]))
-                                      ? regNames[regIndex]
-                                      : "CPUOffset-" + std::to_string(offset);
-            std::string reason = "access to " + regName + " register from libcpu helper";
+            std::string reason = "access to " + getSymbolicRegionName(offset + i) + " register from libcpu helper";
 
             concreteValue = m_concretizer->concretize(value, reason.c_str());
-            wos->write(offset, ConstantExpr::create(concreteValue, csize * 8));
+            wos->write(offset + i, ConstantExpr::create(concreteValue, csize * 8));
         } else {
             ConstantExpr *ce = dyn_cast<ConstantExpr>(value);
             concreteValue = ce->getZExtValue(csize * 8);
