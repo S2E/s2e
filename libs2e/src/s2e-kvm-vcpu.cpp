@@ -144,7 +144,7 @@ VCPU::VCPU(std::shared_ptr<S2EKVM> &kvm, std::shared_ptr<VM> &vm, kvm_run *buffe
     init_halt_fd();
 
     /* We want the default libcpu CPU, not the KVM one. */
-    m_env = g_cpu_env = env = cpu_x86_init(&m_kvm->getCpuid());
+    m_env = g_cpu_env = env = m_kvm->create_cpu();
 
     if (!m_env) {
         libcpu_log_mask(CPU_LOG_KVM, "Could not create cpu\n");
@@ -307,8 +307,8 @@ int VCPU::setCPUID2(kvm_cpuid2 *cpuid) {
             // We don't let control all CPUID features yet.
             uint32_t allowed_bits = CPUID_MMX | CPUID_SSE | CPUID_SSE2;
             uint32_t mask = e->edx & allowed_bits;
-            m_env->cpuid.cpuid_features &= ~allowed_bits;
-            m_env->cpuid.cpuid_features |= mask;
+            m_env->features[FEAT_1_EDX] &= ~allowed_bits;
+            m_env->features[FEAT_1_EDX] |= mask;
         }
     }
 

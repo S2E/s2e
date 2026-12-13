@@ -200,7 +200,7 @@ void cpu_state_reset(CPUX86State *env) {
 
     env->eip = 0xfff0;
     WR_se_eip(env, 0xfff0);
-    env->regs[R_EDX] = env->cpuid.cpuid_version;
+    env->regs[R_EDX] = env->cpuid_version;
 
     WR_cpu(env, cc_op, CC_OP_EFLAGS);
     WR_cpu(env, cc_src, 0);
@@ -232,7 +232,7 @@ void cpu_x86_close(CPUX86State *env) {
 }
 
 static void cpu_x86_version(CPUX86State *env, int *family, int *model) {
-    int cpuver = env->cpuid.cpuid_version;
+    int cpuver = env->cpuid_version;
 
     if (family == NULL || model == NULL) {
         return;
@@ -561,7 +561,7 @@ void cpu_x86_update_cr4(CPUX86State *env, uint32_t new_cr4) {
         tlb_flush(env_cpu(env));
     }
     /* SSE handling */
-    if (!(env->cpuid.cpuid_features & CPUID_SSE))
+    if (!(env->features[FEAT_1_EDX] & CPUID_SSE))
         new_cr4 &= ~CR4_OSFXSR_MASK;
     if (new_cr4 & CR4_OSFXSR_MASK)
         env->hflags |= HF_OSFXSR_MASK;
@@ -1124,8 +1124,8 @@ void breakpoint_handler(CPUState *cs) {
 static void mce_init(CPUX86State *cenv) {
     unsigned int bank;
 
-    if (((cenv->cpuid.cpuid_version >> 8) & 0xf) >= 6 &&
-        (cenv->cpuid.cpuid_features & (CPUID_MCE | CPUID_MCA)) == (CPUID_MCE | CPUID_MCA)) {
+    if (((cenv->cpuid_version >> 8) & 0xf) >= 6 &&
+        (cenv->features[FEAT_1_EDX] & (CPUID_MCE | CPUID_MCA)) == (CPUID_MCE | CPUID_MCA)) {
         cenv->mcg_cap = MCE_CAP_DEF | MCE_BANKS_DEF;
         cenv->mcg_ctl = ~(uint64_t) 0;
         for (bank = 0; bank < MCE_BANKS_DEF; bank++) {
@@ -1160,20 +1160,23 @@ int cpu_x86_get_descr_debug(CPUX86State *env, unsigned int selector, target_ulon
     return 1;
 }
 
-CPUX86State *cpu_x86_init(const cpuid_t *cpuid) {
+CPUX86State *cpu_x86_init(const char *cpu_model, int is64) {
     CPUX86State *env;
 
     /* The env must be embedded in an ArchCPU so that the caches in CPUState
        are reachable at negative offsets from it; see cpu/state.h. */
     ArchCPU *cpu = g_malloc0(sizeof(ArchCPU));
     env = &cpu->env;
+    if (cpu_x86_register(env, cpu_model, is64) < 0) {
+        g_free(cpu);
+        return NULL;
+    }
+
     cpu_exec_init(env);
 
     tcg_exec_cpu_init(env_cpu(env));
 
-    env->cpuid = *cpuid;
-
-    env->cpuid.cpuid_apic_id = env_cpu(env)->cpu_index;
+    env->cpuid_apic_id = env_cpu(env)->cpu_index;
     mce_init(env);
 
     qemu_init_vcpu(env);

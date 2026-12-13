@@ -6928,7 +6928,7 @@ reswitch:
         case 0x134: /* sysenter */
             SET_TB_TYPE(TB_SYSENTER);
             /* For Intel SYSENTER is valid on 64-bit */
-            if (CODE64(s) && s->env->cpuid.cpuid_vendor1 != CPUID_VENDOR_INTEL_1)
+            if (CODE64(s) && s->env->cpuid_vendor1 != CPUID_VENDOR_INTEL_1)
                 goto illegal_op;
             if (!s->pe) {
                 gen_exception(s, EXCP0D_GPF, pc_start - s->cs_base);
@@ -6946,7 +6946,7 @@ reswitch:
             break;
         case 0x135: /* sysexit */
             /* For Intel SYSEXIT is valid on 64-bit */
-            if (CODE64(s) && s->env->cpuid.cpuid_vendor1 != CPUID_VENDOR_INTEL_1)
+            if (CODE64(s) && s->env->cpuid_vendor1 != CPUID_VENDOR_INTEL_1)
                 goto illegal_op;
             if (!s->pe) {
                 gen_exception(s, EXCP0D_GPF, pc_start - s->cs_base);
@@ -7742,10 +7742,10 @@ static void i386_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cpu) 
             dc->mem_index = 1 * 4;
         }
     }
-    dc->cpuid_features = env->cpuid.cpuid_features;
-    dc->cpuid_ext_features = env->cpuid.cpuid_ext_features;
-    dc->cpuid_ext2_features = env->cpuid.cpuid_ext2_features;
-    dc->cpuid_ext3_features = env->cpuid.cpuid_ext3_features;
+    dc->cpuid_features = env->features[FEAT_1_EDX];
+    dc->cpuid_ext_features = env->features[FEAT_1_ECX];
+    dc->cpuid_ext2_features = env->features[FEAT_8000_0001_EDX];
+    dc->cpuid_ext3_features = env->features[FEAT_8000_0001_ECX];
 #ifdef TARGET_X86_64
     dc->lma = (flags >> HF_LMA_SHIFT) & 1;
     dc->code64 = (flags >> HF_CS64_SHIFT) & 1;

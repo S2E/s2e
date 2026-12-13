@@ -178,7 +178,21 @@ typedef struct CPUX86State {
     uint64_t pat;
 
     /* processor features (e.g. for CPUID insn) */
-    struct cpuid_t cpuid;
+    /* Actual level/xlevel/xlevel2 value: */
+    uint32_t cpuid_level, cpuid_xlevel, cpuid_xlevel2;
+    uint32_t cpuid_vendor1;
+    uint32_t cpuid_vendor2;
+    uint32_t cpuid_vendor3;
+    uint32_t cpuid_version;
+    FeatureWordArray features;
+    uint32_t cpuid_model[12];
+
+    /* S2E: the APIC ID and the topology that cpu_x86_cpuid() reports. The
+       CPUID code of cpuid.c reads them from here. cpu_x86_init() and
+       qemu_init_vcpu() set them. */
+    uint32_t cpuid_apic_id;
+    int nr_cores;   /* number of cores within this CPU package */
+    int nr_threads; /* number of threads within this CPU */
 
     /* MTRRs */
     uint64_t mtrr_fixed[11];
@@ -188,6 +202,7 @@ typedef struct CPUX86State {
     /* For KVM */
     int kvm_request_interrupt_window;
     int kvm_irq;
+    int64_t tsc_khz;
 
     uint64_t mcg_cap;
     uint64_t mcg_ctl;
@@ -212,7 +227,25 @@ typedef struct CPUX86State {
 
 void do_cpu_init(CPUX86State *env);
 
-CPUX86State *cpu_x86_init(const cpuid_t *cpuid);
+/// Creates the CPU and loads a CPU model into it.
+/// @param cpu_model the name of a built-in model of cpuid.c
+/// @param is64 nonzero to keep the SYSCALL and LM features of the model
+/// @return the CPU, or NULL if @p cpu_model is unknown
+CPUX86State *cpu_x86_init(const char *cpu_model, int is64);
+
+/// Loads the CPUID fields of a CPU model into @p env. These fields must be
+/// zero before the call, because the function ORs the model name into
+/// cpuid_model and keeps the bits of cpuid_version outside the family, model
+/// and stepping.
+/// @param env the CPU, or a zero-initialized CPUX86State that only holds a model
+/// @param cpu_model the name of a built-in model of cpuid.c
+/// @param is64 nonzero to keep the SYSCALL and LM features of the model
+/// @return 0, or -1 if @p cpu_model is unknown
+int cpu_x86_register(CPUX86State *env, const char *cpu_model, int is64);
+
+void cpu_x86_cpuid(CPUX86State *env, uint32_t index, uint32_t count, uint32_t *eax, uint32_t *ebx, uint32_t *ecx,
+                   uint32_t *edx);
+void cpu_clear_apic_feature(CPUX86State *env);
 int cpu_x86_exec(CPUX86State *s);
 
 static inline bool cpu_has_work(CPUX86State *env) {
