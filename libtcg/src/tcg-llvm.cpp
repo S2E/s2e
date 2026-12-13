@@ -524,6 +524,9 @@ void TCGLLVMTranslator::startNewBasicBlock(BasicBlock *bb) {
     bb->insertInto(m_tbFunction);
     m_builder.SetInsertPoint(bb);
 
+    // No carry is live across basic blocks (see the carry ops).
+    m_carry = nullptr;
+
     /* Invalidate all temps */
     for (int i = 0; i < TCG_MAX_TEMPS; ++i) {
         const TCGTemp &temp = m_tcgContext->temps[i];
@@ -662,6 +665,40 @@ Value *TCGLLVMTranslator::generateCountZeros(bool leading, Value *x, Value *zero
 
     Value *isZero = m_builder.CreateICmpEQ(x, Constant::getNullValue(x->getType()));
     return m_builder.CreateSelect(isZero, zeroValue, generateCtpop(ones));
+}
+
+/// Computes a + b + carryIn and sets m_carry to the carry out of the
+/// addition. @p carryIn is an i1 value or nullptr for no carry in.
+Value *TCGLLVMTranslator::generateAddWithCarry(Value *a, Value *b, Value *carryIn) {
+    Value *sum = m_builder.CreateAdd(a, b);
+    Value *carry = m_builder.CreateICmpULT(sum, a);
+    if (carryIn) {
+        Value *sum2 = m_builder.CreateAdd(sum, m_builder.CreateZExt(carryIn, a->getType()));
+        carry = m_builder.CreateOr(carry, m_builder.CreateICmpULT(sum2, sum));
+        sum = sum2;
+    }
+    m_carry = carry;
+    return sum;
+}
+
+/// Computes a - b - borrowIn and sets m_carry to the borrow out of the
+/// subtraction. @p borrowIn is an i1 value or nullptr for no borrow in.
+Value *TCGLLVMTranslator::generateSubWithBorrow(Value *a, Value *b, Value *borrowIn) {
+    Value *diff = m_builder.CreateSub(a, b);
+    Value *borrow = m_builder.CreateICmpULT(a, b);
+    if (borrowIn) {
+        Value *in = m_builder.CreateZExt(borrowIn, a->getType());
+        borrow = m_builder.CreateOr(borrow, m_builder.CreateICmpULT(diff, in));
+        diff = m_builder.CreateSub(diff, in);
+    }
+    m_carry = borrow;
+    return diff;
+}
+
+/// @return the carry that the previous carry-out operation produced
+Value *TCGLLVMTranslator::getCarry() {
+    assert(m_carry && "carry-in without a carry-out");
+    return m_carry;
 }
 
 Value *TCGLLVMTranslator::generateQemuMemOp(bool ld, Value *value, Value *addr, int mem_index, int bits) {
@@ -1269,6 +1306,49 @@ int TCGLLVMTranslator::generateOperation(const TCGOp *op) {
             setValue(op->args[0], generateCountZeros(leading, getValue(op->args[1]), getValue(op->args[2])));
         } break;
 
+        // The carry ops pass the carry from one op to the next. TCG checks
+        // that no carry is live at the end of a basic block, across a call or
+        // at the start of a guest instruction, so an SSA value can hold it.
+        case INDEX_op_addco: {
+            setValue(op->args[0], generateAddWithCarry(getValue(op->args[1]), getValue(op->args[2]), nullptr));
+        } break;
+
+        case INDEX_op_addcio: {
+            Value *carryIn = getCarry();
+            setValue(op->args[0], generateAddWithCarry(getValue(op->args[1]), getValue(op->args[2]), carryIn));
+        } break;
+
+        case INDEX_op_addc1o: {
+            setValue(op->args[0],
+                     generateAddWithCarry(getValue(op->args[1]), getValue(op->args[2]), m_builder.getTrue()));
+        } break;
+
+        case INDEX_op_addci: {
+            Value *carryIn = getCarry();
+            setValue(op->args[0], generateAddWithCarry(getValue(op->args[1]), getValue(op->args[2]), carryIn));
+            m_carry = nullptr;
+        } break;
+
+        case INDEX_op_subbo: {
+            setValue(op->args[0], generateSubWithBorrow(getValue(op->args[1]), getValue(op->args[2]), nullptr));
+        } break;
+
+        case INDEX_op_subbio: {
+            Value *borrowIn = getCarry();
+            setValue(op->args[0], generateSubWithBorrow(getValue(op->args[1]), getValue(op->args[2]), borrowIn));
+        } break;
+
+        case INDEX_op_subb1o: {
+            setValue(op->args[0],
+                     generateSubWithBorrow(getValue(op->args[1]), getValue(op->args[2]), m_builder.getTrue()));
+        } break;
+
+        case INDEX_op_subbi: {
+            Value *borrowIn = getCarry();
+            setValue(op->args[0], generateSubWithBorrow(getValue(op->args[1]), getValue(op->args[2]), borrowIn));
+            m_carry = nullptr;
+        } break;
+
         case INDEX_op_mb:
             // Memory barriers not supported.
             break;
@@ -1431,6 +1511,7 @@ Function *TCGLLVMTranslator::generateCode(TCGContext *s, TranslationBlock *tb) {
     m_tbFunction = createTbFunction(name);
     m_tbFunction->addFnAttr(Attribute::AlwaysInline);
     m_abortBB = nullptr;
+    m_carry = nullptr;
 
     BasicBlock *basicBlock = BasicBlock::Create(getContext(), "entry", m_tbFunction);
     m_builder.SetInsertPoint(basicBlock);

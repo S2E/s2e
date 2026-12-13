@@ -526,6 +526,31 @@ void gen_mulsh_i64(TCGv_i64 d, TCGv_i64 a, TCGv_i64 b) {
         });                                                                                              \
     }
 
+/// The carry ops. They pass the carry from one op to the next in the host's
+/// carry flag, so each test case emits a chain of them directly.
+#define CARRY_W(W, T)                                                                                           \
+    addCase("addco_addcio_addci_" #W, INDEX_op_addcio, T, [](bool) {                                            \
+        tcg_gen_op3(INDEX_op_addco, T, arg(s_out_##W[0]), arg(s_in_##W[0]), arg(s_in_##W[1]));                  \
+        tcg_gen_op3(INDEX_op_addcio, T, arg(s_out_##W[1]), arg(s_in_##W[2]), arg(s_in_##W[3]));                 \
+        tcg_gen_op3(INDEX_op_addci, T, arg(s_out_##W[2]), arg(s_in_##W[1]), arg(s_in_##W[2]));                  \
+    });                                                                                                         \
+    /* The optimizer turns addcio into addc1o when the carry in is known to be 1. */                            \
+    addCase("addc1o_" #W, INDEX_op_addc1o, T, [](bool) {                                                        \
+        tcg_gen_op3(INDEX_op_addco, T, arg(s_out_##W[0]), arg(tcg_constant_##W(-1)), arg(tcg_constant_##W(1))); \
+        tcg_gen_op3(INDEX_op_addcio, T, arg(s_out_##W[1]), arg(s_in_##W[0]), arg(s_in_##W[1]));                 \
+        tcg_gen_op3(INDEX_op_addci, T, arg(s_out_##W[2]), arg(s_in_##W[2]), arg(s_in_##W[3]));                  \
+    });                                                                                                         \
+    addCase("subbo_subbio_subbi_" #W, INDEX_op_subbio, T, [](bool) {                                            \
+        tcg_gen_op3(INDEX_op_subbo, T, arg(s_out_##W[0]), arg(s_in_##W[0]), arg(s_in_##W[1]));                  \
+        tcg_gen_op3(INDEX_op_subbio, T, arg(s_out_##W[1]), arg(s_in_##W[2]), arg(s_in_##W[3]));                 \
+        tcg_gen_op3(INDEX_op_subbi, T, arg(s_out_##W[2]), arg(s_in_##W[1]), arg(s_in_##W[2]));                  \
+    });                                                                                                         \
+    addCase("subb1o_" #W, INDEX_op_subb1o, T, [](bool) {                                                        \
+        tcg_gen_op3(INDEX_op_subbo, T, arg(s_out_##W[0]), arg(tcg_constant_##W(0)), arg(tcg_constant_##W(1)));  \
+        tcg_gen_op3(INDEX_op_subbio, T, arg(s_out_##W[1]), arg(s_in_##W[0]), arg(s_in_##W[1]));                 \
+        tcg_gen_op3(INDEX_op_subbi, T, arg(s_out_##W[2]), arg(s_in_##W[2]), arg(s_in_##W[3]));                  \
+    })
+
 #define ALL_W(W, T)                                        \
     MUL2_W("mulu2", INDEX_op_mulu2, tcg_gen_mulu2, W, T);  \
     MUL2_W("muls2", INDEX_op_muls2, tcg_gen_muls2, W, T);  \
@@ -533,7 +558,8 @@ void gen_mulsh_i64(TCGv_i64 d, TCGv_i64 a, TCGv_i64 b) {
     EXTRACT2_W(1, W, T);                                   \
     EXTRACT2_W(8, W, T);                                   \
     EXTRACT2_W(31, W, T);                                  \
-    CONDITIONS_W(W, T)
+    CONDITIONS_W(W, T);                                    \
+    CARRY_W(W, T)
 
 void addMemoryCases() {
     // Memory ops of up to 64 bits

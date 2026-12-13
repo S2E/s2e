@@ -144,6 +144,9 @@ private:
     llvm::Value *m_ccop;
     llvm::BasicBlock *m_abortBB;
 
+    /* Carry or borrow out of the last carry op (an i1 value), or nullptr */
+    llvm::Value *m_carry;
+
     static uint64_t m_eip_byte_offset;
 
     typedef llvm::DenseMap<std::pair<unsigned, unsigned>, llvm::Instruction *> GepMap;
@@ -244,6 +247,9 @@ public:
     llvm::Value *generateCondition(TCGCond cond, llvm::Value *a, llvm::Value *b);
     llvm::Value *generateCtpop(llvm::Value *x);
     llvm::Value *generateCountZeros(bool leading, llvm::Value *x, llvm::Value *zeroValue);
+    llvm::Value *generateAddWithCarry(llvm::Value *a, llvm::Value *b, llvm::Value *carryIn);
+    llvm::Value *generateSubWithBorrow(llvm::Value *a, llvm::Value *b, llvm::Value *borrowIn);
+    llvm::Value *getCarry();
     llvm::Value *generateQemuMemOp(bool ld, llvm::Value *value, llvm::Value *addr, int mem_index, int bits);
 
     int generateOperation(const TCGOp *op);
