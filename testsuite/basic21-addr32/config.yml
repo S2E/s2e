@@ -1,0 +1,5 @@
+test:
+    description: "Checks that 32-bit addresses in 64-bit mode ignore the upper half of the registers"
+
+    targets:
+        - linux64-basic21-addr32

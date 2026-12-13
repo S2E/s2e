@@ -408,7 +408,8 @@ static inline void gen_op_mov_TN_reg(int ot, int t_index, int reg) {
 }
 
 static inline void gen_op_movl_A0_reg(int reg) {
-    tcg_gen_mov_tl(cpu_A0, cpu_regs[reg]);
+    /* A 32-bit address in 64-bit mode ignores the upper half of the register. */
+    tcg_gen_ext32u_tl(cpu_A0, cpu_regs[reg]);
 }
 
 static inline void gen_op_addl_A0_im(int32_t val) {
@@ -2618,7 +2619,7 @@ static void gen_enter(DisasContext *s, int esp_addend, int level) {
         ot = s->dflag ? OT_QUAD : OT_WORD;
         opsize = 1 << ot;
 
-        gen_op_movl_A0_reg(R_ESP);
+        gen_op_movq_A0_reg(R_ESP);
         gen_op_addq_A0_im(-opsize);
         tcg_gen_mov_tl(cpu_T[1], cpu_A0);
 
