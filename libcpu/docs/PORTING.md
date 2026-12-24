@@ -14,13 +14,13 @@ plans are in this directory:
 | `tlb-update.md` | Take the TLB out of the execution state and flush it on every state switch | Landed |
 | `softmmu-update.md` | Replace the QEMU 1.0 softmmu with upstream's `cputlb.c` | Landed |
 | `softmmu-llvm-perf.md` | Reduce the work KLEE interprets in the new softmmu bitcode | Steps 2 to 4, 8 and 9 landed |
-| `cpu-exec.md` | Replace the rest of `accel/tcg` and move the QEMU 1.0 frontend onto upstream's translator interface | Plan, next |
+| `cpu-exec.md` | Replace the rest of `accel/tcg` and move the QEMU 1.0 frontend onto upstream's translator interface | Landed |
 
 The move of the execution fields out of `CPUX86State` (phase 1) has landed
 too, so phases 1, 2, 4 and 6 are lighter than the estimates below.
-`cpu-exec.md` finishes phase 2 and takes the translator-interface part of
-phase 3. After it, phase 3 only has to replace the frontend, the helpers and
-the CPUID model.
+`cpu-exec.md` did most of phase 2 and the translator-interface part of
+phase 3, so phase 3 only has to replace the frontend, the helpers and the
+CPUID model.
 
 | | |
 |---|---|
@@ -172,9 +172,9 @@ byte-per-page mask rather than upstream's bitmap trio.
 libtcg's x86_64 backend is already the v11.1 one and already knows about the S2E
 TLB: it emits the `se_addend` load on the hit path (under `CONFIG_SYMBEX_MP`
 only; the non-MP symbex build uses the plain `addend`), and it locates the TLB
-through `TCGContext::tlb_fast_offset`. That is the *only* live geometry field:
-`tlbe_size`, `tlbe_offset_*`, `cpu_tlb_size`, `cpu_tlb_entry_bits` and
-`env_ptr` are set by `translate-all.c` and read by nothing. The backend
+through `TCGContext::tlb_fast_offset`. That is the only geometry field. The
+others (`tlbe_size`, `tlbe_offset_*`, `cpu_tlb_size`, `cpu_tlb_entry_bits`
+and `env_ptr`) were read by nothing and are deleted. The backend
 hard-codes `offsetof(CPUTLBEntry, ...)` and `CPU_TLB_ENTRY_BITS`, so a
 `CPUTLBEntry` layout change still means editing the backend in lock-step. What
 makes this decision cheap is narrower but sufficient: the generated code reads
@@ -202,7 +202,7 @@ Disable the victim TLB initially, and move S2E's flags into
   the TLB stays KLEE-visible and KLEE bindings cannot be re-created per state.
   See `tlb-update.md` section 5.
 - Risk: **medium**. `CPUTLBEntry` must stay a power-of-two size; the
-  `TCGContext` geometry fields must track the layout; and codegen and C code must
+  backend's hard-coded offsets must track the layout; and codegen and C code must
   agree on whether the `CPUTLBDescFast` array index is inverted.
 
 ### 3.4 Move to upstream's helper ABI and retire the global `env`
@@ -221,12 +221,11 @@ Take upstream's convention. Two consequences to plan for now, not later:
   `exec/helper-gen.h`). That is a layering wart: the file is target-specific and
   belongs in libcpu. Make `HELPER_H` resolve to a libcpu path as part of phase 3,
   not as cleanup afterwards.
-- The `RR_cpu` / `WR_cpu` discipline that makes helpers correct inside KLEE has
-  to be reintroduced mechanically over the new helper sources in phase 6. See
-  section 7.
+- The `RR_cpu` / `WR_cpu` discipline that keeps native helpers correct while
+  `fast_concrete_invocation` is false has to be reintroduced mechanically over
+  the new helper sources in phase 6. See sections 7 and 8.
 
-Cost: the helper list moves; the dead `tcg_ctx->env_ptr` and geometry fields
-(see 3.3) get deleted; the live handle in 11.1 is `tcg_env`. Buys:
+Cost: the helper list moves; the live handle in 11.1 is `tcg_env`. Buys:
 helper files import unmodified, and it fixes the current ABI smell where libcpu
 installs `(env, addr, mmu_idx, retaddr)` helpers into slots libtcg marshals as
 `(env, addr, oi, retaddr)`. Risk: **high, deferred**. This is the decision most
@@ -431,9 +430,11 @@ drives qht insert/lookup/remove/resize.
 
 ### Phase 2: accel/tcg core (2-3 weeks)
 
-The softmmu half of this phase has landed. `cpu-exec.md` is the plan for the
-rest. It also imports `translator.c` and adapts the QEMU 1.0 frontend to
-`translator_loop()`, which this document lists under phase 3.
+The softmmu (`softmmu-update.md`) and the rest of `accel/tcg`
+(`cpu-exec.md`) have landed. `cpu-exec.md` also imported `translator.c` and
+adapted the QEMU 1.0 frontend to `translator_loop()`, which this document
+lists under phase 3. What is left of this phase is the deletion of the old
+files in the fourth item.
 
 - Normalize and import: `cpu-exec.c`, `cpu-exec-common.c`, `cputlb.c`,
   `tb-maint.c`, `translate-all.c`, `translator.c`, `watchpoint.c`, plus
@@ -442,12 +443,10 @@ rest. It also imports `translator.c` and adapts the QEMU 1.0 frontend to
   `ldst_common.c.inc`, `ldst_atomicity.c.inc`, and the atomic helpers
   `atomic_common.c.inc` / `atomic_template.h` that `cputlb.c` pulls in
   (`tcg-runtime*` already lives in libtcg).
-  Done for the softmmu (`softmmu-update.md`): `cputlb.c`, `tlb-bounds.h`,
-  `ldst_common.c.inc`, `ldst_atomicity.c.inc`, `atomic_common.c.inc` and
-  `atomic_template.h` are imported. `internal-common.h` and `backend-ldst.h`
-  are not: `src/s2e/accel-deps.h` provides the little that `cputlb.c` uses
-  from them. `watchpoint.c` is not imported either, and `exec-bp.c` implements
-  the two functions `cputlb.c` calls.
+  Done, except `backend-ldst.h` and `vcpu-state.h`. `softmmu-update.md`
+  imported the files of the softmmu and `cpu-exec.md` the others.
+  `src/s2e/accel-deps.h` provides the little that the imported files use from
+  `backend-ldst.h`.
 - Rewrite the eight `MemoryRegion` touch points in `cputlb.c` against the phase 1
   shim. Done differently: `cputlb.c` keeps upstream's text, and the shim
   provides the memory API it calls.
@@ -457,20 +456,22 @@ rest. It also imports `translator.c` and adapts the QEMU 1.0 frontend to
   `libtcg/include/tcg/tlb.h` is gone: `tlb-common.h` and `tlb-flags.h`
   replace it.
 - Delete `cpu-exec.c`, `exec.c`, `exec-tb.c`, `exec-phystb.c`, `exec-bp.c`,
-  `translate-all.c`, `cpu-all.h`, `cpu-defs.h`, `exec-all.h`. `exec-tlb.c` and
-  `softmmu_*.h` are already gone.
+  `translate-all.c`, `cpu-all.h`, `cpu-defs.h`, `exec-all.h`. `exec-tlb.c`,
+  `softmmu_*.h`, `exec-tb.c`, `exec-phystb.c` and the QEMU 1.0 `cpu-exec.c`
+  and `translate-all.c` are gone. The other five still exist.
 - Reconcile `libtcg/include/tcg/tb.h` with upstream's `TranslationBlock`: the S2E
   copy has drifted (it still carries `phys_hash_next` and `page_next` from the
-  pre-qht era, alongside 11.1's `jmp_*` fields). `cpu-exec.md` 2.2: upstream's
-  `translation-block.h` goes into libtcg, with the S2E fields at the end.
+  pre-qht era, alongside 11.1's `jmp_*` fields). Done (`cpu-exec.md` 2.2):
+  upstream's `translation-block.h` is in libtcg, with the S2E fields at the
+  end.
 - Reconcile `precise-pc.c` with the imported `translate-all.c`: upstream owns
   `encode_search()` and `cpu_restore_state()` there, which `precise-pc.c`
   carries as its own copies, and `precise-pc.c` calls `restore_state_to_opc()`,
   defined in the old `translate.c` that phase 3 replaces and reached in
   11.1 through `TCGCPUOps.restore_state_to_opc`. Keep only the S2E extensions
   (`tb_get_instruction_size()`, `se_restore_state_to_opc()`) and re-home them
-  explicitly. `cpu-exec.md` 2.1: only `tb_get_instruction_size()` survives;
-  `se_restore_state_to_opc()` has no caller.
+  explicitly. Done (`cpu-exec.md` 2.1): `precise-pc.c` is gone, and
+  `tb_get_instruction_size()` is in `src/s2e/translate-all-symbex.c.inc`.
 
 **Exit:** `libcpu.a` builds and links against libtcg with only `target-i386`
 symbols undefined.
@@ -570,8 +571,11 @@ old frontend onto `translator_loop()` first, so the block and per-instruction
 hooks already sit in `TranslatorOps` callbacks when this phase starts. Only
 the hooks inside `disas_insn()` need to be re-placed.
 
-**Exit:** core-plugin events fire with the same semantics as before, verified
-against a recorded trace from the pre-port build.
+**Exit:** core-plugin events fire with the same semantics as before, and the
+plugin APIs do not change. No event trace is compared: the events of a TB or
+an instruction may fire more than once, and plugins must not assume anything
+about their order. The testsuite checks the correct translation of guest
+code.
 
 ### Phase 6: Symbolic execution back on top (4-6 weeks)
 
@@ -646,11 +650,15 @@ components, and the `QEMU_BUILD_BUG_ON` on entry size has to keep holding.
 ## 8. Failure modes
 
 **Never replace `RR_cpu` / `WR_cpu` with direct struct access to silence a
-compiler error.** Under `CONFIG_SYMBEX` those route through
-`g_sqi.regs.read_concrete()` when `fast_concrete_invocation` is false, that is,
-when the helper is running as bitcode inside KLEE. Direct access reads the native
-copy of the CPU state instead of KLEE's, silently, on exactly the paths that
-matter. If upstream makes a field unaddressable, change the field.
+compiler error.** Under `CONFIG_SYMBEX`, native code reaches the registers
+through `g_sqi.regs.read_concrete()` and `write_concrete()` when
+`fast_concrete_invocation` is false. The flag is false, for example, when a
+register of the state is symbolic or when KLEE is running
+(`S2EExecutor::updateConcreteFastPath()`). In the bitcode library
+(`SYMBEX_LLVM_LIB`), the macros are plain field accesses, which KLEE executes
+on its own copy of the CPU state. A direct access in native code reads the
+native copy of the CPU state instead of KLEE's, silently, on exactly the paths
+that matter. If upstream makes a field unaddressable, change the field.
 
 **Softfloat initialization builds clean and aborts later.** Softfloat asserts at
 run time when a NaN-propagation rule or default-NaN pattern was never set, and
@@ -658,22 +666,6 @@ run time when a NaN-propagation rule or default-NaN pattern was never set, and
 reapplied after every reset; `cpu_init_fp_statuses()` in `helper.c` exists for
 this reason. When phase 3 imports upstream's initialization, grep for setters the
 new reset path does not call.
-
-**Two components, one struct.** `libtcg/include/tcg/tb.h` defines
-`TranslationBlock` but `libcpu/include/cpu/tb.h` also declares TB functions, and
-libtcg's copy has drifted from upstream. The `tb-maint.c` import in phase 2 will
-expose this immediately. Decide the ownership boundary explicitly rather than
-patching both. `cpu-exec.md` 2.2 decides it: libtcg owns the struct, because
-libtcg reads it and cannot depend on libcpu.
-
-**`precise-pc.c` is not S2E-original either.** It carries copies of upstream
-`translate-all.c`'s restore machinery (`encode_sleb128`, `encode_search`,
-`cpu_restore_state_from_tb`) plus the S2E-only `tb_get_instruction_size()`, and
-it calls `restore_state_to_opc()`, defined today in `target-i386/translate.c`,
-which phase 3 replaces, and reached in 11.1 through
-`TCGCPUOps.restore_state_to_opc`. The phase 2 `translate-all.c` import collides
-with it exactly the way `tb-maint.c` collides with `tb.h`; decide its ownership
-there, not after the frontend lands. `cpu-exec.md` 2.1 decides it.
 
 **Target-specific code in a target-independent library.** libtcg currently ships
 the i386 helper list and SSE header. Any plan that leaves them there will hit a

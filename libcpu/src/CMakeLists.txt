@@ -3,9 +3,9 @@
 
 add_library(
     cpu cpus.c exec.c exec-bp.c exec-memdbg.c exec-ram.c ioport.c memory.c timer.c
-    accel/cpu-exec.c accel/cpu-exec-common.c accel/cputlb.c accel/tb-maint.c accel/translate-all.c accel/watchpoint.c
-    s2e/cpu-x86-exec.c s2e/tcg-init.c
-    target-i386/cpuid.c target-i386/helper.c target-i386/op_helper.c target-i386/tcg-cpu.c target-i386/translate.c disas.c
+    accel/cpu-exec.c accel/cpu-exec-common.c accel/cputlb.c accel/tb-maint.c accel/translate-all.c accel/translator.c accel/watchpoint.c
+    s2e/cpu-x86-exec.c s2e/tcg-init.c s2e/translate-events.c
+    target-i386/cpuid.c target-i386/excp_helper.c target-i386/helper.c target-i386/op_helper.c target-i386/tcg-cpu.c target-i386/translate.c disas.c
 )
 
 
@@ -25,6 +25,9 @@ set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -D__STDC_FORMAT_MACROS -D_GNU_SOURCE -DNEED_
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -fPIC -Werror -fno-omit-frame-pointer")
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fno-strict-aliasing -Wno-sign-compare -Wno-missing-field-initializers -Wno-mismatched-tags -Wno-deprecated-declarations -Wno-initializer-overrides -Wno-zero-length-array")
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fexceptions -Wno-gnu-folding-constant")
+# The imported upstream headers compute masks by shifting -1 to the left, for
+# example TARGET_PAGE_MASK in cpu/exec/target_page.h.
+set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wno-shift-negative-value")
 
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -fPIC -Wno-mismatched-tags -Werror -Wno-zero-length-array")
 
@@ -43,7 +46,7 @@ endforeach()
 separate_arguments(BC_INC_DIRS)
 
 # The bitcode library that KLEE interprets: the helpers, the softmmu access
-# path (accel/cputlb.c) and softfloat.
+# path (accel/cputlb.c), softfloat and the TCG runtime helpers.
 #
 # The bitcode is optimized for size because KLEE interprets every instruction
 # of it. -Oz alone does not inline functions of a few instructions, such as
@@ -57,7 +60,7 @@ add_custom_target(
     op_helper_bc ALL
     clang-19 ${CMAKE_CURRENT_SOURCE_DIR}/target-i386/op_helper.c -c ${BC_FLAGS} -o ${CMAKE_CURRENT_BINARY_DIR}/op_helper-org.bc
     COMMAND clang-19 ${CMAKE_CURRENT_SOURCE_DIR}/accel/cputlb.c -c ${BC_FLAGS} -o ${CMAKE_CURRENT_BINARY_DIR}/cputlb.bc
-    COMMAND llvm-link-19 ${CMAKE_CURRENT_BINARY_DIR}/op_helper-org.bc ${CMAKE_CURRENT_BINARY_DIR}/cputlb.bc ${LIBTCG_DIR}/src/softfloat.bc -o ${CMAKE_CURRENT_BINARY_DIR}/op_helper.bc
+    COMMAND llvm-link-19 ${CMAKE_CURRENT_BINARY_DIR}/op_helper-org.bc ${CMAKE_CURRENT_BINARY_DIR}/cputlb.bc ${LIBTCG_DIR}/src/softfloat.bc ${LIBTCG_DIR}/src/tcg-runtime.bc ${LIBTCG_DIR}/src/tcg-runtime-gvec.bc -o ${CMAKE_CURRENT_BINARY_DIR}/op_helper.bc
     COMMAND ${CMAKE_COMMAND} -DLLVM_DIS=llvm-dis-19 -DBITCODE=${CMAKE_CURRENT_BINARY_DIR}/op_helper.bc -P ${CMAKE_CURRENT_SOURCE_DIR}/check-no-inline-asm.cmake
     DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/target-i386/op_helper.c ${CMAKE_CURRENT_SOURCE_DIR}/accel/cputlb.c
 )

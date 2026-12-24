@@ -119,6 +119,9 @@ add_library(
     # Misc plugins
     s2e/Plugins/Example.cpp
 
+    # Plugins for the testsuite
+    s2e/Plugins/Testing/TranslationEventChecker.cpp
+
     # Analysis plugins
     s2e/Plugins/Analyzers/CacheSim.cpp
     s2e/Plugins/Analyzers/AddressTracker.cpp

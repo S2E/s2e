@@ -27,9 +27,8 @@ import.
 
 Measured against `~/softs/qemu` at `v11.1.0` and this tree at `40509541`.
 
-**Status: in progress.** Steps 1, 2 and 2b are done. Step 3 is committed, but
-its exit criteria have not all been checked (10.3). Nothing else in this
-document has landed.
+**Status: landed.** Steps 1 to 5 have landed. Some exit criteria of step 3
+are still open. Section 11 lists what remains before the frontend upgrade.
 
 The plan therefore does not try to be complete: section 10 says how each
 step checks what the plan may have missed, and how the plan is updated when the
@@ -57,7 +56,10 @@ Terms used below:
   the second.
 
 
-## 1. The execution layer today
+## 1. The execution layer before the switch
+
+This section describes the tree at `40509541`, before step 3 deleted the
+files of the table below. Line numbers refer to that tree.
 
 | File | Lines | Role |
 |---|---:|---|
@@ -96,7 +98,7 @@ each item goes.
 | S7 | Defer a flush requested while a TB runs | `se_tb_safe_flush()` sets a flag that the next lookup consumes |
 | S8 | Do not chain from a TB that a flush or invalidation removed | `tb_invalidated_flag` |
 | S9 | Stop the current TB after it overwrote its own code | `tb_invalidate_phys_page_range()`: natively, advance `eip` past the store and patch the TB's host code to exit (`tcg_target_force_tb_exit()`); in KLEE, set `se_tb_abort`, which the LLVM code tests at each instruction |
-| S10 | Leave the loop when the KVM client's interrupt window opens | `execution_loop()`, after each TB: `kvm_request_interrupt_window`, IF set and no interrupt shadow |
+| S10 | Leave the loop when the KVM client's interrupt window opens | `execution_loop()`, after each TB: `kvm_request_interrupt_window`, IF set and no interrupt shadow. Since `bd07151f`, also no pending `CPU_INTERRUPT_DEBUG` (D5). |
 | S11 | Store EFLAGS in its standard form when the loop exits | end of `cpu_exec()`: `g_sqi.regs.set_cc_op_eflags()`, or `cpu_cc_compute_all()` without symbex |
 | S12 | Do not report a halt when an interrupt is already pending | `cpu_exec()`: `EXCP_HLT` with `interrupt_request` set clears `halted` and continues |
 | S13 | Never recompile the current TB at an MMIO access | `can_do_io` is always true. The CPU state is therefore not committed while libs2e handles the access (`s2e-kvm-vcpu.h:135-163`). |
@@ -308,12 +310,14 @@ stops a chain of TBs and is a separate change.
 
 `icount_decr` does not need to be snapshotted. `cpu_handle_interrupt()` clears
 the high half each time it runs, which is every iteration of the loop except
-the one that follows a request for a `CF_NOIRQ` TB (after SMC, decision 4.1).
-A stale value therefore costs at most two extra trips through the loop. The
-old `tb_jmp_cache` array leaves `neg`. Upstream's cache stores the PC next to
-each TB pointer, so it grows from 32 KB to 64 KB. It lives on the heap and is
-not snapshotted. All the code that clears it in `cputlb.c` is in the
-native-only part of the file, so the bitcode never reads the pointer.
+the one that follows a request for a `CF_NOIRQ` TB: after SMC (decision 4.1),
+a watchpoint hit (`watchpoint.c`) or a delayed debug exception
+(`x86_cpu_delay_debug_excp()`). A stale value therefore costs at most two
+extra trips through the loop. The old `tb_jmp_cache` array leaves `neg`.
+Upstream's cache stores the PC next to each TB pointer, so it grows from 32 KB
+to 64 KB. It lives on the heap and is not snapshotted. All the code that clears
+it in `cputlb.c` is in the native-only part of the file, so the bitcode never
+reads the pointer.
 
 **`CPUWatchpoint`** and the `BP_*` flags become upstream's, because
 `watchpoint.c` reads `wp->len`, `wp->hitaddr` and `wp->hitattrs` and records
@@ -403,22 +407,29 @@ so the step changes where the code is called from, not what it does.
 replaces its `tb` and `is_jmp` fields. `DisasContext.pc` stays: it is the
 decoder's read position, which `disas_insn()` advances on every byte it
 fetches, and upstream's i386 `DisasContext` keeps the same field next to
-`base.pc_next`. `x86_translate_code()` calls `translator_loop()` with the
-callbacks below, then does what the old function did after its loop.
+`base.pc_next`. `x86_translate_code()` clears the whole `DisasContext`, as the
+old function did, because the S2E fields must start at 0. It then calls
+`translator_loop()` with the callbacks below, which take the names of
+upstream's `i386_tr_*()` callbacks, and does what the old function did after
+its loop. It passes the address type that `cpu_gen_init()` sets
+(`TCG_TYPE_I32` in i386 builds) to `translator_loop()`, not upstream's
+`TCG_TYPE_VA`, so that the generated code does not change.
 
 | Callback | Old code it receives |
 |---|---|
 | `init_disas_context` | The `dc` setup and the per-TB temporaries (`cpu_T[]`, `cpu_A0`, `cpu_tmp*`) from `gen_intermediate_code_internal()`; the S2E `dc` fields (`instrument`, `enable_jmp_im`, `cpuState`), `tb->se_tb_type = TB_DEFAULT` and `tb->se_tb_call_eip = 0` |
 | `tb_start` | The store of `tb` into `se_current_tb` and `on_translate_block_start`. Upstream emits the exit-request check before calling it, as the old `gen_tb_start()` did. |
 | `insn_start` | The per-instruction S2E code in the old order: `dc->insPc`, `done_instr_end` and `done_reg_access_end`, then `on_translate_instruction_start`, then `tb->pcOfLastInstr`, `useNextPc` and `nextPc`. Then `tcg_gen_insn_start(pc, cc_op, 0)`, moved out of `disas_insn()`. The event stays before the marker, as today, so that instrumentation code is attributed to the same instruction as before. The marker must be the last op the callback emits: `translator_loop()` records it with `tcg_last_op()`. |
-| `translate_insn` | `disas_insn()`, the register-access mask, and `gen_instr_end()` when the instruction does not end the TB. It stores the address of the next instruction in `base.pc_next`, from which `translator_loop()` computes `tb->size`. It ends the TB with `DISAS_TOO_MANY` when the old loop would have stopped for single-step, `TF`, `HF_INHIBIT_IRQ_MASK` or the page limit (`pc - pc_first >= TARGET_PAGE_SIZE - 32`). |
+| `translate_insn` | `disas_insn()` under the `sigsetjmp()` of the 15-byte limit (hazard 5.13), the register-access mask, and `gen_instr_end()` when the instruction does not end the TB. It stores the address of the next instruction in `base.pc_next`, from which `translator_loop()` computes `tb->size`. It ends the TB with `DISAS_TOO_MANY` when the old loop would have stopped for single-step, `TF` or `HF_INHIBIT_IRQ_MASK`, and, as upstream's `i386_tr_translate_insn()`, when the next instruction does not start on the first page of the TB. That rule replaces the old page limit (`pc - pc_first >= TARGET_PAGE_SIZE - 32`), which let a TB run on into its second page. `check_for_breakpoints()` only looks at the page of the TB start, so it would miss a breakpoint on an instruction that starts on the second page, which the deleted per-instruction check of the frontend caught. |
 | `tb_stop` | For `DISAS_TOO_MANY`: `gen_jmp_im()`, `gen_eob_event()` and `gen_eob()`, the code both of the old loop's stop branches emit. Nothing for `DISAS_NORETURN`. |
-| `disas_log` | `log_target_disas()` (capstone) |
-| after `translator_loop()` | `tb->se_tb_type = TB_EXCP` for an invalid instruction, and `on_translate_block_complete`. Both need `tb->size`, which `translator_loop()` sets after `tb_stop`. |
+| `disas_log` | none. The `in_asm` and `op` logs of the old function stay after `translator_loop()`, because `qemu_loglevel_mask()` compiles out the log block of `translator_loop()` (hazard 5.11). |
+| after `translator_loop()` | `tb->se_tb_type = TB_EXCP` for an invalid instruction, the `in_asm` and `op` logs, and `on_translate_block_complete`. They need `tb->size`, which `translator_loop()` sets after `tb_stop`. |
 
 The old `is_jmp` values map simply: the only one the frontend sets is
-`DISAS_TB_JUMP`, and always after emitting its own exit (`gen_eob()`,
-`gen_goto_tb()`), so it becomes `DISAS_NORETURN`. The old `DISAS_JUMP` and
+`DISAS_TB_JUMP`, so it becomes `DISAS_NORETURN`. The frontend sets it after
+emitting its own exit (`gen_eob()`, `gen_goto_tb()`), except in
+`gen_movl_seg_T0()`, whose callers emit the exit right after it in the same
+instruction. The old `DISAS_JUMP` and
 `DISAS_UPDATE` macros are unused and are deleted, which also removes the
 collision between the old `DISAS_JUMP` (1) and upstream's `DISAS_TOO_MANY`.
 
@@ -448,10 +459,14 @@ cosmetic: upstream's `tb_gen_code()` no longer computes the second physical
 page of a TB, and `translator_ld()` records it when the frontend first reads
 from that page. With `cpu_ld*_code()`, a TB that crosses a page would only be
 linked to its first page, and a write to the second page would not invalidate
-it. The 85 call sites in `translate.c` take a `DisasContext` already and change
-mechanically, except the two `cpu_ldsw_code()` calls (`translate.c:6167` and
-`:6203`). Upstream has no signed variant, so they become
-`(int16_t) translator_lduw()`.
+it. The 85 call sites in `translate.c` go through upstream's `x86_ld*_code()`
+helpers since the commit of the 15-byte limit, and only these helpers and the
+page-fault probe of `advance_pc()` call `translator_ld*()`. The two `cpu_ldsw_code()` calls became
+`(int16_t) x86_lduw_code()`, because upstream has no signed variant.
+`gen_nop_modrm()` skipped the displacement of a multi-byte NOP without reading
+it, so a TB that ends with such a NOP on the next page would not have recorded
+that page. It now reads the displacement, which also makes the 15-byte limit
+count it.
 
 
 ## 3. S2E deviations in the imported files
@@ -526,7 +541,10 @@ rather than renumbered (section 10).
 - **D5. Interrupt window** (S10), in `cpu_exec_loop()` after
   `cpu_loop_exec_tb()`, the same place as today. When the window has opened,
   it sets `exception_index` to `EXCP_INTERRUPT` and leaves the inner loop, so
-  that `cpu_handle_exception()` returns from `cpu_exec()`. Checking before the
+  that `cpu_handle_exception()` returns from `cpu_exec()`. The window does not
+  count as open while `CPU_INTERRUPT_DEBUG` is pending, so that a debug
+  exception delayed by `mov ss` (see `breakpoint_handler()`) is raised before
+  the KVM client runs (`se_interrupt_window_opened()`). Checking before the
   lookup instead would be closer to KVM, which exits before executing anything
   when the window is already open, but it changes when libs2e reports
   `KVM_EXIT_IRQ_WINDOW_OPEN` and is a separate change.
@@ -574,19 +592,19 @@ rather than renumbered (section 10).
   `translator_ld*()` functions. In symbex builds, `translator_ld()` does its
   page bookkeeping (the second page, its lock, the MMIO cap) and then returns
   false, so that the caller reads through `cpu_ld*_code_mmu()`. That is the
-  path the old frontend uses today. The fast path reads through a host pointer
-  derived from `addend`, which is wrong in two ways in S2E. In multi-path
-  builds the active state's copy of the page is reached through `se_addend`,
-  not `addend`. And a code page that holds symbolic bytes has `TLB_SYMB` on
-  its code comparator so that the slow path concretizes them
-  (`softmmu-update.md` deviation 10), which a direct read skips. The callers
-  also skip `record_save()` in symbex builds: the record holds one
-  instruction, and it would overflow when every read takes the slow path.
-  Only `translator_st()` reads the record, and its one caller in this layer,
-  the fallback disassembly of `translator_loop()`, does not run because the
-  frontend provides `disas_log`.
-- **D10. `can_do_io`**, in `translator_loop()`: the two `set_can_do_io()`
-  stores are not emitted, so `can_do_io` stays true (decision 4.3).
+  path the old frontend used. For a read that crosses from the first page to
+  the second, it does not copy the part on the first page either. The fast
+  path reads through a host pointer derived from `addend`, which is wrong in
+  two ways in S2E. In multi-path builds the active state's copy of the page is
+  reached through `se_addend`, not `addend`. And a code page that holds
+  symbolic bytes has `TLB_SYMB` on its code comparator so that the slow path
+  concretizes them (`softmmu-update.md` deviation 10), which a direct read
+  skips. The callers also skip `record_save()` in symbex builds: the record
+  holds one instruction, and it would overflow when every read takes the slow
+  path. Only `translator_st()` reads the record, and nothing in libcpu,
+  libs2ecore or the plugins calls it.
+- **D10. `can_do_io`**, in `translator_loop()`: `set_can_do_io()` emits
+  nothing, so `can_do_io` stays true (decision 4.3).
 - **D11. One-instruction TB of a watchpoint hit**, in `cpu_check_watchpoint()`:
   the request also has `CF_NO_GOTO_TB`. Upstream's second pass through the check
   calls `cpu_interrupt()`, which stops a chain of TBs. libcpu's does not (2.2),
@@ -866,15 +884,21 @@ LLVM functions (`INDEX_op_mb`, `tcg-llvm.cpp:1145`), and therefore
 step 3 and step 4 can be compared with the baseline. The upstream value is a
 separate change with its own measurement.
 
-**5.13 The old decoder has no instruction length limit.** Its prefix loop
-(`translate.c:4082`) accepts any number of prefixes, and nothing stops an
-instruction at 15 bytes. An instruction that starts on the second page of a TB
-can therefore extend into a third page. Upstream's `translator_ld()` asserts
-that a read stays within two pages, so from step 4 on such a guest instruction
-aborts libs2e instead of being translated. Whether a guest can actually reach
-this, given the page limit of the translation loop, was not tested
-*(unverified)*. The fix is the architectural limit: raise #GP after 15 bytes,
-as upstream's decoder does, or end the TB before the instruction.
+**5.13 The old decoder had no instruction length limit.** Its prefix loop
+accepted any number of prefixes, and nothing stopped an instruction at 15
+bytes. An instruction that starts on the second page of a TB could therefore
+extend into a third page, and upstream's `translator_ld()` asserts that a read
+stays within two pages. Fixed in `924eafc1`, before the conversion: the
+decoder raises #GP after 15 bytes, as upstream's does. Every instruction of a
+TB starts on its first page (2.4), so with the limit every read of a TB stays
+within two pages. `basic19-insn-length` checks the limit.
+
+One case still reaches the assertion, in i386 builds only. When a TB starts
+just below 4 GB and an instruction wraps to address 0, `DisasContext.pc`
+wraps, but `translator_ld()` computes the second page in 64-bit `vaddr` and
+asserts. Upstream's i386 target has the same 32-bit `target_ulong` and the
+same assertion, and the old frontend read the wrapped address. No guest is
+known to execute code across the 4 GB boundary.
 
 
 ## 6. Steps
@@ -1087,14 +1111,19 @@ tests of step 2b target the code of this step:
 
 Import `translator.c` and `translator.h`, again as one commit of normalized
 upstream text followed by D9 and D10 in their own commit. Convert
-`translate.c` as described in 2.4, delete the adapter, and set `CF_NO_GOTO_PTR`
-in S2E builds (decision 4.4). The instruction length limit of hazard 5.13
-goes in its own commit before the conversion.
+`translate.c` as described in 2.4 and delete the adapter. S2E builds already
+set `CF_NO_GOTO_PTR` (decision 4.4), since step 2b item 3
+(`tcg_exec_cpu_init()`). The instruction length limit of hazard 5.13 goes in
+its own commit before the conversion.
 
 **Exit:** the testsuite passes. `translatedBlocksCount` and `LLVMInstructions`
 are within the run-to-run variation of master
 (`softmmu-llvm-perf.md` gives about 15% for the latter). A guest that sets a
 hardware breakpoint and single-steps over it (DR7, `TF`) behaves as before.
+`basic17-debug-exceptions` checks the last point with its "step over
+breakpoint" case, which also passes on the build before step 4. On
+2026-12-11, the exit was judged on the testsuite and on the wall-clock time of
+the ready snapshots, not on TB or instruction counts.
 
 ### Step 5: Cleanup (1-2 days)
 
@@ -1151,6 +1180,30 @@ these constraints:
   the change of hazard 5.12 was made.
 - **Instruction length**: the new decoder enforces the 15-byte limit itself,
   so the limit added for hazard 5.13 goes away with the old decoder.
+- **Faults on the second page of a TB**: in the old decoder, when an
+  instruction that is not the first of its TB reaches into a page that cannot
+  be read, the page fault is raised while the TB is translated, with `eip` at
+  the start of the TB. The instructions before it do not run, and the fault
+  reports the wrong PC. `master` has the same behavior. Upstream's
+  `advance_pc()` ends the TB before such an instruction, so the new decoder
+  fixes this. `basic19-insn-length` should then get a case with a 16-byte
+  instruction whose last byte is on a page that cannot be read, after an
+  instruction in the same TB. An AMD Ryzen Threadripper 3970X raises a #GP
+  for that instruction and upstream a page fault, so the case must accept
+  both, and check the PC of the fault.
+- **Delayed debug exception after `mov ss`**: libcpu delays a #DB raised by a
+  load of SS until the next instruction completes, as the processor does
+  (`bd07151f`). Upstream's `breakpoint_handler()` has a FIXME for this, so
+  the new `bpt_helper.c` must keep the S2E code of `breakpoint_handler()`, the
+  `delayed_db` field, the check in `do_hlt()` and
+  `x86_cpu_delay_debug_excp()`. The code relies on the frontend clearing
+  `HF_INHIBIT_IRQ_MASK` at the end of an instruction that starts with it
+  (`gen_eob()`), which the new frontend must also do.
+- **Breakpoints rebuilt from the debug registers**:
+  `cpu_x86_free_hw_breakpoints()` and `cpu_x86_arm_hw_breakpoints()`
+  (`de15bb29`) are called on every state switch and on `KVM_SET_DEBUGREGS`,
+  because the breakpoint objects live on the host heap. The new helpers must
+  keep both functions.
 
 
 ## 9. What this leaves alone
@@ -1219,12 +1272,10 @@ step:
 These are known and left for implementation:
 
 - Whether `qemu_loglevel_mask()` should test libcpu's mask (hazard 5.11).
-- The checks of step 3 that were not done when it was committed: the debug
-  builds, the full testsuite, the comparison of `LLVMInstructions` with the
-  baseline, the `exec,int` log check and the TLB audit run of section 7. The
-  release builds of all six targets compile. `basic0-singlepath`,
-  `basic1-twopaths` and `basic13` to `basic16` passed, apart from the stall in
-  the next item.
+- The checks of step 3 that are still open: the comparison of
+  `LLVMInstructions` with the baseline, the `exec,int` log check and the TLB
+  audit run of section 7. Section 11 item 1 has the details and the checks
+  that were done since step 3 was committed.
 - Why some symbolic Windows runs slow down until they time out. One state
   spends its time in KLEE's expression simplifier (`Expr::compare()` under
   `BitfieldSimplifier`). `basic7-instmon` did this once before step 2, on
@@ -1235,8 +1286,8 @@ These are known and left for implementation:
   translating new TBs and KLEE kept running a loop in a kernel driver at
   `0xfffff880_0133xxxx`. Five sequential reruns of that target passed in 48
   seconds each. The same runs were not repeated on the step 2b build, so whether
-  step 3 changes the frequency is *(unverified)*.
-- Whether a guest can reach the third-page assertion of hazard 5.13.
+  step 3 changes the frequency is *(unverified)*. Section 11 item 2 has what
+  was learned on 2026-12-06.
 - When to adopt upstream's memory order value (hazard 5.12).
 
 ### 10.4 Changes during implementation
@@ -1272,3 +1323,117 @@ These are known and left for implementation:
   frontend itself longjmps with -2. Step 3 said that step 2 item 9 imported
   `translator.c` and `translator.h`, but step 4 imports them. `watchpoint.c` is
   not imported unmodified (D11).
+- 2026-12-11: status review after step 3 (section 11). Since step 3, `bd07151f`
+  added a delayed #DB after `mov ss`, which changes D5 and adds a third source
+  of `CF_NOIRQ` TBs, and `de15bb29` rebuilds the breakpoints on every state
+  switch. Section 8 lists both for the frontend upgrade. Section 2.2 named
+  only SMC as a source of `CF_NOIRQ` TBs, but a watchpoint hit is one too.
+  Step 4 no longer sets `CF_NO_GOTO_PTR`, which step 2b item 3 already does.
+  Section 1 now says that it describes the tree before the switch.
+- 2026-12-11: step 4. The 15-byte limit went into the old frontend first, and
+  `basic19-insn-length` checks it. Its page-fault case found an older bug,
+  which the frontend upgrade fixes (section 8). The review of the conversion
+  found that `gen_nop_modrm()` skipped the displacement of a multi-byte NOP
+  without reading it, which would have left the second page of a TB
+  unrecorded and the NOP outside the 15-byte limit (2.4). The #GP of the limit
+  also restores the TB type that the decoder set before the longjmp. The plan
+  gave the frontend a `disas_log` callback, but the `in_asm` log of
+  `translator_loop()` is compiled out, so the old logs stay after the loop.
+  `x86_translate_code()` passes libcpu's address type to `translator_loop()`.
+  D9 also skips the copy of the first-page part of a read that crosses pages.
+  `translator.h` got C++ guards and `MemOp` casts. Hazard 5.13 now names the
+  assertion of an i386 instruction that wraps past 4 GB. The review also found
+  that, without the per-instruction breakpoint check, an instruction
+  breakpoint on the second page of a TB did not fire, because the old page
+  limit let a TB continue into that page. `i386_tr_translate_insn()` now ends
+  the TB at the end of its first page, as upstream's does, and the "breakpoint
+  on the second page" case of `basic17-debug-exceptions` checks it.
+- 2026-12-12: step 5. It also deletes `tcg_struct_size` and the
+  `__caller_init` marker, which nothing reads. The comment of the marker said
+  that the fields after it are set before TCG is initialized, but
+  `cpu_gen_init()` sets them after `tcg_init()`. `exitreq_label` needed no
+  change, because only `translator.c` uses it, as in upstream. Step 5
+  assumed that phase 2 of `PORTING.md` would be complete, but `exec.c`,
+  `exec-bp.c`, `cpu-all.h`, `cpu-defs.h` and `exec-all.h` still exist.
+
+
+## 11. Remaining work before the frontend upgrade
+
+Checked on 2026-12-11 at `eb9623ea`, and updated when step 4 landed. The
+code of steps 1 to 3 has landed: `src/accel/` holds the imported files of 2.1
+except `translator.c`, which step 4 added, the old
+`cpu-exec.c`, `exec-tb.c`, `exec-phystb.c`, `translate-all.c` and
+`precise-pc.c` are gone, and `mapping.tsv` has a row for each imported file.
+The items below are in the order in which they should be done. Items 1 to 3
+belong to step 3. They come before step 4, which changes the generated code
+again, so that a regression found later can be attributed to one step.
+
+1. **The open exit criteria of step 3.**
+   - Builds: the debug builds of all six targets compile at `eb9623ea`.
+     They have not been run.
+   - Testsuite: the run of 2026-12-06 (`docs/bugs-1.md`) covered every test
+     except basic2-maze, 232 projects with 24 in parallel. 227 passed. The two
+     Windows 10 projects of basic9-symaddr-unaligned failed because the runner
+     started each of them twice, and passed when run alone. pov-cgc-cadet0
+     failed when the first `brk()` of `cgcload` failed, which `01f12c52`
+     fixed. basic4-xmm and basic18-multiprocess on Windows 7 x64 stalled
+     (item 2). The same day, the ready snapshots of all 19 guest images were
+     built 10 times each, headless, without a failure.
+   - `LLVMInstructions` and `translatedBlocksCount`: not compared yet. The
+     step 1 numbers are not in this document, and no copy of them was found
+     under `$S2EDIR/perf`. Section 7 asks for a run of `main` from the same day
+     anyway. The numbers of both runs belong in this document, because step 4
+     is measured against them.
+   - The `LIBCPU_LOG_LEVEL=exec,int` check and the run with the TLB audit
+     (section 7): no record shows that either was done.
+2. **The stall in symbolic Windows runs (10.3).** The exit of step 2b asks for
+   it to be understood first. In the three stalls of 2026-12-06, all on
+   Windows 7 x64, the guest ran the SHA-256 compression function of `cng.sys`
+   in KLEE. `TranslatedBlocksCount` stayed constant while `LLVMInstructions`
+   grew, and a backtrace showed KLEE's expression simplifier. The stalls
+   happened only with 24 projects in parallel. Twelve runs of basic4-xmm
+   alone passed. The full run of 2026-12-11 on the step 4 build had three
+   such stalls, in basic12-256paths (twice) and basic7-instmon, with the PC
+   in `cng.sys`. Still unknown: where the symbolic input of the hash comes
+   from, and whether a build of `main` stalls as often under the same load.
+   The second question decides whether steps 2 and 3 caused it. Whether the
+   stall seen on the step 3 build (a kernel driver at
+   `0xfffff880_0133xxxx`) was the same one is *(unverified)*.
+3. **Invalidation of DMA writes.** `cpu_host_memory_rw()` (`exec-memdbg.c:183`)
+   handles the writes of QEMU's devices through `KVM_MEM_RW`. It checks the
+   dirty flags in chunks of `TARGET_PAGE_SIZE` from an address that need not be
+   page aligned, so each chunk can span two pages while only the flags of the
+   first page are checked. When that page holds no code, the write reaches the
+   start of the next page without invalidating the TBs there. `main` has the
+   same loop. The fix is to end the first chunk at the page boundary. It was
+   found in the review of step 3 (`libcpu/docs/bugs-dbg.md`) and is not fixed
+   at `eb9623ea`.
+4. **Step 4.** Landed on 2026-12-11: the 15-byte limit, the import of
+   `translator.c` and `translator.h`, and the conversion of the frontend
+   (10.4). The full testsuite ran on the conversion before the last review
+   fixes, 220 projects with 24 in parallel and the same exclusions as on
+   2026-12-06. 216 passed. Three Windows 7 x64 projects stalled in `cng.sys`
+   (item 2) and were stopped after almost 3 hours. pov-cgc-cadet0 failed
+   because `cgcload` mapped the CGC stack over the vDSO
+   (`docs/bugs-2.md`). Over the 144 projects that also ran on 2026-12-06
+   for at least 20 s, the median ratio of the durations was 1.00. On the
+   final code, the testsuite projects of basic0, basic1, basic13 to basic17,
+   basic19 and pov-cgc-cadet0 passed, 75 in all. The ready snapshots of
+   the four Linux images took 73 to 125 s, as before the step.
+5. **Step 5.** Landed on 2026-12-12 (10.4). `merge.sh` from `v11.1.0` to
+   `v11.1.0` reported every file clean, 31 in libcpu and 67 in libtcg, and
+   `normalize.sh` reproduced each imported file of steps 2 to 4 byte for
+   byte. The testsuite projects of basic0, basic1, basic5, basic10, basic11,
+   basic13, basic14 and basic17 to basic19 passed, 105 of 106. basic18 on
+   Windows 7 x64 stalled in KLEE's expression simplifier, like the stalls of
+   item 2, and was stopped after 40 minutes.
+
+These are known and not planned, because upstream behaves the same way:
+
+- A TB whose second page is not RAM is not cached in the hash table, but the
+  loop still stores it in the jump cache, where later lookups find it.
+  Nothing invalidates it when that memory changes.
+- `tlb_flush_page_by_mmuidx_async_0()` flushes the whole MMU index when the
+  page is inside a large page, but clears the jump cache entries of only the
+  flushed page and the one before it. Jump cache hits do not check the
+  physical address.

@@ -24,6 +24,8 @@
     <RootNamespace>tickler</RootNamespace>
     <ProjectName>tickler</ProjectName>
     <WindowsTargetPlatformVersion>7.0</WindowsTargetPlatformVersion>
+    <!-- v141_xp defaults to the Universal CRT of SDK 10.0.10240.0. Use the SDK version that the other projects pin. -->
+    <TargetUniversalCRTVersion>10.0.19041.0</TargetUniversalCRTVersion>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'" Label="Configuration">

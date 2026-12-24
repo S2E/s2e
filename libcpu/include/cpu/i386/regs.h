@@ -17,9 +17,9 @@
  * License along with this library; if not, see <http://www.gnu.org/licenses/>.
  */
 
-#ifndef _TCG_REGS_H_
+#ifndef S2E_CPU_I386_REGS_H
 
-#define _TCG_REGS_H_
+#define S2E_CPU_I386_REGS_H
 
 #include <fpu/softfloat.h>
 #include <inttypes.h>

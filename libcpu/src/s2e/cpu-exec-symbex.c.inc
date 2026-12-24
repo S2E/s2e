@@ -61,7 +61,7 @@ static bool se_interrupt_window_opened(CPUState *cpu) {
 
     /* A pending CPU_INTERRUPT_DEBUG is handled first, so that a delayed #DB (see
        breakpoint_handler()) does not stay pending while the KVM client runs. */
-    if (env->kvm_request_interrupt_window && (env->mflags & IF_MASK) && !(env->hflags & HF_INHIBIT_IRQ_MASK) &&
+    if (env->kvm_request_interrupt_window && (env->eflags & IF_MASK) && !(env->hflags & HF_INHIBIT_IRQ_MASK) &&
         !cpu_test_interrupt(cpu, CPU_INTERRUPT_DEBUG)) {
         env->kvm_request_interrupt_window = 0;
         return true;
@@ -71,20 +71,30 @@ static bool se_interrupt_window_opened(CPUState *cpu) {
 
 static void dump_regs(CPUX86State *env, int isStart) {
 #if defined(CONFIG_SYMBEX)
-    target_ulong eax, ebx, ecx, edx, esi, edi, ebp, esp;
-    g_sqi.regs.read_concrete(offsetof(CPUX86State, regs[R_EAX]), (uint8_t *) &eax, sizeof(eax));
-    g_sqi.regs.read_concrete(offsetof(CPUX86State, regs[R_EBX]), (uint8_t *) &ebx, sizeof(ebx));
-    g_sqi.regs.read_concrete(offsetof(CPUX86State, regs[R_ECX]), (uint8_t *) &ecx, sizeof(ecx));
-    g_sqi.regs.read_concrete(offsetof(CPUX86State, regs[R_EDX]), (uint8_t *) &edx, sizeof(edx));
-    g_sqi.regs.read_concrete(offsetof(CPUX86State, regs[R_ESI]), (uint8_t *) &esi, sizeof(esi));
-    g_sqi.regs.read_concrete(offsetof(CPUX86State, regs[R_EDI]), (uint8_t *) &edi, sizeof(edi));
-    g_sqi.regs.read_concrete(offsetof(CPUX86State, regs[R_EBP]), (uint8_t *) &ebp, sizeof(ebp));
-    g_sqi.regs.read_concrete(offsetof(CPUX86State, regs[R_ESP]), (uint8_t *) &esp, sizeof(esp));
+    // S2E: read_concrete() would concretize a symbolic register and add a
+    // constraint to the state. The log shows symbolic registers as "symb".
+    static const struct {
+        const char *name;
+        int reg;
+    } gprs[] = {{"eax", R_EAX}, {"ebx", R_EBX}, {"ecx", R_ECX}, {"edx", R_EDX},
+                {"esi", R_ESI}, {"edi", R_EDI}, {"ebp", R_EBP}};
+    target_ulong value;
 
-    fprintf(logfile, "%c cs:eip=%lx:%lx eax=%lx ebx=%lx ecx=%lx edx=%lx esi=%lx edi=%lx ebp=%lx ss:esp=%lx:%lx\n",
-            isStart ? 's' : 'e', (uint64_t) env->segs[R_CS].selector, (uint64_t) env->eip, (uint64_t) eax,
-            (uint64_t) ebx, (uint64_t) ecx, (uint64_t) edx, (uint64_t) esi, (uint64_t) edi, (uint64_t) ebp,
-            (uint64_t) env->segs[R_SS].selector, (uint64_t) esp);
+    fprintf(logfile, "%c cs:eip=%lx:%lx", isStart ? 's' : 'e', (uint64_t) env->segs[R_CS].selector,
+            (uint64_t) env->eip);
+    for (unsigned i = 0; i < sizeof(gprs) / sizeof(gprs[0]); ++i) {
+        if (g_sqi.regs.read_if_concrete(offsetof(CPUX86State, regs[gprs[i].reg]), (uint8_t *) &value, sizeof(value))) {
+            fprintf(logfile, " %s=%lx", gprs[i].name, (uint64_t) value);
+        } else {
+            fprintf(logfile, " %s=symb", gprs[i].name);
+        }
+    }
+    fprintf(logfile, " ss:esp=%lx:", (uint64_t) env->segs[R_SS].selector);
+    if (g_sqi.regs.read_if_concrete(offsetof(CPUX86State, regs[R_ESP]), (uint8_t *) &value, sizeof(value))) {
+        fprintf(logfile, "%lx\n", (uint64_t) value);
+    } else {
+        fprintf(logfile, "symb\n");
+    }
 #else
     fprintf(logfile, "%c cs:eip=%lx:%lx eax=%lx ebx=%lx ecx=%lx edx=%lx esi=%lx edi=%lx ebp=%lx ss:esp=%lx:%lx\n",
             isStart ? 's' : 'e', (uint64_t) env->segs[R_CS].selector, (uint64_t) env->eip, (uint64_t) env->regs[R_EAX],
@@ -106,7 +116,7 @@ static uintptr_t se_tb_exec(CPUState *cpu, TranslationBlock *tb) {
 
     libcpu_log_mask(CPU_LOG_EXEC, "se_tb_exec cs:eip=%#lx:%#lx e=%#lx fl=%lx riw=%d\n",
                     (uint64_t) env->segs[R_CS].selector, (uint64_t) env->eip, (uint64_t) env->eip + tb->size,
-                    (uint64_t) env->mflags, env->kvm_request_interrupt_window);
+                    (uint64_t) env->eflags, env->kvm_request_interrupt_window);
 
     if (libcpu_log_enabled() && libcpu_loglevel_mask(CPU_LOG_EXEC)) {
         dump_regs(env, 1);

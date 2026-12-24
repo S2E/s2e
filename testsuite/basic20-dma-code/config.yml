@@ -1,0 +1,9 @@
+test:
+    description: "Checks that a disk read into a page of translated code invalidates that code"
+
+    targets:
+        - linux32-basic20-dma-code
+        - linux64-basic20-dma-code
+
+    build-options:
+        post-project-generation-script: fix-config.sh

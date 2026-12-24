@@ -80,9 +80,6 @@ typedef uint32_t target_ulong;
 typedef uint64_t target_ulong;
 #endif
 
-// XXX: hack
-#define CC_OP_DYNAMIC 0
-
 extern "C" {
 // TODO: get rid of this global var
 void *tcg_llvm_translator = 0;
@@ -283,6 +280,12 @@ void TCGLLVMTranslator::initializeHelpers() {
     m_qemu_st_helpers[3] = m_module->getFunction("helper_stq_mmu");
     m_qemu_st_helpers[4] = m_module->getFunction("helper_stq_mmu");
 
+    m_qemu_ld16_helper = m_module->getFunction("helper_ld16_mmu");
+    m_qemu_st16_helper = m_module->getFunction("helper_st16_mmu");
+    if (!m_qemu_ld16_helper || !m_qemu_st16_helper) {
+        abort();
+    }
+
     for (int i = 0; i < 5; ++i) {
         if (!m_qemu_ld_helpers[i]) {
             abort();
@@ -396,10 +399,17 @@ void TCGLLVMTranslator::setValue(TCGArg arg, Value *v) {
     int idx = temp_idx(arg_temp(arg));
     assert(idx >= 0 && idx < TCG_MAX_TEMPS);
 
+    const TCGTemp *tmp = &m_tcgContext->temps[idx];
+
+    // A write to the eip global sets the PC, as a store at env_offset_eip
+    // does in generateQemuCpuStore().
+    if (tmp->kind == TEMP_GLOBAL && tmp->mem_offset == m_tcgContext->env_offset_eip &&
+        getValueBits(idx) == TARGET_LONG_BITS) {
+        v = handleSymbolicPcAssignment(v);
+    }
+
     delValue(idx);
     m_values[idx] = v;
-
-    const TCGTemp *tmp = &m_tcgContext->temps[idx];
 
     if (!v->hasName() && !isa<Constant>(v)) {
         if (tmp->kind == TEMP_GLOBAL) {
@@ -527,6 +537,9 @@ void TCGLLVMTranslator::startNewBasicBlock(BasicBlock *bb) {
     bb->insertInto(m_tbFunction);
     m_builder.SetInsertPoint(bb);
 
+    // No carry is live across basic blocks (see the carry ops).
+    m_carry = nullptr;
+
     /* Invalidate all temps */
     for (int i = 0; i < TCG_MAX_TEMPS; ++i) {
         const TCGTemp &temp = m_tcgContext->temps[i];
@@ -584,6 +597,121 @@ void TCGLLVMTranslator::generateQemuCpuStore(const TCGArg *args, unsigned memBit
 
     Value *gep = generateCpuStatePtr(offset, memBits / 8);
     m_builder.CreateStore(m_builder.CreateTrunc(valueToStore, intType(memBits)), gep);
+}
+
+/// @return the i1 value of the TCG condition (a cond b)
+Value *TCGLLVMTranslator::generateCondition(TCGCond cond, Value *a, Value *b) {
+    assert(a->getType() == b->getType());
+
+    switch (cond) {
+        case TCG_COND_NEVER:
+            return m_builder.getFalse();
+        case TCG_COND_ALWAYS:
+            return m_builder.getTrue();
+        case TCG_COND_EQ:
+            return m_builder.CreateICmpEQ(a, b);
+        case TCG_COND_NE:
+            return m_builder.CreateICmpNE(a, b);
+        case TCG_COND_LT:
+            return m_builder.CreateICmpSLT(a, b);
+        case TCG_COND_GE:
+            return m_builder.CreateICmpSGE(a, b);
+        case TCG_COND_LE:
+            return m_builder.CreateICmpSLE(a, b);
+        case TCG_COND_GT:
+            return m_builder.CreateICmpSGT(a, b);
+        case TCG_COND_LTU:
+            return m_builder.CreateICmpULT(a, b);
+        case TCG_COND_GEU:
+            return m_builder.CreateICmpUGE(a, b);
+        case TCG_COND_LEU:
+            return m_builder.CreateICmpULE(a, b);
+        case TCG_COND_GTU:
+            return m_builder.CreateICmpUGT(a, b);
+        case TCG_COND_TSTEQ:
+            return m_builder.CreateICmpEQ(m_builder.CreateAnd(a, b), Constant::getNullValue(a->getType()));
+        case TCG_COND_TSTNE:
+            return m_builder.CreateICmpNE(m_builder.CreateAnd(a, b), Constant::getNullValue(a->getType()));
+        default:
+            tcg_abort();
+    }
+}
+
+/// Counts the bits that are set in @p x with additions and masks. KLEE lowers
+/// llvm.ctpop in the bitcode library, but not in the functions of translation
+/// blocks (see the KFunction constructor).
+Value *TCGLLVMTranslator::generateCtpop(Value *x) {
+    unsigned bits = x->getType()->getIntegerBitWidth();
+    auto mask = [&](uint64_t m) { return ConstantInt::get(x->getType(), APInt(64, m).trunc(bits)); };
+
+    // Sum adjacent groups of 1, 2 and 4 bits. Each byte then holds the
+    // number of bits that were set in it.
+    x = m_builder.CreateSub(x, m_builder.CreateAnd(m_builder.CreateLShr(x, 1), mask(0x5555555555555555ull)));
+    x = m_builder.CreateAdd(m_builder.CreateAnd(x, mask(0x3333333333333333ull)),
+                            m_builder.CreateAnd(m_builder.CreateLShr(x, 2), mask(0x3333333333333333ull)));
+    x = m_builder.CreateAnd(m_builder.CreateAdd(x, m_builder.CreateLShr(x, 4)), mask(0x0f0f0f0f0f0f0f0full));
+
+    // Add the bytes together. The result fits in the low byte.
+    for (unsigned shift = 8; shift < bits; shift *= 2) {
+        x = m_builder.CreateAdd(x, m_builder.CreateLShr(x, shift));
+    }
+    return m_builder.CreateAnd(x, mask(0x7f));
+}
+
+/// @return the result of clz (count leading zeros) or ctz (count trailing
+/// zeros) on @p x, or @p zeroValue when @p x is 0.
+Value *TCGLLVMTranslator::generateCountZeros(bool leading, Value *x, Value *zeroValue) {
+    unsigned bits = x->getType()->getIntegerBitWidth();
+    Value *ones;
+    if (leading) {
+        // Set all the bits below the most significant set bit. The number of
+        // bits that remain clear is the count of leading zeros.
+        ones = x;
+        for (unsigned shift = 1; shift < bits; shift *= 2) {
+            ones = m_builder.CreateOr(ones, m_builder.CreateLShr(ones, shift));
+        }
+        ones = m_builder.CreateNot(ones);
+    } else {
+        // Keep only the bits below the least significant set bit.
+        ones = m_builder.CreateAnd(m_builder.CreateNot(x), m_builder.CreateSub(x, ConstantInt::get(x->getType(), 1)));
+    }
+
+    Value *isZero = m_builder.CreateICmpEQ(x, Constant::getNullValue(x->getType()));
+    return m_builder.CreateSelect(isZero, zeroValue, generateCtpop(ones));
+}
+
+/// Computes a + b + carryIn and sets m_carry to the carry out of the
+/// addition. @p carryIn is an i1 value or nullptr for no carry in.
+Value *TCGLLVMTranslator::generateAddWithCarry(Value *a, Value *b, Value *carryIn) {
+    Value *sum = m_builder.CreateAdd(a, b);
+    Value *carry = m_builder.CreateICmpULT(sum, a);
+    if (carryIn) {
+        Value *sum2 = m_builder.CreateAdd(sum, m_builder.CreateZExt(carryIn, a->getType()));
+        carry = m_builder.CreateOr(carry, m_builder.CreateICmpULT(sum2, sum));
+        sum = sum2;
+    }
+    m_carry = carry;
+    return sum;
+}
+
+/// Computes a - b - borrowIn and sets m_carry to the borrow out of the
+/// subtraction. @p borrowIn is an i1 value or nullptr for no borrow in.
+Value *TCGLLVMTranslator::generateSubWithBorrow(Value *a, Value *b, Value *borrowIn) {
+    Value *diff = m_builder.CreateSub(a, b);
+    Value *borrow = m_builder.CreateICmpULT(a, b);
+    if (borrowIn) {
+        Value *in = m_builder.CreateZExt(borrowIn, a->getType());
+        borrow = m_builder.CreateOr(borrow, m_builder.CreateICmpULT(diff, in));
+        diff = m_builder.CreateSub(diff, in);
+    }
+    m_carry = borrow;
+    return diff;
+}
+
+/// @return the carry that the previous carry-out operation produced
+Value *TCGLLVMTranslator::getCarry() {
+    assert(m_carry && "carry-in without a carry-out");
+    return m_carry;
 }
 
 Value *TCGLLVMTranslator::generateQemuMemOp(bool ld, Value *value, Value *addr, int mem_index, int bits) {
@@ -652,6 +780,40 @@ Value *TCGLLVMTranslator::generateQemuMemOp(bool ld, Value *value, Value *addr, 
 #endif // CONFIG_SOFTMMU
 }
 
+/// Generates a 16-byte guest memory access, as qemu_ld2 and qemu_st2 do.
+///
+/// @param lo the low 64 bits of the value to store; unused for loads
+/// @param hi the high 64 bits of the value to store; unused for loads
+/// @param oi the memory operation and MMU index of the access
+/// @return the {i64, i64} structure that helper_ld16_mmu() returns, low half
+/// first, or nullptr for stores
+Value *TCGLLVMTranslator::generateQemuMemOp128(bool ld, Value *lo, Value *hi, Value *addr, MemOpIdx oi) {
+    assert(addr->getType() == intType(TARGET_LONG_BITS));
+    assert((get_memop(oi) & MO_SIZE) == MO_128);
+
+#if defined(CONFIG_SOFTMMU) && defined(CONFIG_SYMBEX)
+    // helper_ld16_mmu(env, addr, oi, retaddr) and
+    // helper_st16_mmu(env, addr, val, oi, retaddr), where val is an Int128
+    // that the bitcode passes as two 64-bit arguments, low half first.
+    Function *helper = ld ? m_qemu_ld16_helper : m_qemu_st16_helper;
+    FunctionType *helperType = helper->getFunctionType();
+    unsigned oiIndex = ld ? 2 : 4;
+
+    addr = m_builder.CreateZExt(addr, helperType->getParamType(1));
+    auto oiValue = ConstantInt::get(helperType->getParamType(oiIndex), oi);
+    auto retAddr = Constant::getNullValue(helperType->getParamType(oiIndex + 1));
+
+    if (ld) {
+        return attachCurrentPc(m_builder.CreateCall(helper, {m_cpuState, addr, oiValue, retAddr}));
+    }
+
+    attachCurrentPc(m_builder.CreateCall(helper, {m_cpuState, addr, lo, hi, oiValue, retAddr}));
+    return nullptr;
+#else
+    abort();
+#endif
+}
+
 int TCGLLVMTranslator::generateOperation(const TCGOp *op) {
     Value *v = NULL;
     const TCGOpDef &def = tcg_op_defs[op->opc];
@@ -682,14 +844,18 @@ int TCGLLVMTranslator::generateOperation(const TCGOp *op) {
                 argTypes.push_back(v->getType());
             }
 
-            assert(nb_oargs == 0 || nb_oargs == 1);
+            assert(nb_oargs >= 0 && nb_oargs <= 2);
 
             Type *retType;
             if (nb_oargs == 0) {
                 retType = Type::getVoidTy(getContext());
-            } else {
+            } else if (nb_oargs == 1) {
                 int retIdx = temp_idx(arg_temp(op->args[0]));
                 retType = wordType(getValueBits(retIdx));
+            } else {
+                // An Int128 result, which clang returns as {i64, i64}
+                Type *i64 = intType(64);
+                retType = StructType::get(getContext(), {i64, i64});
             }
 
             auto helperAddress = tcg_call_func(op);
@@ -744,6 +910,11 @@ int TCGLLVMTranslator::generateOperation(const TCGOp *op) {
 
             if (nb_oargs == 1) {
                 setValue(op->args[0], result);
+            } else if (nb_oargs == 2) {
+                // TCG splits an Int128 result into two outputs, the low half
+                // first (TCG_CALL_RET_NORMAL on a little endian host).
+                setValue(op->args[0], m_builder.CreateExtractValue(result, 0));
+                setValue(op->args[1], m_builder.CreateExtractValue(result, 1));
             }
         } break;
 
@@ -752,58 +923,29 @@ int TCGLLVMTranslator::generateOperation(const TCGOp *op) {
             startNewBasicBlock();
             break;
 
-#define __OP_BRCOND_C(tcg_cond, cond)                                                 \
-    case tcg_cond:                                                                    \
-        v = m_builder.CreateICmp##cond(getValue(op->args[0]), getValue(op->args[1])); \
-        break;
-
-#define __OP_BRCOND(opc_name, bits)                                \
-    case opc_name: {                                               \
-        assert(getValue(op->args[0])->getType() == intType(bits)); \
-        assert(getValue(op->args[1])->getType() == intType(bits)); \
-        switch (op->args[2]) {                                     \
-            __OP_BRCOND_C(TCG_COND_EQ, EQ)                         \
-            __OP_BRCOND_C(TCG_COND_NE, NE)                         \
-            __OP_BRCOND_C(TCG_COND_LT, SLT)                        \
-            __OP_BRCOND_C(TCG_COND_GE, SGE)                        \
-            __OP_BRCOND_C(TCG_COND_LE, SLE)                        \
-            __OP_BRCOND_C(TCG_COND_GT, SGT)                        \
-            __OP_BRCOND_C(TCG_COND_LTU, ULT)                       \
-            __OP_BRCOND_C(TCG_COND_GEU, UGE)                       \
-            __OP_BRCOND_C(TCG_COND_LEU, ULE)                       \
-            __OP_BRCOND_C(TCG_COND_GTU, UGT)                       \
-            default:                                               \
-                tcg_abort();                                       \
-        }                                                          \
-        BasicBlock *bb = BasicBlock::Create(getContext());         \
-        m_builder.CreateCondBr(v, getLabel(op->args[3]), bb);      \
-        startNewBasicBlock(bb);                                    \
-    } break;
-
         case INDEX_op_brcond: {
-            // Generic brcond - determine bits from operand types
-            assert(getValue(op->args[0])->getType() == getValue(op->args[1])->getType());
-            switch (op->args[2]) {
-                __OP_BRCOND_C(TCG_COND_EQ, EQ)
-                __OP_BRCOND_C(TCG_COND_NE, NE)
-                __OP_BRCOND_C(TCG_COND_LT, SLT)
-                __OP_BRCOND_C(TCG_COND_GE, SGE)
-                __OP_BRCOND_C(TCG_COND_LE, SLE)
-                __OP_BRCOND_C(TCG_COND_GT, SGT)
-                __OP_BRCOND_C(TCG_COND_LTU, ULT)
-                __OP_BRCOND_C(TCG_COND_GEU, UGE)
-                __OP_BRCOND_C(TCG_COND_LEU, ULE)
-                __OP_BRCOND_C(TCG_COND_GTU, UGT)
-                default:
-                    tcg_abort();
-            }
+            Value *cond = generateCondition((TCGCond) op->args[2], getValue(op->args[0]), getValue(op->args[1]));
             BasicBlock *bb = BasicBlock::Create(getContext());
-            m_builder.CreateCondBr(v, getLabel(op->args[3]), bb);
+            m_builder.CreateCondBr(cond, getLabel(op->args[3]), bb);
             startNewBasicBlock(bb);
         } break;
 
-#undef __OP_BRCOND_C
-#undef __OP_BRCOND
+        case INDEX_op_setcond: {
+            Value *cond = generateCondition((TCGCond) op->args[3], getValue(op->args[1]), getValue(op->args[2]));
+            setValue(op->args[0], m_builder.CreateZExt(cond, getValue(op->args[1])->getType()));
+        } break;
+
+        case INDEX_op_negsetcond: {
+            Value *cond = generateCondition((TCGCond) op->args[3], getValue(op->args[1]), getValue(op->args[2]));
+            setValue(op->args[0], m_builder.CreateSExt(cond, getValue(op->args[1])->getType()));
+        } break;
+
+        case INDEX_op_movcond: {
+            // A select does not fork the state in KLEE when the condition is
+            // symbolic, as a branch would.
+            Value *cond = generateCondition((TCGCond) op->args[5], getValue(op->args[1]), getValue(op->args[2]));
+            setValue(op->args[0], m_builder.CreateSelect(cond, getValue(op->args[3]), getValue(op->args[4])));
+        } break;
 
         case INDEX_op_set_label: {
             assert(getLabel(op->args[0])->getParent() == 0);
@@ -1032,6 +1174,17 @@ int TCGLLVMTranslator::generateOperation(const TCGOp *op) {
             setValue(op->args[0], v);
         } break;
 
+        case INDEX_op_qemu_ld2: {
+            Value *v = generateQemuMemOp128(true, nullptr, nullptr, getValue(op->args[2]), op->args[3]);
+            setValue(op->args[0], m_builder.CreateExtractValue(v, 0));
+            setValue(op->args[1], m_builder.CreateExtractValue(v, 1));
+        } break;
+
+        case INDEX_op_qemu_st2: {
+            generateQemuMemOp128(false, getValue(op->args[0]), getValue(op->args[1]), getValue(op->args[2]),
+                                 op->args[3]);
+        } break;
+
         case INDEX_op_exit_tb: {
             m_builder.CreateRet(ConstantInt::get(wordType(), op->args[0]));
         } break;
@@ -1140,6 +1293,127 @@ int TCGLLVMTranslator::generateOperation(const TCGOp *op) {
             ret = m_builder.CreateAnd(arg1, APInt(bits, ~(mask << ofs)));
             ret = m_builder.CreateOr(ret, t1);
             setValue(op->args[0], ret);
+        } break;
+
+        case INDEX_op_andc: {
+            Value *b = getValue(op->args[2]);
+            setValue(op->args[0], m_builder.CreateAnd(getValue(op->args[1]), m_builder.CreateNot(b)));
+        } break;
+
+        case INDEX_op_orc: {
+            Value *b = getValue(op->args[2]);
+            setValue(op->args[0], m_builder.CreateOr(getValue(op->args[1]), m_builder.CreateNot(b)));
+        } break;
+
+        case INDEX_op_eqv: {
+            setValue(op->args[0],
+                     m_builder.CreateNot(m_builder.CreateXor(getValue(op->args[1]), getValue(op->args[2]))));
+        } break;
+
+        case INDEX_op_nand: {
+            setValue(op->args[0],
+                     m_builder.CreateNot(m_builder.CreateAnd(getValue(op->args[1]), getValue(op->args[2]))));
+        } break;
+
+        case INDEX_op_nor: {
+            setValue(op->args[0],
+                     m_builder.CreateNot(m_builder.CreateOr(getValue(op->args[1]), getValue(op->args[2]))));
+        } break;
+
+        case INDEX_op_mulu2:
+        case INDEX_op_muls2:
+        case INDEX_op_muluh:
+        case INDEX_op_mulsh: {
+            // The double-width product. mulu2 and muls2 return both halves,
+            // muluh and mulsh only the high half.
+            bool isSigned = op->opc == INDEX_op_muls2 || op->opc == INDEX_op_mulsh;
+            bool bothHalves = op->opc == INDEX_op_mulu2 || op->opc == INDEX_op_muls2;
+            unsigned firstInput = bothHalves ? 2 : 1;
+            Value *a = getValue(op->args[firstInput]);
+            Value *b = getValue(op->args[firstInput + 1]);
+            unsigned bits = a->getType()->getIntegerBitWidth();
+            Type *wide = intType(bits * 2);
+
+            a = isSigned ? m_builder.CreateSExt(a, wide) : m_builder.CreateZExt(a, wide);
+            b = isSigned ? m_builder.CreateSExt(b, wide) : m_builder.CreateZExt(b, wide);
+            Value *product = m_builder.CreateMul(a, b);
+            Value *high = m_builder.CreateTrunc(m_builder.CreateLShr(product, bits), intType(bits));
+
+            if (bothHalves) {
+                setValue(op->args[0], m_builder.CreateTrunc(product, intType(bits)));
+                setValue(op->args[1], high);
+            } else {
+                setValue(op->args[0], high);
+            }
+        } break;
+
+        case INDEX_op_extract2: {
+            // The low bits of the result come from args[1] and the high bits
+            // from args[2].
+            Value *low = getValue(op->args[1]);
+            Value *high = getValue(op->args[2]);
+            unsigned bits = low->getType()->getIntegerBitWidth();
+            unsigned pos = op->args[3];
+            assert(pos > 0 && pos < bits);
+            setValue(op->args[0],
+                     m_builder.CreateOr(m_builder.CreateLShr(low, pos), m_builder.CreateShl(high, bits - pos)));
+        } break;
+
+        case INDEX_op_extrh_i64_i32: {
+            setValue(op->args[0], m_builder.CreateTrunc(m_builder.CreateLShr(getValue(op->args[1]), 32), intType(32)));
+        } break;
+
+        case INDEX_op_ctpop: {
+            setValue(op->args[0], generateCtpop(getValue(op->args[1])));
+        } break;
+
+        case INDEX_op_clz:
+        case INDEX_op_ctz: {
+            bool leading = op->opc == INDEX_op_clz;
+            setValue(op->args[0], generateCountZeros(leading, getValue(op->args[1]), getValue(op->args[2])));
+        } break;
+
+        // The carry ops pass the carry from one op to the next. TCG checks
+        // that no carry is live at the end of a basic block, across a call or
+        // at the start of a guest instruction, so an SSA value can hold it.
+        case INDEX_op_addco: {
+            setValue(op->args[0], generateAddWithCarry(getValue(op->args[1]), getValue(op->args[2]), nullptr));
+        } break;
+
+        case INDEX_op_addcio: {
+            Value *carryIn = getCarry();
+            setValue(op->args[0], generateAddWithCarry(getValue(op->args[1]), getValue(op->args[2]), carryIn));
+        } break;
+
+        case INDEX_op_addc1o: {
+            setValue(op->args[0],
+                     generateAddWithCarry(getValue(op->args[1]), getValue(op->args[2]), m_builder.getTrue()));
+        } break;
+
+        case INDEX_op_addci: {
+            Value *carryIn = getCarry();
+            setValue(op->args[0], generateAddWithCarry(getValue(op->args[1]), getValue(op->args[2]), carryIn));
+            m_carry = nullptr;
+        } break;
+
+        case INDEX_op_subbo: {
+            setValue(op->args[0], generateSubWithBorrow(getValue(op->args[1]), getValue(op->args[2]), nullptr));
+        } break;
+
+        case INDEX_op_subbio: {
+            Value *borrowIn = getCarry();
+            setValue(op->args[0], generateSubWithBorrow(getValue(op->args[1]), getValue(op->args[2]), borrowIn));
+        } break;
+
+        case INDEX_op_subb1o: {
+            setValue(op->args[0],
+                     generateSubWithBorrow(getValue(op->args[1]), getValue(op->args[2]), m_builder.getTrue()));
+        } break;
+
+        case INDEX_op_subbi: {
+            Value *borrowIn = getCarry();
+            setValue(op->args[0], generateSubWithBorrow(getValue(op->args[1]), getValue(op->args[2]), borrowIn));
+            m_carry = nullptr;
         } break;
 
         case INDEX_op_mb:
@@ -1304,6 +1578,7 @@ Function *TCGLLVMTranslator::generateCode(TCGContext *s, TranslationBlock *tb) {
     m_tbFunction = createTbFunction(name);
     m_tbFunction->addFnAttr(Attribute::AlwaysInline);
     m_abortBB = nullptr;
+    m_carry = nullptr;
 
     BasicBlock *basicBlock = BasicBlock::Create(getContext(), "entry", m_tbFunction);
     m_builder.SetInsertPoint(basicBlock);
@@ -1343,7 +1618,7 @@ Function *TCGLLVMTranslator::generateCode(TCGContext *s, TranslationBlock *tb) {
                 args[2] = m_tcgContext->env_offset_eip;
                 generateQemuCpuStore(args, m_tcgContext->env_sizeof_eip * 8, valueToStore);
 
-                if (cc_op != CC_OP_DYNAMIC) {
+                if (cc_op != m_tcgContext->cc_op_dynamic) {
                     args[0] = 0; // Unused
                     args[1] = temp_arg(&m_tcgContext->temps[0]);
                     args[2] = m_tcgContext->env_offset_ccop;

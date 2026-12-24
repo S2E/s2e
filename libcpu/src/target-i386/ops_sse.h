@@ -1308,30 +1308,36 @@ void glue(helper_palignr, SUFFIX)(Reg *d, Reg *s, int32_t shift) {
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Warray-bounds"
 #if SHIFT == 1
-#define SSE_HELPER_V(name, elem, num, F)                                                                        \
-    void glue(name, SUFFIX)(Reg * d, Reg * s) {                                                                 \
-        W_D(d, elem(0), F(R_D(d, elem(0)), R_S(s, elem(0)), RR_cpu(env, xmm_regs[0].elem(0))));                 \
-        W_D(d, elem(1), F(R_D(d, elem(1)), R_S(s, elem(1)), RR_cpu(env, xmm_regs[0].elem(1))));                 \
-        if (num > 2) {                                                                                          \
-            W_D(d, elem(2), F(R_D(d, elem(2)), R_S(s, elem(2)), RR_cpu(env, xmm_regs[0].elem(2))));             \
-            W_D(d, elem(3), F(R_D(d, elem(3)), R_S(s, elem(3)), RR_cpu(env, xmm_regs[0].elem(3))));             \
-            if (num > 4) {                                                                                      \
-                W_D(d, elem(4), F(R_D(d, elem(4)), R_S(s, elem(4)), RR_cpu(env, xmm_regs[0].elem(4))));         \
-                W_D(d, elem(5), F(R_D(d, elem(5)), R_S(s, elem(5)), RR_cpu(env, xmm_regs[0].elem(5))));         \
-                W_D(d, elem(6), F(R_D(d, elem(6)), R_S(s, elem(6)), RR_cpu(env, xmm_regs[0].elem(6))));         \
-                W_D(d, elem(7), F(R_D(d, elem(7)), R_S(s, elem(7)), RR_cpu(env, xmm_regs[0].elem(7))));         \
-                if (num > 8) {                                                                                  \
-                    W_D(d, elem(8), F(R_D(d, elem(8)), R_S(s, elem(8)), RR_cpu(env, xmm_regs[0].elem(8))));     \
-                    W_D(d, elem(9), F(R_D(d, elem(9)), R_S(s, elem(9)), RR_cpu(env, xmm_regs[0].elem(9))));     \
-                    W_D(d, elem(10), F(R_D(d, elem(10)), R_S(s, elem(10)), RR_cpu(env, xmm_regs[0].elem(10)))); \
-                    W_D(d, elem(11), F(R_D(d, elem(11)), R_S(s, elem(11)), RR_cpu(env, xmm_regs[0].elem(11)))); \
-                    W_D(d, elem(12), F(R_D(d, elem(12)), R_S(s, elem(12)), RR_cpu(env, xmm_regs[0].elem(12)))); \
-                    W_D(d, elem(13), F(R_D(d, elem(13)), R_S(s, elem(13)), RR_cpu(env, xmm_regs[0].elem(13)))); \
-                    W_D(d, elem(14), F(R_D(d, elem(14)), R_S(s, elem(14)), RR_cpu(env, xmm_regs[0].elem(14)))); \
-                    W_D(d, elem(15), F(R_D(d, elem(15)), R_S(s, elem(15)), RR_cpu(env, xmm_regs[0].elem(15)))); \
-                }                                                                                               \
-            }                                                                                                   \
-        }                                                                                                       \
+#define SSE_HELPER_V(name, elem, num, F)                                                                             \
+    void glue(name, SUFFIX)(Reg * d, Reg * s) {                                                                      \
+        W_D(d, elem(0), F(R_D(d, elem(0)), R_S(s, elem(0)), RR_cpu(env, xmm_regs[0].ZMM_X(0).elem(0))));             \
+        W_D(d, elem(1), F(R_D(d, elem(1)), R_S(s, elem(1)), RR_cpu(env, xmm_regs[0].ZMM_X(0).elem(1))));             \
+        if (num > 2) {                                                                                               \
+            W_D(d, elem(2), F(R_D(d, elem(2)), R_S(s, elem(2)), RR_cpu(env, xmm_regs[0].ZMM_X(0).elem(2))));         \
+            W_D(d, elem(3), F(R_D(d, elem(3)), R_S(s, elem(3)), RR_cpu(env, xmm_regs[0].ZMM_X(0).elem(3))));         \
+            if (num > 4) {                                                                                           \
+                W_D(d, elem(4), F(R_D(d, elem(4)), R_S(s, elem(4)), RR_cpu(env, xmm_regs[0].ZMM_X(0).elem(4))));     \
+                W_D(d, elem(5), F(R_D(d, elem(5)), R_S(s, elem(5)), RR_cpu(env, xmm_regs[0].ZMM_X(0).elem(5))));     \
+                W_D(d, elem(6), F(R_D(d, elem(6)), R_S(s, elem(6)), RR_cpu(env, xmm_regs[0].ZMM_X(0).elem(6))));     \
+                W_D(d, elem(7), F(R_D(d, elem(7)), R_S(s, elem(7)), RR_cpu(env, xmm_regs[0].ZMM_X(0).elem(7))));     \
+                if (num > 8) {                                                                                       \
+                    W_D(d, elem(8), F(R_D(d, elem(8)), R_S(s, elem(8)), RR_cpu(env, xmm_regs[0].ZMM_X(0).elem(8)))); \
+                    W_D(d, elem(9), F(R_D(d, elem(9)), R_S(s, elem(9)), RR_cpu(env, xmm_regs[0].ZMM_X(0).elem(9)))); \
+                    W_D(d, elem(10),                                                                                 \
+                        F(R_D(d, elem(10)), R_S(s, elem(10)), RR_cpu(env, xmm_regs[0].ZMM_X(0).elem(10))));          \
+                    W_D(d, elem(11),                                                                                 \
+                        F(R_D(d, elem(11)), R_S(s, elem(11)), RR_cpu(env, xmm_regs[0].ZMM_X(0).elem(11))));          \
+                    W_D(d, elem(12),                                                                                 \
+                        F(R_D(d, elem(12)), R_S(s, elem(12)), RR_cpu(env, xmm_regs[0].ZMM_X(0).elem(12))));          \
+                    W_D(d, elem(13),                                                                                 \
+                        F(R_D(d, elem(13)), R_S(s, elem(13)), RR_cpu(env, xmm_regs[0].ZMM_X(0).elem(13))));          \
+                    W_D(d, elem(14),                                                                                 \
+                        F(R_D(d, elem(14)), R_S(s, elem(14)), RR_cpu(env, xmm_regs[0].ZMM_X(0).elem(14))));          \
+                    W_D(d, elem(15),                                                                                 \
+                        F(R_D(d, elem(15)), R_S(s, elem(15)), RR_cpu(env, xmm_regs[0].ZMM_X(0).elem(15))));          \
+                }                                                                                                    \
+            }                                                                                                        \
+        }                                                                                                            \
     }
 
 #define SSE_HELPER_I(name, elem, num, F)                                                        \

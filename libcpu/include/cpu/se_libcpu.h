@@ -39,7 +39,12 @@ struct CPUX86State;
 typedef uintptr_t (*se_libcpu_tb_exec_t)(struct CPUX86State *env1, struct TranslationBlock *tb);
 typedef void (*se_do_interrupt_all_t)(int intno, int is_int, int error_code, uintptr_t next_eip, int is_hw);
 
+/* Functions of the i386 helpers that libs2e and libs2ecore call directly. They
+   are not part of the helper list. */
 void se_do_interrupt_all(int intno, int is_int, int error_code, target_ulong next_eip, int is_hw);
+uint64_t helper_set_cc_op_eflags(void);
+void helper_wrmsr_v(target_ulong index, uint64_t val);
+uint64_t helper_rdmsr_v(uint64_t index);
 
 #define MEM_TRACE_FLAG_IO      1
 #define MEM_TRACE_FLAG_WRITE   2
@@ -108,6 +113,8 @@ struct se_libcpu_interface_t {
     /* Register access */
     struct regs {
         void (*read_concrete)(unsigned offset, uint8_t *buf, unsigned size);
+        /* Reads the register without concretizing it. Returns 0 if a byte is symbolic. */
+        int (*read_if_concrete)(unsigned offset, uint8_t *buf, unsigned size);
         void (*write_concrete)(unsigned offset, uint8_t *buf, unsigned size);
         void (*set_cc_op_eflags)(struct CPUX86State *state);
     } regs;
@@ -176,6 +183,7 @@ struct se_libcpu_interface_t {
         void (*on_page_directory_change)(uint64_t previous, uint64_t current);
         void (*on_page_fault)(uint64_t addr, int is_write, void *retaddr);
         void (*on_tlb_miss)(uint64_t addr, int is_write, void *retaddr);
+        void (*on_exception)(unsigned intno);
 
         void (*after_memory_access)(uint64_t vaddr, uint64_t value, unsigned size, unsigned flags, uintptr_t retaddr);
 
@@ -189,29 +197,29 @@ struct se_libcpu_interface_t {
         void (*on_translate_soft_interrupt_start)(void *context, struct TranslationBlock *tb, uint64_t pc,
                                                   unsigned vector);
 
-        /** Called by cpu_gen_code() at the beginning of translation process */
+        /** Called by the translator at the beginning of translation process */
         void (*on_translate_block_start)(void *context, struct TranslationBlock *tb, uint64_t pc);
 
-        /** Called by cpu_gen_code() before the execution would leave the tb.
+        /** Called by the translator before the execution would leave the tb.
             staticTarget is 1 when the target pc at the end of the tb is known */
         void (*on_translate_block_end)(struct TranslationBlock *tb, uint64_t insPc, int staticTarget,
                                        uint64_t targetPc);
 
-        /** Called when gen_intermediate_code_internal() returns */
+        /** Called when the translator has translated the whole TB */
         void (*on_translate_block_complete)(struct TranslationBlock *tb, uint64_t pc);
 
-        /** Called by cpu_gen_code() before translation of each instruction */
+        /** Called by the translator before translation of each instruction */
         void (*on_translate_instruction_start)(void *context, struct TranslationBlock *tb, uint64_t pc);
 
-        /** Called by cpu_gen_code() after translation of certain special types of instructions */
+        /** Called by the translator after translation of certain special types of instructions */
         void (*on_translate_special_instruction_end)(void *context, struct TranslationBlock *tb, uint64_t pc,
                                                      enum special_instruction_t type,
                                                      const struct special_instruction_data_t *data, int update_pc);
 
-        /** Called by cpu_gen_code() after translation of each instruction */
+        /** Called by the translator after translation of each instruction */
         void (*on_translate_instruction_end)(void *context, struct TranslationBlock *tb, uint64_t pc, uint64_t nextpc);
 
-        /** Called by cpu_gen_code() before translation of each jump instruction */
+        /** Called by the translator before translation of each jump instruction */
         void (*on_translate_jump_start)(void *context, struct TranslationBlock *tb, uint64_t pc, int jump_type);
 
         void (*on_translate_indirect_cti_start)(void *context, struct TranslationBlock *tb, uint64_t pc, int rm, int op,

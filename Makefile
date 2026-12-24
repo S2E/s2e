@@ -122,6 +122,30 @@ install: all-release stamps/libs2e-release-install stamps/tools-release-install 
 install-debug: all-debug stamps/libs2e-debug-install stamps/tools-debug-install \
     stamps/libvmi-debug-install
 
+# Runs the KLEE unit tests and check-tcg-llvm. check-tcg-llvm runs translation
+# blocks as host code and through the LLVM translator, and compares the results.
+# libtcg builds it only for the s2e and s2e_sp targets. Each check-tcg-llvm runs
+# once with no optional host CPU features and once with the features of the
+# build machine. A missing test binary fails the target.
+define RUN_TESTS
+	set -e;                                                                  \
+	for t in $(S2E_BUILD)/klee-$(1)/unittests/*Test; do                      \
+	    echo "Running $$t"; $$t;                                             \
+	done;                                                                    \
+	for t in $(S2E_BUILD)/libs2e-$(1)/*/libtcg/src/check-tcg-llvm; do        \
+	    echo "Running $$t"; $$t;                                             \
+	    echo "Running $$t --host-features"; $$t --host-features;             \
+	done
+endef
+
+check: check-release
+
+check-release: all-release
+	$(call RUN_TESTS,release)
+
+check-debug: all-debug
+	$(call RUN_TESTS,debug)
+
 # From https://stackoverflow.com/questions/4219255/how-do-you-get-the-list-of-targets-in-a-makefile
 list:
 	@$(MAKE) -pRrq -f $(lastword $(MAKEFILE_LIST)) : 2>/dev/null |                                  \
@@ -129,6 +153,7 @@ list:
 		sort | egrep -v -e '^[^[:alnum:]]' -e '^$@$$' | xargs
 
 .PHONY: all all-debug all-release
+.PHONY: check check-debug check-release
 .PHONY: clean distclean guestclean
 .PHONY: list
 

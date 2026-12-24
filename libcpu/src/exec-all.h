@@ -28,12 +28,6 @@
 
 #include <cpu/tb.h>
 
-/* is_jmp field values */
-#define DISAS_NEXT    0 /* next instruction can be analyzed */
-#define DISAS_JUMP    1 /* only pc was modified dynamically */
-#define DISAS_UPDATE  2 /* cpu state was modified dynamically */
-#define DISAS_TB_JUMP 3 /* only pc was modified statically */
-
 #define OPC_BUF_SIZE 640
 
 #define OPC_MAX_SIZE (OPC_BUF_SIZE - MAX_OP_PER_INSTR)
@@ -45,8 +39,6 @@
 #define TCG_MAX_OP_SIZE 192
 
 #define OPPARAM_BUF_SIZE (OPC_BUF_SIZE * MAX_OPC_PARAM)
-
-void gen_intermediate_code(CPUArchState *env, struct TranslationBlock *tb, int max_insns);
 
 void tcg_exec_cpu_init(CPUState *cpu);
 void cpu_exec_init(CPUArchState *env);

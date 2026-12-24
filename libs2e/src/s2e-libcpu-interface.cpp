@@ -67,6 +67,7 @@ void init_s2e_libcpu_interface(struct se_libcpu_interface_t *sqi) {
     sqi->tlb.update_tlb_entry = s2e_update_tlb_entry;
 
     sqi->regs.read_concrete = s2e_read_register_concrete;
+    sqi->regs.read_if_concrete = s2e_read_register_if_concrete;
     sqi->regs.write_concrete = s2e_write_register_concrete;
     sqi->regs.set_cc_op_eflags = s2e_set_cc_op_eflags;
 
@@ -117,6 +118,7 @@ void init_s2e_libcpu_interface(struct se_libcpu_interface_t *sqi) {
     sqi->events.on_page_directory_change = s2e_on_page_directory_change;
     sqi->events.on_page_fault = s2e_on_page_fault;
     sqi->events.on_tlb_miss = s2e_on_tlb_miss;
+    sqi->events.on_exception = s2e_on_exception;
     sqi->events.after_memory_access = s2e_after_memory_access;
     sqi->events.trace_port_access = s2e_trace_port_access;
     sqi->events.tcg_execution_handler = helper_s2e_tcg_execution_handler;

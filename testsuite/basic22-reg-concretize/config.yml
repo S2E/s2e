@@ -1,0 +1,8 @@
+test:
+    description: "Checks that concretizing a register from native code keeps its value and reports its name"
+
+    targets:
+        - linux64-basic22-reg-concretize
+
+    build-options:
+        post-project-generation-script: fix-config.sh

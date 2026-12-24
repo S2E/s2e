@@ -75,6 +75,12 @@ static ref<ConstantExpr> handleForkAndConcretizeNative(Executor *executor, Execu
 
 static void traceAccess(Executor *executor, ExecutionState *state, klee::KInstruction *target, const ref<Expr> &address,
                         const ref<Expr> &value, unsigned size, unsigned flags) {
+    // The memory events carry values of at most 64 bits. 16-byte accesses
+    // are not reported, as in se_do_ld16_mmu() and se_do_st16_mmu().
+    if (size > 8) {
+        return;
+    }
+
     auto corePlugin = g_s2e->getCorePlugin();
     if (corePlugin->onAfterSymbolicDataMemoryAccess.empty() && corePlugin->onConcreteDataMemoryAccess.empty()) {
         return;
@@ -93,6 +99,20 @@ static void traceAccess(Executor *executor, ExecutionState *state, klee::KInstru
 /// only take concrete values.
 static ref<Expr> accessMmio(S2EExecutionState *state, CPUArchState *env, target_ulong addr, const ref<Expr> &value,
                             MemOpIdx oi, bool isWrite, unsigned size) {
+    if (size == 16) {
+        if (isWrite) {
+            // Concretize the halves separately, as concretize() returns 64 bits.
+            uint64_t lo = state->concretize(ExtractExpr::create(value, 0, Expr::Int64), "mmio write", false);
+            uint64_t hi = state->concretize(ExtractExpr::create(value, 64, Expr::Int64), "mmio write", false);
+            cpu_st16_mmu(env, addr, int128_make128(lo, hi), oi, 0);
+            return ref<Expr>();
+        }
+
+        Int128 v = cpu_ld16_mmu(env, addr, oi, 0);
+        uint64_t words[2] = {int128_getlo(v), (uint64_t) int128_gethi(v)};
+        return ConstantExpr::alloc(llvm::APInt(128, words));
+    }
+
     if (isWrite) {
         uint64_t v = state->concretize(value, "mmio write", false);
         switch (size) {
@@ -252,6 +272,31 @@ static void handleStore(Executor *executor, ExecutionState *state, klee::KInstru
     accessMemory(executor, state, target, env, args[1], value, oi, true, SIZE);
 }
 
+/// Handles helper_ld16_mmu(env, addr, oi, retaddr). Its Int128 result is a
+/// {i64, i64} structure in the bitcode, low half first. KLEE holds the
+/// structure as one 128-bit value, so the loaded value can be bound as is.
+static void handleLoad16(Executor *executor, ExecutionState *state, klee::KInstruction *target,
+                         std::vector<ref<Expr>> &args) {
+    assert(args.size() == 4);
+    auto env = (CPUArchState *) cast<ConstantExpr>(args[0])->getZExtValue();
+    MemOpIdx oi = cast<ConstantExpr>(args[2])->getZExtValue();
+
+    ref<Expr> value = accessMemory(executor, state, target, env, args[1], ref<Expr>(), oi, false, 16);
+    state->llvm.bindLocal(target, value);
+}
+
+/// Handles helper_st16_mmu(env, addr, val, oi, retaddr). The Int128 value
+/// arrives in the bitcode as two 64-bit arguments, low half first.
+static void handleStore16(Executor *executor, ExecutionState *state, klee::KInstruction *target,
+                          std::vector<ref<Expr>> &args) {
+    assert(args.size() == 6);
+    auto env = (CPUArchState *) cast<ConstantExpr>(args[0])->getZExtValue();
+    MemOpIdx oi = cast<ConstantExpr>(args[4])->getZExtValue();
+
+    ref<Expr> value = ConcatExpr::create(args[3], args[2]);
+    accessMemory(executor, state, target, env, args[1], value, oi, true, 16);
+}
+
 static Handler s_handlerInfo[] = {
 #define add(name, handler) {name, &handler, nullptr}
     add("helper_ldub_mmu", (handleLoad<1, false>) ), add("helper_lduw_mmu", (handleLoad<2, false>) ),
@@ -259,7 +304,8 @@ static Handler s_handlerInfo[] = {
     add("helper_ldsb_mmu", (handleLoad<1, true>) ),  add("helper_ldsw_mmu", (handleLoad<2, true>) ),
     add("helper_ldsl_mmu", (handleLoad<4, true>) ),  add("helper_stb_mmu", handleStore<1>),
     add("helper_stw_mmu", handleStore<2>),           add("helper_stl_mmu", handleStore<4>),
-    add("helper_stq_mmu", handleStore<8>),
+    add("helper_stq_mmu", handleStore<8>),           add("helper_ld16_mmu", handleLoad16),
+    add("helper_st16_mmu", handleStore16),
 #undef add
 };
 

@@ -6,6 +6,10 @@ test:
             - "cfi"
             - "tickler"
         single_path: true
+        # Word may stay busy for many minutes after autoscroll, which would
+        # otherwise run the test into its timeout.
+        custom_lua_string: |
+            pluginsConfig.Tickler.maxBusyTimeAfterAutoscroll = 300
 
     targets:
         - "$(GUEST_FS)/program files/microsoft office/office14/winword.exe"

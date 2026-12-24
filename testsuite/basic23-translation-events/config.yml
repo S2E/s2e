@@ -1,0 +1,8 @@
+test:
+    description: "Checks the pc of the instruction end event with a nonzero code segment base, that the event runs once per instruction, and the register masks of the register access event"
+
+    targets:
+        - linux32-basic23-translation-events
+
+    build-options:
+        post-project-generation-script: fix-config.sh

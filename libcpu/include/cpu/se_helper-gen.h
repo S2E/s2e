@@ -1,5 +1,4 @@
-/// Copyright (C) 2010  Dependable Systems Laboratory, EPFL
-/// Copyright (C) 2016  Cyberhaven
+/// Copyright (C) 2026  Vitaly Chipounov
 /// Copyrights of all contributions belong to their respective owners.
 ///
 /// This library is free software; you can redistribute it and/or
@@ -14,24 +13,32 @@
 ///
 /// You should have received a copy of the GNU Library General Public
 /// License along with this library; if not, see <http://www.gnu.org/licenses/>.
+
+/// @file
+/// Declares the S2E helpers of cpu/se_helper.h and their gen_helper_*()
+/// functions, without the target's helper list.
 ///
-#ifndef __LIBCPU_I386_HELPER_H__
+/// A file that includes this header must not also include
+/// tcg/exec/helper-gen.h, which defines the same gen_helper_*() functions
+/// through the target's list.
 
-#define __LIBCPU_I386_HELPER_H__
+#ifndef S2E_CPU_SE_HELPER_GEN_H
+#define S2E_CPU_SE_HELPER_GEN_H
 
-#define _M_CC_OP  (1 << 1)
-#define _M_CC_SRC (1 << 2)
-#define _M_CC_DST (1 << 3)
-#define _M_CC_TMP (1 << 4)
-#define _M_EAX    (1 << 5)
-#define _M_ECX    (1 << 6)
-#define _M_EDX    (1 << 7)
-#define _M_EBX    (1 << 8)
-#define _M_ESP    (1 << 9)
-#define _M_EBP    (1 << 10)
-#define _M_ESI    (1 << 11)
-#define _M_EDI    (1 << 12)
+#include <tcg/exec/helper-gen-common.h>
+#include <tcg/exec/helper-proto-common.h>
 
-#define _M_CC (_M_CC_OP | _M_CC_SRC | _M_CC_DST)
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define HELPER_H "cpu/se_helper.h"
+#include <tcg/exec/helper-gen.h.inc>
+#include <tcg/exec/helper-proto.h.inc>
+#undef HELPER_H
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

@@ -799,6 +799,10 @@ void s2e_read_register_concrete(unsigned offset, uint8_t *buf, unsigned size) {
     g_s2e_state->regs()->read(offset, buf, size, true);
 }
 
+int s2e_read_register_if_concrete(unsigned offset, uint8_t *buf, unsigned size) {
+    return g_s2e_state->regs()->read(offset, buf, size, false);
+}
+
 void s2e_write_register_concrete(unsigned offset, uint8_t *buf, unsigned size) {
     g_s2e_state->regs()->write(offset, buf, size);
 }

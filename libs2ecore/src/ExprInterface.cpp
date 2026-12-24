@@ -181,7 +181,7 @@ template <typename T> static inline bool s2e_fast_read_mem(uint64_t addr, T *res
     int mmu_idx;
 
     object_index = addr >> SE_RAM_OBJECT_BITS;
-    mmu_idx = x86_mmu_index(env);
+    mmu_idx = x86_mmu_index_pl(env, env->hflags & HF_CPL_MASK);
     page_index = object_index & (env_tlb(env)->f[mmu_idx].mask >> CPU_TLB_ENTRY_BITS);
     CPUTLBEntry *tlb_entry = &env_tlb(env)->f[mmu_idx].table[page_index];
     if (unlikely(env_tlb(env)->f[mmu_idx].table[page_index].addr_read !=

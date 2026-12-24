@@ -6,8 +6,9 @@ test:
             - "cfi"
             - "tickler"
         single_path: true
-        custom_lua_string: >
+        custom_lua_string: |
             pluginsConfig.Tickler.maxCfiViolations = 10
+            pluginsConfig.Tickler.maxBusyTimeAfterAutoscroll = 300
 
     targets:
         - "$(GUEST_FS)/program files/microsoft office/office15/winword.exe"

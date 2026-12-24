@@ -107,6 +107,8 @@ private:
     llvm::Function *m_helperForkAndConcretize;
     llvm::Function *m_qemu_ld_helpers[5];
     llvm::Function *m_qemu_st_helpers[5];
+    llvm::Function *m_qemu_ld16_helper;
+    llvm::Function *m_qemu_st16_helper;
 #endif
 
     /* Count of generated translation blocks */
@@ -143,6 +145,9 @@ private:
     llvm::Value *m_eip;
     llvm::Value *m_ccop;
     llvm::BasicBlock *m_abortBB;
+
+    /* Carry or borrow out of the last carry op (an i1 value), or nullptr */
+    llvm::Value *m_carry;
 
     static uint64_t m_eip_byte_offset;
 
@@ -241,7 +246,14 @@ public:
     void startNewBasicBlock(llvm::BasicBlock *bb = NULL);
 
     /* Code generation */
+    llvm::Value *generateCondition(TCGCond cond, llvm::Value *a, llvm::Value *b);
+    llvm::Value *generateCtpop(llvm::Value *x);
+    llvm::Value *generateCountZeros(bool leading, llvm::Value *x, llvm::Value *zeroValue);
+    llvm::Value *generateAddWithCarry(llvm::Value *a, llvm::Value *b, llvm::Value *carryIn);
+    llvm::Value *generateSubWithBorrow(llvm::Value *a, llvm::Value *b, llvm::Value *borrowIn);
+    llvm::Value *getCarry();
     llvm::Value *generateQemuMemOp(bool ld, llvm::Value *value, llvm::Value *addr, int mem_index, int bits);
+    llvm::Value *generateQemuMemOp128(bool ld, llvm::Value *lo, llvm::Value *hi, llvm::Value *addr, MemOpIdx oi);
 
     int generateOperation(const TCGOp *op);
 

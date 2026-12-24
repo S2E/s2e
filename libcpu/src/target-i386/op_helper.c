@@ -51,6 +51,54 @@ struct CPUX86State *env = 0;
     } while (0)
 #endif
 
+int get_pg_mode(CPUX86State *env) {
+    int pg_mode = PG_MODE_PG;
+    if (!(env->cr[0] & CR0_PG_MASK)) {
+        return 0;
+    }
+    if (env->cr[0] & CR0_WP_MASK) {
+        pg_mode |= PG_MODE_WP;
+    }
+    if (env->cr[4] & CR4_PAE_MASK) {
+        pg_mode |= PG_MODE_PAE;
+        if (env->efer & MSR_EFER_NXE) {
+            pg_mode |= PG_MODE_NXE;
+        }
+    }
+    if (env->cr[4] & CR4_PSE_MASK) {
+        pg_mode |= PG_MODE_PSE;
+    }
+    if (env->cr[4] & CR4_SMEP_MASK) {
+        pg_mode |= PG_MODE_SMEP;
+    }
+    if (env->hflags & HF_LMA_MASK) {
+        pg_mode |= PG_MODE_LMA;
+        if (env->cr[4] & CR4_PKE_MASK) {
+            pg_mode |= PG_MODE_PKE;
+        }
+        if (env->cr[4] & CR4_PKS_MASK) {
+            pg_mode |= PG_MODE_PKS;
+        }
+        if (env->cr[4] & CR4_LA57_MASK) {
+            pg_mode |= PG_MODE_LA57;
+        }
+    }
+    return pg_mode;
+}
+
+static int x86_mmu_index_kernel_pl(CPUX86State *env, unsigned pl) {
+    int mmu_index_32 = (env->hflags & HF_LMA_MASK) ? 0 : 1;
+    int mmu_index_base = !(env->hflags & HF_SMAP_MASK)         ? MMU_KNOSMAP64_IDX
+                         : (pl < 3 && (env->eflags & AC_MASK)) ? MMU_KNOSMAP64_IDX
+                                                               : MMU_KSMAP64_IDX;
+
+    return mmu_index_base + mmu_index_32;
+}
+
+int cpu_mmu_index_kernel(CPUX86State *env) {
+    return x86_mmu_index_kernel_pl(env, env->hflags & HF_CPL_MASK);
+}
+
 /* n must be a constant to be efficient */
 static inline target_long lshift(target_long x, int n) {
     if (n >= 0) {
@@ -120,7 +168,7 @@ uint32_t compute_eflags(void) {
     // The cast to uint32_t is required to reduce the complexity of LLVM instructions,
     // which would otherwise create deep expression trees during symbolic execution
     // (chains of extract/zext).
-    return ((uint32_t) env->mflags) | helper_cc_compute_all(CC_OP) | (DF & DF_MASK) | 2;
+    return ((uint32_t) env->eflags) | helper_cc_compute_all(CC_OP) | (DF & DF_MASK) | 2;
 }
 
 #if defined(CONFIG_SYMBEX) && !defined(SYMBEX_LLVM_LIB) && defined(CONFIG_SYMBEX_MP)
@@ -134,7 +182,7 @@ static inline void se_load_eflags(void *mgr, void *eflags, int update_mask) {
 
     uint64_t concrete_flags = g_sqi.expr.to_constant(g_sqi.expr.andc(mgr, eflags, MFLAGS_MASK & update_mask));
 
-    env->mflags = (env->mflags & ~update_mask) | concrete_flags;
+    env->eflags = (env->eflags & ~update_mask) | concrete_flags;
 }
 
 #endif
@@ -148,7 +196,7 @@ static inline void load_eflags(int eflags, int update_mask) {
         (eflags & update_mask) | 0x2);
     */
 
-    env->mflags = (env->mflags & ~update_mask) | (eflags & MFLAGS_MASK & update_mask);
+    env->eflags = (env->eflags & ~update_mask) | (eflags & MFLAGS_MASK & update_mask);
 
 #if 0
     //Original QEMU code
@@ -164,7 +212,7 @@ void cpu_set_eflags(CPUX86State *env, target_ulong eflags) {
     WR_cpu(env, cc_op, CC_OP_EFLAGS);
     WR_cpu(env, cc_src, eflags & CFLAGS_MASK);
     env->df = (eflags & DF_MASK) ? -1 : 1;
-    env->mflags = eflags & MFLAGS_MASK;
+    env->eflags = eflags & MFLAGS_MASK;
 }
 
 /* load efer and update the corresponding hflags. XXX: do consistency
@@ -246,7 +294,7 @@ target_ulong helper_read_eflags(void) {
     uint32_t eflags;
     eflags = helper_cc_compute_all(CC_OP);
     eflags |= (DF & DF_MASK);
-    eflags |= env->mflags & ~(VM_MASK | RF_MASK);
+    eflags |= env->eflags & ~(VM_MASK | RF_MASK);
     return eflags;
 }
 
@@ -1023,7 +1071,7 @@ static void do_interrupt_protected(CPUX86State *env, int intno, int is_int, int 
         ssp = get_seg_base(ss_e1, ss_e2);
     } else if ((e2 & DESC_C_MASK) || dpl == cpl) {
         /* to same privilege */
-        if (env->mflags & VM_MASK)
+        if (env->eflags & VM_MASK)
             raise_exception_err(env, EXCP0D_GPF, selector & 0xfffc);
         new_stack = 0;
         sp_mask = get_sp_mask(env->segs[R_SS].flags);
@@ -1049,7 +1097,7 @@ static void do_interrupt_protected(CPUX86State *env, int intno, int is_int, int 
 #endif
     if (shift == 1) {
         if (new_stack) {
-            if (env->mflags & VM_MASK) {
+            if (env->eflags & VM_MASK) {
                 PUSHL(ssp, esp, sp_mask, env->segs[R_GS].selector);
                 PUSHL(ssp, esp, sp_mask, env->segs[R_FS].selector);
                 PUSHL(ssp, esp, sp_mask, env->segs[R_DS].selector);
@@ -1066,7 +1114,7 @@ static void do_interrupt_protected(CPUX86State *env, int intno, int is_int, int 
         }
     } else {
         if (new_stack) {
-            if (env->mflags & VM_MASK) {
+            if (env->eflags & VM_MASK) {
                 PUSHW(ssp, esp, sp_mask, env->segs[R_GS].selector);
                 PUSHW(ssp, esp, sp_mask, env->segs[R_FS].selector);
                 PUSHW(ssp, esp, sp_mask, env->segs[R_DS].selector);
@@ -1084,7 +1132,7 @@ static void do_interrupt_protected(CPUX86State *env, int intno, int is_int, int 
     }
 
     if (new_stack) {
-        if (env->mflags & VM_MASK) {
+        if (env->eflags & VM_MASK) {
             cpu_x86_load_seg_cache(env, R_ES, 0, 0, 0, 0);
             cpu_x86_load_seg_cache(env, R_DS, 0, 0, 0, 0);
             cpu_x86_load_seg_cache(env, R_FS, 0, 0, 0, 0);
@@ -1103,9 +1151,9 @@ static void do_interrupt_protected(CPUX86State *env, int intno, int is_int, int 
 
     /* interrupt gate clear IF mask */
     if ((type & 1) == 0) {
-        env->mflags &= ~IF_MASK;
+        env->eflags &= ~IF_MASK;
     }
-    env->mflags &= ~(TF_MASK | VM_MASK | RF_MASK | NT_MASK);
+    env->eflags &= ~(TF_MASK | VM_MASK | RF_MASK | NT_MASK);
 
 #if defined(CONFIG_SYMBEX)
     if (unlikely(*g_sqi.events.on_privilege_change_signals_count)) {
@@ -1225,7 +1273,7 @@ static void do_interrupt64(CPUX86State *env, int intno, int is_int, int error_co
         new_stack = 1;
     } else if ((e2 & DESC_C_MASK) || dpl == cpl) {
         /* to same privilege */
-        if (env->mflags & VM_MASK)
+        if (env->eflags & VM_MASK)
             raise_exception_err(env, EXCP0D_GPF, selector & 0xfffc);
         new_stack = 0;
         if (ist != 0)
@@ -1263,9 +1311,9 @@ static void do_interrupt64(CPUX86State *env, int intno, int is_int, int error_co
 
     /* interrupt gate clear IF mask */
     if ((type & 1) == 0) {
-        env->mflags &= ~IF_MASK;
+        env->eflags &= ~IF_MASK;
     }
-    env->mflags &= ~(TF_MASK | VM_MASK | RF_MASK | NT_MASK);
+    env->eflags &= ~(TF_MASK | VM_MASK | RF_MASK | NT_MASK);
 }
 #endif
 
@@ -1298,7 +1346,7 @@ void helper_syscall(int next_eip_addend) {
         CC_OP_W(CC_OP_EFLAGS);
         if (env->fmask & DF_MASK)
             DF_W(1); // this means df = 0, see CPUX86State.df in cpu.h
-        env->mflags &= ~env->fmask;
+        env->eflags &= ~env->fmask;
         if (code64) {
             env->eip = env->lstar;
             WR_se_eip(env, env->lstar);
@@ -1315,7 +1363,7 @@ void helper_syscall(int next_eip_addend) {
                                    DESC_A_MASK);
         cpu_x86_load_seg_cache(env, R_SS, (selector + 8) & 0xfffc, 0, 0xffffffff,
                                DESC_G_MASK | DESC_B_MASK | DESC_P_MASK | DESC_S_MASK | DESC_W_MASK | DESC_A_MASK);
-        env->mflags &= ~(IF_MASK | RF_MASK | VM_MASK);
+        env->eflags &= ~(IF_MASK | RF_MASK | VM_MASK);
         env->eip = (uint32_t) env->star;
         WR_se_eip(env, (uint32_t) env->star);
     }
@@ -1373,7 +1421,7 @@ void helper_sysret(int dflag) {
         cpu_x86_load_seg_cache(env, R_SS, selector + 8, 0, 0xffffffff,
                                DESC_G_MASK | DESC_B_MASK | DESC_P_MASK | DESC_S_MASK | (3 << DESC_DPL_SHIFT) |
                                    DESC_W_MASK | DESC_A_MASK);
-        env->mflags |= IF_MASK;
+        env->eflags |= IF_MASK;
         cpu_x86_set_cpl(env, 3);
     }
 
@@ -1418,7 +1466,7 @@ static void do_interrupt_real(CPUX86State *env, int intno, int is_int, int error
     env->eip = offset;
     env->segs[R_CS].selector = selector;
     env->segs[R_CS].base = (selector << 4);
-    env->mflags &= ~(IF_MASK | TF_MASK | AC_MASK | RF_MASK);
+    env->eflags &= ~(IF_MASK | TF_MASK | AC_MASK | RF_MASK);
 }
 
 static void handle_even_inj(int intno, int is_int, int error_code, int is_hw, int rm) {
@@ -1448,7 +1496,17 @@ static void handle_even_inj(int intno, int is_int, int error_code, int is_hw, in
 // This function is implemented in the symbolic execution engines.
 // It interecpts all the original calls to the interrupt handler routine.
 static void do_interrupt_all(int intno, int is_int, int error_code, target_ulong next_eip, int is_hw) {
+#ifdef SYMBEX_LLVM_LIB
+    // S2E: KLEE runs this code in the middle of a translation block, and the
+    // engine's handler can only deliver an interrupt between two blocks. The
+    // interrupt is therefore delivered here, in KLEE.
+    if (unlikely(*g_sqi.events.on_exception_signals_count)) {
+        g_sqi.events.on_exception(intno);
+    }
+    se_do_interrupt_all(intno, is_int, error_code, next_eip, is_hw);
+#else
     g_sqi.exec.do_interrupt_all(intno, is_int, error_code, next_eip, is_hw);
+#endif
 }
 
 // This function will be called by the symbolic execution engine if running concretely
@@ -2159,9 +2217,9 @@ void helper_cpuid(void) {
 
     // XXX: workaround to avoid passing symbolic count information
     if (index == 4) {
-        cpu_x86_cpuid(&env->cpuid, (uint32_t) EAX, (uint32_t) ECX, &eax, &ebx, &ecx, &edx);
+        cpu_x86_cpuid(env, (uint32_t) EAX, (uint32_t) ECX, &eax, &ebx, &ecx, &edx);
     } else {
-        cpu_x86_cpuid(&env->cpuid, (uint32_t) EAX, 0, &eax, &ebx, &ecx, &edx);
+        cpu_x86_cpuid(env, (uint32_t) EAX, 0, &eax, &ebx, &ecx, &edx);
     }
     EAX_W(eax);
     EBX_W(ebx);
@@ -2739,7 +2797,7 @@ void helper_iret_real(int shift) {
 
     env->eip = new_eip;
     WR_se_eip(env, new_eip);
-    if (env->mflags & VM_MASK)
+    if (env->eflags & VM_MASK)
         eflags_mask = TF_MASK | AC_MASK | ID_MASK | IF_MASK | RF_MASK | NT_MASK;
     else
         eflags_mask = TF_MASK | AC_MASK | ID_MASK | IF_MASK | IOPL_MASK | RF_MASK | NT_MASK;
@@ -2934,7 +2992,7 @@ static inline void helper_ret_protected(CPUX86State *env, int shift, int is_iret
         eflags_mask = TF_MASK | AC_MASK | ID_MASK | RF_MASK | NT_MASK;
         if (cpl == 0)
             eflags_mask |= IOPL_MASK;
-        iopl = (env->mflags >> IOPL_SHIFT) & 3;
+        iopl = (env->eflags >> IOPL_SHIFT) & 3;
         if (cpl <= iopl)
             eflags_mask |= IF_MASK;
         if (shift == 0)
@@ -3003,7 +3061,7 @@ void helper_iret_protected(int shift, int next_eip) {
     uint32_t e1, e2;
 
     /* specific case for TSS */
-    if (env->mflags & NT_MASK) {
+    if (env->eflags & NT_MASK) {
 #ifdef TARGET_X86_64
         if (env->hflags & HF_LMA_MASK)
             raise_exception_err_ra(env, EXCP0D_GPF, 0, GETPC());
@@ -3036,7 +3094,7 @@ void helper_sysenter(void) {
     if (env->sysenter_cs == 0) {
         raise_exception_err_ra(env, EXCP0D_GPF, 0, GETPC());
     }
-    env->mflags &= ~(VM_MASK | IF_MASK | RF_MASK);
+    env->eflags &= ~(VM_MASK | IF_MASK | RF_MASK);
     cpu_x86_set_cpl(env, 0);
 
 #ifdef TARGET_X86_64
@@ -3223,17 +3281,17 @@ void helper_wrmsr_v(target_ulong index, uint64_t val) {
         case MSR_EFER: {
             uint64_t update_mask;
             update_mask = 0;
-            if (env->cpuid.cpuid_ext2_features & CPUID_EXT2_SYSCALL)
+            if (env->features[FEAT_8000_0001_EDX] & CPUID_EXT2_SYSCALL)
                 update_mask |= MSR_EFER_SCE;
-            if (env->cpuid.cpuid_ext2_features & CPUID_EXT2_LM)
+            if (env->features[FEAT_8000_0001_EDX] & CPUID_EXT2_LM)
                 update_mask |= MSR_EFER_LME;
-            if (env->cpuid.cpuid_ext2_features & CPUID_EXT2_FFXSR)
+            if (env->features[FEAT_8000_0001_EDX] & CPUID_EXT2_FFXSR)
                 update_mask |= MSR_EFER_FFXSR;
-            if (env->cpuid.cpuid_ext2_features & CPUID_EXT2_NX)
+            if (env->features[FEAT_8000_0001_EDX] & CPUID_EXT2_NX)
                 update_mask |= MSR_EFER_NXE;
-            if (env->cpuid.cpuid_ext3_features & CPUID_EXT3_SVM)
+            if (env->features[FEAT_8000_0001_ECX] & CPUID_EXT3_SVM)
                 update_mask |= MSR_EFER_SVME;
-            if (env->cpuid.cpuid_ext2_features & CPUID_EXT2_FFXSR)
+            if (env->features[FEAT_8000_0001_EDX] & CPUID_EXT2_FFXSR)
                 update_mask |= MSR_EFER_FFXSR;
             cpu_load_efer(env, (env->efer & ~update_mask) | (val & update_mask));
         } break;
@@ -3438,7 +3496,7 @@ uint64_t helper_rdmsr_v(uint64_t index) {
             val = env->mtrr_deftype;
             break;
         case MSR_MTRRcap:
-            if (env->cpuid.cpuid_features & CPUID_MTRR)
+            if (env->features[FEAT_1_EDX] & CPUID_MTRR)
                 val = MSR_MTRRcap_VCNT | MSR_MTRRcap_FIXRANGE_SUPPORT | MSR_MTRRcap_WC_SUPPORTED;
             else
                 /* XXX: exception ? */
@@ -4015,15 +4073,15 @@ static void set_x86_rounding_mode(unsigned mode, float_status *status) {
     set_float_rounding_mode(x86_round_mode[mode], status);
 }
 
-static void update_fp_status(void) {
+void cpu_x86_fpuc_to_float_status(uint32_t fpuc, float_status *fp_status) {
     int rnd_mode;
     FloatX80RoundPrec rnd_prec;
 
     /* set rounding mode */
-    rnd_mode = (env->fpuc & FPU_RC_MASK) >> FPU_RC_SHIFT;
-    set_x86_rounding_mode(rnd_mode, &env->fp_status);
+    rnd_mode = (fpuc & FPU_RC_MASK) >> FPU_RC_SHIFT;
+    set_x86_rounding_mode(rnd_mode, fp_status);
 
-    switch ((env->fpuc >> 8) & 3) {
+    switch ((fpuc >> 8) & 3) {
         case 0:
             rnd_prec = floatx80_precision_s;
             break;
@@ -4035,7 +4093,11 @@ static void update_fp_status(void) {
             rnd_prec = floatx80_precision_x;
             break;
     }
-    set_floatx80_rounding_precision(rnd_prec, &env->fp_status);
+    set_floatx80_rounding_precision(rnd_prec, fp_status);
+}
+
+static void update_fp_status(void) {
+    cpu_x86_fpuc_to_float_status(env->fpuc, &env->fp_status);
 }
 
 void helper_fldcw(uint32_t val) {
@@ -4549,8 +4611,8 @@ void helper_fxsave(target_ulong ptr, int data64) {
         /* Fast FXSAVE leaves out the XMM registers */
         if (!(env->efer & MSR_EFER_FFXSR) || (env->hflags & HF_CPL_MASK) || !(env->hflags & HF_LMA_MASK)) {
             for (i = 0; i < nb_xmm_regs; i++) {
-                stq(addr, RR_cpu_dyn(&env->xmm_regs[i].XMM_Q(0), 8));
-                stq(addr + 8, RR_cpu_dyn(&env->xmm_regs[i].XMM_Q(1), 8));
+                stq(addr, RR_cpu_dyn(&env->xmm_regs[i].ZMM_Q(0), 8));
+                stq(addr + 8, RR_cpu_dyn(&env->xmm_regs[i].ZMM_Q(1), 8));
                 addr += 16;
             }
         }
@@ -4602,8 +4664,8 @@ void helper_fxrstor(target_ulong ptr, int data64) {
         /* Fast FXRESTORE leaves out the XMM registers */
         if (!(env->efer & MSR_EFER_FFXSR) || (env->hflags & HF_CPL_MASK) || !(env->hflags & HF_LMA_MASK)) {
             for (i = 0; i < nb_xmm_regs; i++) {
-                WR_cpu_dyn(&env->xmm_regs[i].XMM_Q(0), 8, ldq(addr));
-                WR_cpu_dyn(&env->xmm_regs[i].XMM_Q(1), 8, ldq(addr + 8));
+                WR_cpu_dyn(&env->xmm_regs[i].ZMM_Q(0), 8, ldq(addr));
+                WR_cpu_dyn(&env->xmm_regs[i].ZMM_Q(1), 8, ldq(addr + 8));
                 addr += 16;
             }
         }
@@ -4814,12 +4876,16 @@ void helper_debug(void) {
     cpu_loop_exit(env_cpu(env));
 }
 
+static inline void do_end_instruction(CPUX86State *env) {
+    /* needed if sti is just before */
+    env->hflags &= ~HF_INHIBIT_IRQ_MASK;
+    env->eflags &= ~HF_RF_MASK;
+}
+
 void helper_icebp(void) {
     CPUState *cs = env_cpu(env);
 
-    /* S2E: upstream's do_end_instruction(). libcpu keeps RF in mflags. */
-    env->hflags &= ~HF_INHIBIT_IRQ_MASK;
-    env->mflags &= ~RF_MASK;
+    do_end_instruction(env);
 
     /*
      * INT1 aka ICEBP generates a trap-like #DB, but it is pretty special.
@@ -4836,7 +4902,7 @@ void helper_icebp(void) {
 }
 
 void helper_reset_rf(void) {
-    env->mflags &= ~RF_MASK;
+    env->eflags &= ~RF_MASK;
 }
 
 void helper_raise_interrupt(int intno, int next_eip_addend) {
@@ -4848,24 +4914,24 @@ void helper_raise_exception(int exception_index) {
 }
 
 void helper_cli(void) {
-    env->mflags &= ~IF_MASK;
+    env->eflags &= ~IF_MASK;
 }
 
 void helper_sti(void) {
-    env->mflags |= IF_MASK;
+    env->eflags |= IF_MASK;
 }
 
 #if 0
 /* vm86plus instructions */
 void helper_cli_vm(void)
 {
-    env->mflags &= ~VIF_MASK;
+    env->eflags &= ~VIF_MASK;
 }
 
 void helper_sti_vm(void)
 {
-    env->mflags |= VIF_MASK;
-    if (env->mflags & VIP_MASK) {
+    env->eflags |= VIF_MASK;
+    if (env->eflags & VIP_MASK) {
         raise_exception(EXCP0D_GPF);
     }
 }
@@ -4909,14 +4975,19 @@ void helper_boundl(target_ulong a0, int v) {
  */
 
 /* Fills the TLB for one page, or raises the guest exception if the access
-   faults. A retaddr of 0 means that the caller is not generated code. */
+   faults. A retaddr of 0 means that the caller is not generated code. The
+   page table walk is in se_x86_tlb_fill() (excp_helper.c), which is native
+   code. */
 bool x86_cpu_tlb_fill(CPUState *cs, vaddr addr, int size, MMUAccessType access_type, int mmu_idx, bool probe,
                       uintptr_t retaddr) {
     CPUX86State *env = cpu_env(cs);
-    int ret;
+    int excp;
 
 #if defined(CONFIG_SYMBEX)
-    if (unlikely(*g_sqi.events.on_tlb_miss_signals_count)) {
+    /* The page table walk fills the entries of MMU_PHYS_IDX and
+       MMU_NESTED_IDX, whose addresses are physical. Plugins expect the virtual
+       addresses of guest accesses, so these misses are not reported. */
+    if (unlikely(*g_sqi.events.on_tlb_miss_signals_count) && mmu_idx < MMU_PHYS_IDX) {
         g_sqi.events.on_tlb_miss(addr, access_type, (void *) retaddr);
     }
 #endif
@@ -4925,25 +4996,23 @@ bool x86_cpu_tlb_fill(CPUState *cs, vaddr addr, int size, MMUAccessType access_t
     /* The offset inside the page can be symbolic when this runs in KLEE, and
        the page table walk is native code. Only the page address, which is
        always concrete, is passed to it. */
-    ret = cpu_x86_handle_mmu_fault(env, addr & TARGET_PAGE_MASK, access_type, mmu_idx);
+    excp = se_x86_tlb_fill(env, addr & TARGET_PAGE_MASK, access_type, mmu_idx, probe, retaddr);
 #else
-    ret = cpu_x86_handle_mmu_fault(env, addr, access_type, mmu_idx);
+    excp = se_x86_tlb_fill(env, addr, access_type, mmu_idx, probe, retaddr);
 #endif
 
-    if (!ret) {
+    if (excp < 0) {
         return true;
     }
 
     if (probe) {
-        /* cpu_x86_handle_mmu_fault() has already written the fault to CR2 (or
-           the VMCB) and to the exception fields, which a probe must not do. */
-        cpu_abort(env_cpu(env), "page fault while probing address 0x%" VADDR_PRIx "\n", addr);
+        return false;
     }
 
 #if defined(CONFIG_SYMBEX) && defined(CONFIG_SYMBEX_MP)
     /* The page table walk recorded the page address as the fault address.
        Replace it with the address of the access. */
-    if (cs->exception_index == EXCP0E_PAGE) {
+    if (excp == EXCP0E_PAGE) {
         if (env->intercept_exceptions & (1 << EXCP0E_PAGE)) {
             stq_phys(env->vm_vmcb + offsetof(struct vmcb, control.exit_info_2), addr);
         } else {
@@ -4957,7 +5026,7 @@ bool x86_cpu_tlb_fill(CPUState *cs, vaddr addr, int size, MMUAccessType access_t
         g_sqi.events.on_page_fault(addr, access_type, (void *) retaddr);
     }
 #endif
-    raise_exception_err_ra(env, cs->exception_index, env->error_code, retaddr);
+    raise_exception_err_ra(env, excp, env->error_code, retaddr);
 }
 
 /* Raises the exception for an access that violates the alignment its
@@ -5074,12 +5143,12 @@ void helper_vmrun(int aflag, int next_eip_addend) {
     if (int_ctl & V_INTR_MASKING_MASK) {
         cpu_apic_set_tpr(env, (int_ctl & V_TPR_MASK) << 4);
         env->hflags2 |= HF2_VINTR_MASK;
-        if (env->mflags & IF_MASK)
+        if (env->eflags & IF_MASK)
             env->hflags2 |= HF2_HIF_MASK;
     }
 
     cpu_load_efer(env, ldq_phys(env->vm_vmcb + offsetof(struct vmcb, save.efer)));
-    env->mflags = 0;
+    env->eflags = 0;
     load_eflags(ldq_phys(env->vm_vmcb + offsetof(struct vmcb, save.rflags)),
                 ~(CC_O | CC_S | CC_Z | CC_A | CC_P | CC_C | DF_MASK));
     CC_OP_W(CC_OP_EFLAGS);
@@ -5424,7 +5493,7 @@ void helper_vmexit(uint32_t exit_code, uint64_t exit_info_1) {
     /* we need to set the efer after the crs so the hidden flags get
        set properly */
     cpu_load_efer(env, ldq_phys(env->vm_hsave + offsetof(struct vmcb, save.efer)));
-    env->mflags = 0;
+    env->eflags = 0;
     load_eflags(ldq_phys(env->vm_hsave + offsetof(struct vmcb, save.rflags)),
                 ~(CC_O | CC_S | CC_Z | CC_A | CC_P | CC_C | DF_MASK));
     CC_OP_W(CC_OP_EFLAGS);
@@ -5467,7 +5536,7 @@ void helper_vmexit(uint32_t exit_code, uint64_t exit_info_1) {
 
     /* Forces CR0.PE = 1, RFLAGS.VM = 0. */
     env->cr[0] |= CR0_PE_MASK;
-    env->mflags &= ~VM_MASK;
+    env->eflags &= ~VM_MASK;
 
     /* Disables all breakpoints in the host DR7 register. */
 
@@ -5502,11 +5571,11 @@ void helper_vmexit(uint32_t exit_code, uint64_t exit_info_1) {
 #define SSE_RC_CHOP 0x6000
 #define SSE_FZ      0x8000
 
-static void update_sse_status(void) {
+void cpu_x86_mxcsr_to_float_status(uint32_t mxcsr, float_status *sse_status, float_status *fp_status) {
     int rnd_type;
 
     /* set rounding mode */
-    switch (MXCSR & SSE_RC_MASK) {
+    switch (mxcsr & SSE_RC_MASK) {
         default:
         case SSE_RC_NEAR:
             rnd_type = float_round_nearest_even;
@@ -5521,13 +5590,17 @@ static void update_sse_status(void) {
             rnd_type = float_round_to_zero;
             break;
     }
-    set_float_rounding_mode(rnd_type, &env->sse_status);
+    set_float_rounding_mode(rnd_type, sse_status);
 
     /* set denormals are zero */
-    set_flush_inputs_to_zero((MXCSR & SSE_DAZ) ? 1 : 0, &env->sse_status);
+    set_flush_inputs_to_zero((mxcsr & SSE_DAZ) ? 1 : 0, sse_status);
 
     /* set flush to zero */
-    set_flush_to_zero((MXCSR & SSE_FZ) ? 1 : 0, &env->fp_status);
+    set_flush_to_zero((mxcsr & SSE_FZ) ? 1 : 0, fp_status);
+}
+
+static void update_sse_status(void) {
+    cpu_x86_mxcsr_to_float_status(MXCSR, &env->sse_status, &env->fp_status);
 }
 
 void helper_ldmxcsr(uint32_t val) {
@@ -5857,7 +5930,6 @@ uint32_t helper_cc_compute_c(int op) {
     }
 }
 
-uint64_t helper_set_cc_op_eflags(void);
 uint64_t helper_set_cc_op_eflags(void) {
     WR_cpu(env, cc_src, helper_cc_compute_all(CC_OP));
     WR_cpu(env, cc_op, CC_OP_EFLAGS);

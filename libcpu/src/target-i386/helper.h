@@ -220,14 +220,6 @@ DEF_HELPER_2(rclq, tl, tl, tl)
 DEF_HELPER_2(rcrq, tl, tl, tl)
 #endif
 
-#if !defined(CONFIG_SYMBEX)
-DEF_HELPER_1(se_opcode, void, i64)
-#endif
-
-#if defined(CONFIG_SYMBEX)
-DEF_HELPER_1(se_call, void, tl)
-DEF_HELPER_2(se_ret, void, tl, int)
-
-DEF_HELPER_2(s2e_tcg_execution_handler, void, ptr, i64)
-DEF_HELPER_1(s2e_tcg_custom_instruction_handler, void, i64)
-#endif
+/* S2E: the helpers that S2E adds. They are in their own list so that
+   cpu/se_helper-gen.h can declare them without the target's helpers. */
+#include "cpu/se_helper.h"

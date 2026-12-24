@@ -26,45 +26,6 @@
 
 #include "s2e/accel-deps.h"
 
-#include "accel/tb-internal.h"
-
-/*
- * Translates a TB with the QEMU 1.0 frontend, which reads guest code without going
- * through translator_ld(). This function then does what translator_ld() does when
- * a TB reaches a second page: it records the page and locks it, so that a store to
- * the page invalidates the TB. A TB that ends outside RAM must not be cached, because
- * nothing would invalidate it when that memory changes.
- */
-static void x86_cpu_translate_code(CPUState *cs, TranslationBlock *tb, int *max_insns, vaddr pc, void *host_pc) {
-    CPUX86State *env = cpu_env(cs);
-    vaddr page1;
-    tb_page_addr_t page0, old_page1, new_page1;
-
-    gen_intermediate_code(env, tb, *max_insns);
-
-    page1 = (pc + tb->size - 1) & TARGET_PAGE_MASK;
-    page0 = tb_page_addr0(tb);
-    if (page0 == -1 || page1 == (pc & TARGET_PAGE_MASK)) {
-        return;
-    }
-
-    new_page1 = get_page_addr_code(env, page1);
-    if (unlikely(new_page1 == -1)) {
-        tb_unlock_pages(tb);
-        tb_set_page_addr0(tb, -1);
-        return;
-    }
-
-    old_page1 = tb_page_addr1(tb);
-    if (likely(new_page1 != old_page1)) {
-        if (unlikely(old_page1 != -1)) {
-            tb_unlock_page1(page0, old_page1);
-        }
-        tb_set_page_addr1(tb, new_page1);
-        tb_lock_page1(page0, new_page1);
-    }
-}
-
 static TCGTBCPUState x86_get_tb_cpu_state(CPUState *cs) {
     CPUX86State *env = cpu_env(cs);
     target_ulong cs_base = env->segs[R_CS].base;
@@ -72,7 +33,7 @@ static TCGTBCPUState x86_get_tb_cpu_state(CPUState *cs) {
 
     return (TCGTBCPUState) {
         .pc = pc,
-        .flags = env->hflags | (env->mflags & (IOPL_MASK | TF_MASK | RF_MASK | VM_MASK)),
+        .flags = env->hflags | (env->eflags & (IOPL_MASK | TF_MASK | RF_MASK | VM_MASK)),
         .cs_base = cs_base,
     };
 }
@@ -112,7 +73,7 @@ static void x86_cpu_exec_exit(CPUState *cs) {
     WR_cpu(env, cc_op, CC_OP_EFLAGS);
 
     /* This mask corresponds to bits that must be 0 in eflags */
-    assert(((env->mflags | env->cc_src) & 0xffc08028) == 0);
+    assert(((env->eflags | env->cc_src) & 0xffc08028) == 0);
 #endif
 }
 
@@ -126,8 +87,8 @@ static bool x86_cpu_exec_interrupt(CPUState *cs, int interrupt_request) {
     CPUX86State *env = cpu_env(cs);
     bool has_interrupt = false;
 
-    libcpu_log_mask(CPU_LOG_INT, "  process_interrupt intrq=%#x mflags=%#lx hf1=%#x hf2=%#x\n", interrupt_request,
-                    (uint64_t) env->mflags, env->hflags, env->hflags2);
+    libcpu_log_mask(CPU_LOG_INT, "  process_interrupt intrq=%#x eflags=%#lx hf1=%#x hf2=%#x\n", interrupt_request,
+                    (uint64_t) env->eflags, env->hflags, env->hflags2);
 
     if (interrupt_request & CPU_INTERRUPT_SIPI) {
         perror("Not implemented");
@@ -149,7 +110,7 @@ static bool x86_cpu_exec_interrupt(CPUState *cs, int interrupt_request) {
         } else if ((interrupt_request & CPU_INTERRUPT_HARD) &&
                    (((env->hflags2 & HF2_VINTR_MASK) && (env->hflags2 & HF2_HIF_MASK)) ||
                     (!(env->hflags2 & HF2_VINTR_MASK) &&
-                     (env->mflags & IF_MASK && !(env->hflags & HF_INHIBIT_IRQ_MASK))))) {
+                     (env->eflags & IF_MASK && !(env->hflags & HF_INHIBIT_IRQ_MASK))))) {
             int intno;
 
             svm_check_intercept(env, SVM_EXIT_INTR);
@@ -167,7 +128,7 @@ static bool x86_cpu_exec_interrupt(CPUState *cs, int interrupt_request) {
             }
 
             has_interrupt = true;
-        } else if ((interrupt_request & CPU_INTERRUPT_VIRQ) && (env->mflags & IF_MASK) &&
+        } else if ((interrupt_request & CPU_INTERRUPT_VIRQ) && (env->eflags & IF_MASK) &&
                    !(env->hflags & HF_INHIBIT_IRQ_MASK)) {
             int intno;
             /* FIXME: this should respect TPR */
@@ -211,11 +172,12 @@ void x86_cpu_delay_debug_excp(CPUState *cs) {
 
 /* The RF flag disables all architectural breakpoints. */
 static bool x86_debug_check_breakpoint(CPUState *cs) {
-    return !(cpu_env(cs)->mflags & RF_MASK);
+    return !(cpu_env(cs)->eflags & RF_MASK);
 }
 
 static int x86_cpu_mmu_index(CPUState *cs, bool ifetch) {
-    return x86_mmu_index(cpu_env(cs));
+    CPUX86State *env = cpu_env(cs);
+    return x86_mmu_index_pl(env, env->hflags & HF_CPL_MASK);
 }
 
 static const TCGCPUOps s_x86_tcg_ops = {
@@ -225,7 +187,7 @@ static const TCGCPUOps s_x86_tcg_ops = {
        left for a separate change. */
     .guest_default_memory_order = TCG_MO_ALL,
     .initialize = optimize_flags_init,
-    .translate_code = x86_cpu_translate_code,
+    .translate_code = x86_translate_code,
     .get_tb_cpu_state = x86_get_tb_cpu_state,
     .synchronize_from_tb = x86_cpu_synchronize_from_tb,
     .restore_state_to_opc = x86_restore_state_to_opc,
