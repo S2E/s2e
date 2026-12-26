@@ -243,7 +243,7 @@ int VM::setClock(kvm_clock_data *clock) {
 int VM::getClock(kvm_clock_data *clock) {
     bool locked = lock_for_clock();
 
-    clock->clock = cpu_get_tsc();
+    clock->clock = cpu_get_tsc(nullptr);
     clock->flags = 0;
 
     if (locked) {

@@ -96,13 +96,13 @@ uint32_t cpu_compute_hflags(const CPUX86State *env) {
 }
 
 void cpu_restore_eflags(CPUX86State *env) {
-    WR_cpu(env, cc_src, cpu_cc_compute_all(env, CC_OP));
+    WR_cpu(env, cc_src, cpu_cc_compute_all(env));
     WR_cpu(env, cc_op, CC_OP_EFLAGS);
 }
 
 target_ulong cpu_get_eflags(CPUX86State *env) {
     assert(RR_cpu(env, cc_op) == CC_OP_EFLAGS);
-    return (cpu_get_eflags_dirty(env));
+    return cpu_compute_eflags(env);
 }
 
 // #define DEBUG_MMU
@@ -196,14 +196,12 @@ void cpu_state_reset(CPUX86State *env) {
     cpu_x86_load_seg_cache(env, R_GS, 0, 0, 0xffff, DESC_P_MASK | DESC_S_MASK | DESC_W_MASK | DESC_A_MASK);
 
     env->eip = 0xfff0;
-    WR_se_eip(env, 0xfff0);
     env->regs[R_EDX] = env->cpuid_version;
 
     WR_cpu(env, cc_op, CC_OP_EFLAGS);
     WR_cpu(env, cc_src, 0);
-    env->eflags = 0;
+    env->eflags = 0x2;
     env->df = 1;
-    // WR_cpu(env, eflags, 0x2);
 
     /* FPU init */
     for (i = 0; i < 8; i++)
@@ -350,7 +348,7 @@ void cpu_dump_state(CPUState *cpu, FILE *f, int flags) {
 #endif
 
     if (flags & X86_DUMP_GPREGS) {
-        eflags = cpu_get_eflags_dirty(env);
+        eflags = cpu_compute_eflags(env);
         assert(!(eflags & 0xffc08028));
 
 #ifdef TARGET_X86_64
@@ -944,6 +942,10 @@ CPUX86State *cpu_x86_init(const char *cpu_model, int is64) {
         cpu->phys_bits = 32;
     }
 
+    /* libcpu has one local APIC. The apic_state pointer identifies the CPU for the
+       functions of cpu/apic.h, see ioport.c. */
+    cpu->apic_state = (struct APICCommonState *) cpu;
+
     cpu_exec_init(env);
 
     tcg_exec_cpu_init(env_cpu(env));
@@ -965,9 +967,9 @@ void do_cpu_init(CPUX86State *env1) {
     cpu_state_reset(env);
     env_cpu(env)->interrupt_request = sipi;
     env->pat = pat;
-    env_cpu(env)->halted = !cpu_is_bsp(env);
+    env_cpu(env)->halted = !cpu_is_bsp(env_archcpu(env));
 }
 
-int cpu_is_bsp(CPUX86State *env) {
-    return env_cpu(env)->cpu_index == 0;
+bool cpu_is_bsp(X86CPU *cpu) {
+    return CPU(cpu)->cpu_index == 0;
 }

@@ -55,6 +55,10 @@ typedef struct BNDCSReg {
     uint64_t sts;
 } BNDCSReg;
 
+#define BNDCFG_ENABLE      1ULL
+#define BNDCFG_BNDPRESERVE 2ULL
+#define BNDCFG_BDIR_MASK   TARGET_PAGE_MASK
+
 typedef union {
     floatx80 d __attribute__((aligned(16)));
     MMXReg mmx;
@@ -74,6 +78,11 @@ typedef struct {
 #endif
 
 #define NB_OPMASK_REGS 8
+
+typedef enum TPRAccess {
+    TPR_ACCESS_READ,
+    TPR_ACCESS_WRITE,
+} TPRAccess;
 
 typedef struct CPUX86State {
     /* standard registers */
@@ -204,8 +213,8 @@ typedef struct CPUX86State {
     uint8_t nmi_pending;
 
     /* cpu_state_reset() clears everything before this point; size and the
-       fields after it survive a reset. The execution fields that QEMU 1.0
-       kept here (CPU_COMMON) live in CPUState; see cpu/state.h. */
+       fields after it survive a reset. The execution fields are in
+       CPUState, see cpu/state.h. */
     unsigned size; /* sizeof(CPUX86State), checked by libs2ecore against its own build */
 
     uint64_t pat;
@@ -250,13 +259,17 @@ typedef struct CPUX86State {
 
     uint64_t xcr0;
 
-#ifdef ENABLE_PRECISE_EXCEPTION_DEBUGGING
-    target_ulong precise_eip;
-#endif
+    TPRAccess tpr_access_type;
 } CPUX86State;
 
 /* Requires the complete CPUX86State: defines ArchCPU and the CPU caches. */
 #include <cpu/state.h>
+
+typedef ArchCPU X86CPU;
+
+/* S2E: libcpu has no QOM, so these are plain conversions. */
+#define X86_CPU(cs) ((X86CPU *) (cs))
+#define CPU(cpu)    (&(cpu)->parent_obj)
 
 static inline MemTxAttrs cpu_get_mem_attrs(CPUX86State *env) {
     /* S2E: no compound literal, which C++ does not have. */
@@ -350,17 +363,20 @@ static inline int x86_mmu_index_pl(CPUX86State *env, unsigned pl) {
     return mmu_index_base + mmu_index_32;
 }
 
-int check_hw_breakpoints(CPUX86State *env, int force_dr6_update);
-
-void hw_breakpoint_insert(CPUX86State *env, int index);
-void hw_breakpoint_remove(CPUX86State *env, int index);
 void cpu_x86_free_hw_breakpoints(CPUX86State *env);
 void cpu_x86_arm_hw_breakpoints(CPUX86State *env);
+
+/* Arms the breakpoint of a debug register. Returns HF_IOBPT_MASK if it is an I/O
+   breakpoint, 0 otherwise. */
+int hw_breakpoint_insert(CPUX86State *env, int index);
+void hw_breakpoint_remove(CPUX86State *env, int index);
+bool check_hw_breakpoints(CPUX86State *env, bool force_dr6_update);
 
 /* will be suppressed */
 void cpu_x86_update_cr0(CPUX86State *env, uint32_t new_cr0);
 void cpu_x86_update_cr3(CPUX86State *env, target_ulong new_cr3);
 void cpu_x86_update_cr4(CPUX86State *env, uint32_t new_cr4);
+void cpu_x86_update_dr7(CPUX86State *env, uint32_t new_dr7);
 
 int se_x86_tlb_fill(CPUX86State *env, vaddr addr, MMUAccessType access_type, int mmu_idx, bool probe,
                     uintptr_t retaddr);
@@ -371,11 +387,18 @@ void cpu_set_eflags(CPUX86State *env, target_ulong eflags);
 /// FPU control word, as FLDCW does.
 void cpu_x86_fpuc_to_float_status(uint32_t fpuc, float_status *fp_status);
 
-/// Sets the rounding mode and the denormal settings that @p mxcsr selects, as
-/// LDMXCSR does. The flush-to-zero bit goes to @p fp_status.
-void cpu_x86_mxcsr_to_float_status(uint32_t mxcsr, float_status *sse_status, float_status *fp_status);
+/// Sets the rounding mode, the exception flags and the denormal settings of
+/// @p sse_status from @p mxcsr, as LDMXCSR does.
+void cpu_x86_mxcsr_to_float_status(uint32_t mxcsr, float_status *sse_status);
+
+/* Update the bits of hflags that depend on XCR0. */
+void cpu_sync_avx_hflag(CPUX86State *env);
+void cpu_sync_bndcs_hflags(CPUX86State *env);
 
 uint32_t cpu_compute_hflags(const CPUX86State *env);
+
+/* Writes the EFER register and updates the hflags that depend on it. */
+void cpu_load_efer(CPUX86State *env, uint64_t val);
 
 /* Returns the vector of the pending hardware interrupt and clears the bit
    of its source in interrupt_request (CPU_INTERRUPT_HARD_EXT or

@@ -328,9 +328,15 @@ typedef struct ArchCPU {
     /* Must immediately follow parent_obj: cpu_env() and env_cpu() depend on it. */
     CPUArchState env;
 
+    /* The fields below are set when the CPU is created and never change.
+       libs2ecore registers them as one read-only KLEE object, because helpers
+       read them as bitcode. */
     uint32_t phys_bits;
+    uint64_t ucode_rev;
 
-    /* Other target fields (cache info, ...) land here in phase 3 (PORTING.md 3.5). */
+    /* S2E: libcpu has no local APIC. The pointer identifies the CPU to the
+       functions of cpu/apic.h, which forward to the client. */
+    struct APICCommonState *apic_state;
 } ArchCPU;
 
 QEMU_BUILD_BUG_ON(offsetof(ArchCPU, parent_obj) != 0);

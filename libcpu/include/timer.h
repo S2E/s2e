@@ -88,7 +88,11 @@ int64_t cpu_get_ticks(void);
 void cpu_enable_ticks(void);
 void cpu_disable_ticks(void);
 
-uint64_t cpu_get_tsc(void);
+struct CPUX86State;
+
+/// Returns the TSC of the active state. @p env is not used, because libcpu has one
+/// vCPU. It can be null.
+uint64_t cpu_get_tsc(struct CPUX86State *env);
 void cpu_set_tsc(uint64_t tsc);
 
 static inline CPUTimer *libcpu_new_timer_ms(CPUClock *clock, CPUTimerCB *cb, void *opaque) {
