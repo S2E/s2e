@@ -571,13 +571,61 @@ Value *TCGLLVMTranslator::generateCpuStatePtr(uint64_t registerOffset, unsigned 
     return ret;
 }
 
+/// Splits the address of a host memory access into the CPU state and an offset.
+///
+/// The base of the access is usually the CPU state itself. The frontend can also
+/// add a constant offset to it first, for example to get the address of a vector
+/// register.
+///
+/// @param base the base address argument of the TCG load or store
+/// @param offset the constant offset argument. On success, it is updated to be
+/// relative to the CPU state.
+/// @return true if the address is at a constant offset from the CPU state
+bool TCGLLVMTranslator::getCpuStateOffset(TCGArg base, tcg_target_long &offset) {
+    if (arg_temp(base)->kind == TEMP_FIXED) {
+        return true;
+    }
+
+    auto value = getValue(base);
+    auto constant = tcg_target_long(0);
+    while (auto add = dyn_cast<BinaryOperator>(value)) {
+        auto operand = dyn_cast<ConstantInt>(add->getOperand(1));
+        if (add->getOpcode() != Instruction::Add || !operand) {
+            return false;
+        }
+        constant += operand->getSExtValue();
+        value = add->getOperand(0);
+    }
+
+    auto cast = dyn_cast<PtrToIntInst>(value);
+    if (!cast || cast->getPointerOperand() != m_cpuState) {
+        return false;
+    }
+
+    offset += constant;
+    return true;
+}
+
+/// @return the pointer for a host memory access whose base is only known at run
+/// time
+Value *TCGLLVMTranslator::generateHostPtr(TCGArg base, tcg_target_long offset, unsigned bits) {
+    auto addr = m_builder.CreateAdd(getValue(base), ConstantInt::get(wordType(), offset));
+    return m_builder.CreateIntToPtr(addr, intPtrType(bits));
+}
+
 void TCGLLVMTranslator::generateQemuCpuLoad(const TCGArg *args, unsigned memBits, unsigned regBits, bool signExtend) {
     assert(getValue(args[1])->getType() == wordType());
     assert(memBits <= regBits);
-    Value *gep = generateCpuStatePtr(args[2], memBits / 8);
-    Value *v;
+    tcg_target_long offset = args[2];
+    Value *ptr;
 
-    v = m_builder.CreateLoad(intType(memBits), gep);
+    if (getCpuStateOffset(args[1], offset)) {
+        ptr = generateCpuStatePtr(offset, memBits / 8);
+    } else {
+        ptr = generateHostPtr(args[1], offset, memBits);
+    }
+
+    Value *v = m_builder.CreateLoad(intType(memBits), ptr);
     v = m_builder.CreateTrunc(v, intType(memBits));
 
     if (signExtend) {
@@ -588,8 +636,13 @@ void TCGLLVMTranslator::generateQemuCpuLoad(const TCGArg *args, unsigned memBits
 }
 
 void TCGLLVMTranslator::generateQemuCpuStore(const TCGArg *args, unsigned memBits, Value *valueToStore) {
-    // TODO: args[1] contains a ptr to cpu state, we don't use it.
-    tcg_target_ulong offset = args[2];
+    tcg_target_long offset = args[2];
+
+    if (!getCpuStateOffset(args[1], offset)) {
+        auto ptr = generateHostPtr(args[1], offset, memBits);
+        m_builder.CreateStore(m_builder.CreateTrunc(valueToStore, intType(memBits)), ptr);
+        return;
+    }
 
     if (memBits == TARGET_LONG_BITS && offset == m_tcgContext->env_offset_eip) {
         valueToStore = handleSymbolicPcAssignment(valueToStore);

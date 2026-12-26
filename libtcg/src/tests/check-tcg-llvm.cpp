@@ -633,6 +633,45 @@ void addMemoryCases() {
             [](bool) { tcg_gen_qemu_st_i64_chk(s_in_i64[1], s_addr, 0, MO_UQ, s_addrType); });
 }
 
+/// Loads and stores of the CPU state whose base is not env itself. The x86
+/// frontend accesses vector registers through such pointers.
+void addHostPointerCases() {
+    // The base is env plus a constant.
+    addCase("ld_env_plus_const", INDEX_op_ld, TCG_TYPE_I64, [](bool) {
+        TCGv_ptr ptr = tcg_temp_new_ptr();
+        tcg_gen_addi_ptr(ptr, tcg_env, offsetof(TestEnv, in64[1]));
+        tcg_gen_ld_i64(s_out_i64[0], ptr, sizeof(uint64_t));
+        tcg_gen_ld32u_i64(s_out_i64[1], ptr, 4);
+    });
+
+    addCase("st_env_plus_const", INDEX_op_st, TCG_TYPE_I64, [](bool) {
+        TCGv_ptr ptr = tcg_temp_new_ptr();
+        tcg_gen_addi_ptr(ptr, tcg_env, offsetof(TestEnv, mem));
+        tcg_gen_st_i64(s_in_i64[0], ptr, 0);
+        tcg_gen_st_i32(s_in_i32[1], ptr, 8);
+        tcg_gen_st8_i64(s_in_i64[2], ptr, 13);
+    });
+
+    // The base is only known at run time.
+    addCase("ld_env_plus_var", INDEX_op_ld, TCG_TYPE_I64, [](bool) {
+        TCGv_ptr ptr = tcg_temp_new_ptr();
+        TCGv_i64 index = tcg_temp_new_i64();
+        tcg_gen_andi_i64(index, s_in_i64[0], TEST_MEM_SIZE / 2 - 1);
+        tcg_gen_trunc_i64_ptr(ptr, index);
+        tcg_gen_add_ptr(ptr, ptr, tcg_env);
+        tcg_gen_ld_i64(s_out_i64[0], ptr, offsetof(TestEnv, mem));
+    });
+
+    addCase("st_env_plus_var", INDEX_op_st, TCG_TYPE_I64, [](bool) {
+        TCGv_ptr ptr = tcg_temp_new_ptr();
+        TCGv_i64 index = tcg_temp_new_i64();
+        tcg_gen_andi_i64(index, s_in_i64[0], TEST_MEM_SIZE / 2 - 1);
+        tcg_gen_trunc_i64_ptr(ptr, index);
+        tcg_gen_add_ptr(ptr, ptr, tcg_env);
+        tcg_gen_st_i64(s_in_i64[1], ptr, offsetof(TestEnv, mem));
+    });
+}
+
 /// A non-constant value written to the eip global must go through
 /// tcg_llvm_fork_and_concretize(), as a store op to eip does. In S2E, the
 /// handler of that function forks the state for each value of a symbolic PC.
@@ -723,6 +762,7 @@ void addCases() {
         true);
 
     addMemoryCases();
+    addHostPointerCases();
     addEipCases();
     addControlFlowCases();
 }
