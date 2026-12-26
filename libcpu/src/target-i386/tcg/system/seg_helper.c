@@ -18,14 +18,11 @@
  * License along with this library; if not, see <http://www.gnu.org/licenses/>.
  */
 
+/* S2E: the include block is replaced, see s2e/target-deps.h. */
+#include "s2e/target-deps.h"
+
+#include "../helper-tcg.h"
 #include "../seg_helper.h"
-#include "accel/tcg/cpu-ldst.h"
-#include "cpu.h"
-#include "exec/helper-proto.h"
-#include "qemu/log.h"
-#include "qemu/main-loop.h"
-#include "qemu/osdep.h"
-#include "tcg/helper-tcg.h"
 
 void helper_syscall(CPUX86State *env, int next_eip_addend) {
     int selector;

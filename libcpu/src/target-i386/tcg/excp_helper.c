@@ -17,14 +17,10 @@
  * License along with this library; if not, see <http://www.gnu.org/licenses/>.
  */
 
-#include "accel/tcg/cpu-loop.h"
-#include "cpu.h"
-#include "exec/helper-proto.h"
+/* S2E: the include block is replaced, see s2e/target-deps.h. */
+#include "s2e/target-deps.h"
+
 #include "helper-tcg.h"
-#include "qemu/log.h"
-#include "qemu/osdep.h"
-#include "qemu/plugin.h"
-#include "system/runstate.h"
 
 G_NORETURN void helper_raise_interrupt(CPUX86State *env, int intno, int next_eip_addend) {
     raise_interrupt(env, intno, next_eip_addend);

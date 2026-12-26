@@ -17,14 +17,10 @@
  * License along with this library; if not, see <http://www.gnu.org/licenses/>.
  */
 
-#include "accel/tcg/cpu-ldst.h"
-#include "cpu.h"
-#include "exec/helper-proto.h"
+/* S2E: the include block is replaced, see s2e/target-deps.h. */
+#include "s2e/target-deps.h"
+
 #include "helper-tcg.h"
-#include "qemu/atomic128.h"
-#include "qemu/int128.h"
-#include "qemu/osdep.h"
-#include "tcg/tcg.h"
 
 void helper_boundw(CPUX86State *env, target_ulong a0, int v) {
     int low, high;

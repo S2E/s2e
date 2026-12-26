@@ -17,12 +17,10 @@
  * License along with this library; if not, see <http://www.gnu.org/licenses/>.
  */
 
-#include "accel/tcg/cpu-ldst.h"
-#include "cpu.h"
-#include "exec/helper-proto.h"
-#include "exec/target_page.h"
+/* S2E: the include block is replaced, see s2e/target-deps.h. */
+#include "s2e/target-deps.h"
+
 #include "helper-tcg.h"
-#include "qemu/osdep.h"
 
 void helper_bndck(CPUX86State *env, uint32_t fail) {
     if (unlikely(fail)) {

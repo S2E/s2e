@@ -25,6 +25,7 @@
  * se_x86_tlb_fill() below.
  */
 #include "cpu.h"
+#include "tcg/helper-tcg.h"
 
 #include <cpu/accel/cpu-ldst.h>
 #include <cpu/accel/probe.h>

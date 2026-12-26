@@ -17,16 +17,14 @@
  * License along with this library; if not, see <http://www.gnu.org/licenses/>.
  */
 
-#include <math.h>
-#include "accel/tcg/cpu-ldst.h"
+/* S2E: the include block is replaced, see s2e/target-deps.h. */
+#include "s2e/target-deps.h"
+
+#include <fpu/softfloat-macros.h>
+#include <fpu/softfloat.h>
+
 #include "access.h"
-#include "cpu.h"
-#include "exec/cputlb.h"
-#include "exec/helper-proto.h"
-#include "fpu/softfloat-macros.h"
-#include "fpu/softfloat.h"
 #include "helper-tcg.h"
-#include "qemu/osdep.h"
 #include "tcg-cpu.h"
 
 /* float macros */

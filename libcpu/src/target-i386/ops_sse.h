@@ -18,9 +18,9 @@
  * License along with this library; if not, see <http://www.gnu.org/licenses/>.
  */
 
-#include "crypto/aes-round.h"
-#include "crypto/aes.h"
-#include "crypto/clmul.h"
+#include <utils/aes-round.h>
+#include <utils/aes.h>
+#include <utils/clmul.h>
 
 #if SHIFT == 0
 #define Reg MMXReg

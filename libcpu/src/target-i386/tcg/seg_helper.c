@@ -18,17 +18,12 @@
  * License along with this library; if not, see <http://www.gnu.org/licenses/>.
  */
 
-#include "seg_helper.h"
-#include "accel/tcg/cpu-ldst.h"
-#include "accel/tcg/probe.h"
+/* S2E: the include block is replaced, see s2e/target-deps.h. */
+#include "s2e/target-deps.h"
+
 #include "access.h"
-#include "cpu.h"
-#include "exec/helper-proto.h"
-#include "exec/log.h"
 #include "helper-tcg.h"
-#include "qemu/log.h"
-#include "qemu/osdep.h"
-#include "qemu/plugin.h"
+#include "seg_helper.h"
 #include "tcg-cpu.h"
 
 #ifdef TARGET_X86_64

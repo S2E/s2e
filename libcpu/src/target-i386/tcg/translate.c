@@ -16,27 +16,25 @@
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, see <http://www.gnu.org/licenses/>.
  */
-#include "qemu/osdep.h"
+/* S2E: the include block is replaced, see s2e/target-deps.h. */
+#include "s2e/target-deps.h"
+#ifdef CONFIG_SYMBEX
+#include "s2e/translate-events.h"
+#endif
 
-#include "accel/tcg/cpu-mmu-index.h"
-#include "cpu.h"
-#include "exec/target_page.h"
-#include "exec/translation-block.h"
-#include "exec/translator.h"
-#include "fpu/softfloat.h"
-#include "qemu/host-utils.h"
-#include "tcg/tcg-op-gvec.h"
-#include "tcg/tcg-op.h"
+#include <cpu/accel/cpu-mmu-index.h>
+#include <cpu/disas.h>
+#include <cpu/exec/translator.h>
+#include <tcg/tcg-op-gvec.h>
+#include <tcg/tcg-op.h>
+
+#include <tcg/exec/helper-gen.h>
 
 #include "decode-new.h"
-#include "exec/helper-gen.h"
-#include "exec/helper-proto.h"
 #include "helper-tcg.h"
 
-#include "exec/log.h"
-
 #define HELPER_H "helper.h"
-#include "exec/helper-info.c.inc"
+#include <tcg/exec/helper-info.c.inc>
 #undef HELPER_H
 
 /* Fixes for Windows namespace pollution.  */

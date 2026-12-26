@@ -20,7 +20,7 @@
 #ifndef I386_HELPER_TCG_H
 #define I386_HELPER_TCG_H
 
-#include "qemu/host-utils.h"
+#include <utils/host-utils.h>
 
 /* Maximum instruction code size */
 #define TARGET_MAX_INSN_SIZE 16

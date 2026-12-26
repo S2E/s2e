@@ -17,12 +17,10 @@
  * License along with this library; if not, see <http://www.gnu.org/licenses/>.
  */
 
-#include "accel/tcg/cpu-loop.h"
-#include "cpu.h"
-#include "exec/helper-proto.h"
-#include "exec/watchpoint.h"
-#include "qemu/osdep.h"
-#include "tcg/helper-tcg.h"
+/* S2E: the include block is replaced, see s2e/target-deps.h. */
+#include "s2e/target-deps.h"
+
+#include "../helper-tcg.h"
 
 static inline bool hw_local_breakpoint_enabled(unsigned long dr7, int index) {
     return (dr7 >> (index * 2)) & 1;

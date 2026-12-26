@@ -17,11 +17,10 @@
  * License along with this library; if not, see <http://www.gnu.org/licenses/>.
  */
 
-#include "cpu.h"
-#include "exec/helper-proto.h"
-#include "exec/log.h"
-#include "qemu/osdep.h"
-#include "tcg/helper-tcg.h"
+/* S2E: the include block is replaced, see s2e/target-deps.h. */
+#include "s2e/target-deps.h"
+
+#include "../helper-tcg.h"
 
 static void sm_state_init_64(X86CPU *cpu) {
 #ifdef TARGET_X86_64

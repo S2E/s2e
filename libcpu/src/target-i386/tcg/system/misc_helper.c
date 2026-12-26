@@ -17,33 +17,8 @@
  * License along with this library; if not, see <http://www.gnu.org/licenses/>.
  */
 
-#include "accel/tcg/cpu-ldst.h"
-#include "accel/tcg/cpu-loop.h"
-#include "cpu.h"
-#include "exec/cputlb.h"
-#include "exec/helper-proto.h"
-#include "hw/i386/apic.h"
-#include "qemu/main-loop.h"
-#include "qemu/osdep.h"
-#include "system/address-spaces.h"
-#include "system/memory.h"
-#include "tcg/helper-tcg.h"
-
-void helper_outb(CPUX86State *env, uint32_t port, uint32_t data) {
-    address_space_stb(&address_space_io, port, data, cpu_get_mem_attrs(env), NULL);
-}
-
-target_ulong helper_inb(CPUX86State *env, uint32_t port) {
-    return address_space_ldub(&address_space_io, port, cpu_get_mem_attrs(env), NULL);
-}
-
-void helper_outw(CPUX86State *env, uint32_t port, uint32_t data) {
-    address_space_stw_le(&address_space_io, port, data, cpu_get_mem_attrs(env), NULL);
-}
-
-target_ulong helper_inw(CPUX86State *env, uint32_t port) {
-    return address_space_lduw_le(&address_space_io, port, cpu_get_mem_attrs(env), NULL);
-}
+/* S2E: the include block is replaced, see s2e/target-deps.h. */
+#include "s2e/target-deps.h"
 
 void helper_outl(CPUX86State *env, uint32_t port, uint32_t data) {
     address_space_stl_le(&address_space_io, port, data, cpu_get_mem_attrs(env), NULL);

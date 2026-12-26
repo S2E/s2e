@@ -1,12 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Access guest memory in blocks. */
 
+/* S2E: the include block is replaced, see s2e/target-deps.h. */
+#include "s2e/target-deps.h"
+
 #include "access.h"
-#include "accel/tcg/cpu-ldst.h"
-#include "accel/tcg/probe.h"
-#include "cpu.h"
-#include "exec/target_page.h"
-#include "qemu/osdep.h"
 
 void access_prepare_mmu(X86Access *ret, CPUX86State *env, vaddr vaddr, unsigned size, MMUAccessType type, int mmu_idx,
                         uintptr_t ra) {

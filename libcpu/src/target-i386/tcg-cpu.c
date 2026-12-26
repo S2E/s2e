@@ -24,7 +24,10 @@
 /// is not registered as a KLEE object, so the softmmu hooks that the bitcode
 /// also needs stay in op_helper.c.
 
-#include "s2e/accel-deps.h"
+#include "s2e/target-deps.h"
+
+#include "tcg/helper-tcg.h"
+#include "tcg/tcg-cpu.h"
 
 static TCGTBCPUState x86_get_tb_cpu_state(CPUState *cs) {
     CPUX86State *env = cpu_env(cs);

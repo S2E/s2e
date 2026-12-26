@@ -17,13 +17,10 @@
  * License along with this library; if not, see <http://www.gnu.org/licenses/>.
  */
 
-#include "accel/tcg/cpu-loop.h"
-#include "cpu.h"
-#include "exec/cputlb.h"
-#include "exec/helper-proto.h"
+/* S2E: the include block is replaced, see s2e/target-deps.h. */
+#include "s2e/target-deps.h"
+
 #include "helper-tcg.h"
-#include "qemu/log.h"
-#include "qemu/osdep.h"
 
 /*
  * NOTE: the translator must set DisasContext.cc_op to CC_OP_EFLAGS
