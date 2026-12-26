@@ -1146,6 +1146,15 @@ void Executor::executeInstruction(ExecutionState &state, KInstruction *ki) {
 
             // Floating point instructions
 
+        case Instruction::FNeg: {
+            // Only flips the sign bit, also for NaNs, so the value can stay symbolic.
+            ref<Expr> arg = eval(ki, 0, llvmState).value;
+            Expr::Width width = arg->getWidth();
+            ref<Expr> sign = ConstantExpr::alloc(llvm::APInt::getSignMask(width));
+            llvmState.bindLocal(ki, XorExpr::create(sign, arg));
+            break;
+        }
+
         case Instruction::FAdd: {
             ref<ConstantExpr> left = state.toConstant(eval(ki, 0, llvmState).value, "floating point");
             ref<ConstantExpr> right = state.toConstant(eval(ki, 1, llvmState).value, "floating point");

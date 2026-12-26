@@ -1136,7 +1136,29 @@ static uint32_t evalSIToFP(uint32_t val) {
     return (uint32_t) dyn_cast<klee::ConstantExpr>(r)->getZExtValue();
 }
 
+/// FNeg: f64 → f64.
+static klee::ref<klee::Expr> evalFNeg(const klee::ref<klee::Expr> &value) {
+    llvm::LLVMContext ctx;
+    auto *f64Ty = llvm::Type::getDoubleTy(ctx);
+    TestExecutor executor(ctx);
+    auto *fn = llvm::Function::Create(llvm::FunctionType::get(f64Ty, {f64Ty}, false), llvm::Function::ExternalLinkage,
+                                      "f", executor.getLLVMModule());
+    llvm::IRBuilder<> builder(llvm::BasicBlock::Create(ctx, "entry", fn));
+    builder.CreateRet(builder.CreateFNeg(fn->getArg(0)));
+    ExecutionStatePtr s = executor.createState();
+    return executor.runFunction(*s, fn, {value});
+}
+
 // ── binary arithmetic ────────────────────────────────────────
+
+TEST(ExecutorTest, FNeg) {
+    auto neg = [](uint64_t v) {
+        return dyn_cast<klee::ConstantExpr>(evalFNeg(klee::ConstantExpr::create(v, Expr::Int64)))->getZExtValue();
+    };
+    EXPECT_EQ(neg(0x3FF0000000000000u), 0xBFF0000000000000u); // -(1) = -1
+    EXPECT_EQ(neg(0x0000000000000000u), 0x8000000000000000u); // -(+0) = -0
+    EXPECT_EQ(neg(0xFFF8000000000001u), 0x7FF8000000000001u); // only the sign of a NaN changes
+}
 
 TEST(ExecutorTest, FAdd) {
     EXPECT_EQ(evalFBinop(Instruction::FAdd, 0x3F800000u, 0x40000000u), 0x40400000u); // 1+2=3
