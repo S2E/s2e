@@ -449,6 +449,18 @@ G_NORETURN void helper_hlt(CPUX86State *env) {
     CPUState *cs = env_cpu(env);
 
     do_end_instruction(env);
+
+    /*
+     * S2E: a delayed #DB (see breakpoint_handler()) is raised right after this
+     * instruction, and a debug exception resumes a halted processor, so the CPU
+     * does not halt. Halting could leave the #DB pending while the CPU waits for
+     * an interrupt that never comes.
+     */
+    if (env->delayed_db) {
+        cs->exception_index = -1;
+        cpu_loop_exit(cs);
+    }
+
     cs->halted = 1;
     cs->exception_index = EXCP_HLT;
     cpu_loop_exit(cs);

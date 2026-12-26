@@ -42,7 +42,10 @@ static inline int hw_breakpoint_len(unsigned long dr7, int index) {
     return (len == 2) ? 8 : len + 1;
 }
 
-static int hw_breakpoint_insert(CPUX86State *env, int index) {
+/* S2E: KLEE cannot read the breakpoint and watchpoint objects, which are on the
+   host heap. The functions that use them are native, and the bitcode calls them. */
+#ifndef SYMBEX_LLVM_LIB
+int hw_breakpoint_insert(CPUX86State *env, int index) {
     CPUState *cs = env_cpu(env);
     target_ulong dr7 = env->dr[7];
     target_ulong drN = env->dr[index];
@@ -79,7 +82,7 @@ static int hw_breakpoint_insert(CPUX86State *env, int index) {
     return 0;
 }
 
-static void hw_breakpoint_remove(CPUX86State *env, int index) {
+void hw_breakpoint_remove(CPUX86State *env, int index) {
     CPUState *cs = env_cpu(env);
 
     switch (hw_breakpoint_type(env->dr[7], index)) {
@@ -103,6 +106,8 @@ static void hw_breakpoint_remove(CPUX86State *env, int index) {
             break;
     }
 }
+
+#endif
 
 void cpu_x86_update_dr7(CPUX86State *env, uint32_t new_dr7) {
     target_ulong old_dr7 = env->dr[7];
@@ -145,6 +150,7 @@ void cpu_x86_update_dr7(CPUX86State *env, uint32_t new_dr7) {
     env->hflags = (env->hflags & ~HF_IOBPT_MASK) | iobpt;
 }
 
+#ifndef SYMBEX_LLVM_LIB
 bool check_hw_breakpoints(CPUX86State *env, bool force_dr6_update) {
     target_ulong dr6;
     int reg;
@@ -185,32 +191,111 @@ bool check_hw_breakpoints(CPUX86State *env, bool force_dr6_update) {
     return hit_enabled;
 }
 
+/*
+ * S2E: frees the breakpoint and watchpoint objects that the debug registers
+ * armed. The slot pointers and watchpoint_hit keep their values, which
+ * cpu_x86_arm_hw_breakpoints() compares but does not dereference.
+ */
+void cpu_x86_free_hw_breakpoints(CPUX86State *env) {
+    cpu_breakpoint_remove_all(env_cpu(env), BP_CPU);
+    cpu_watchpoint_remove_all(env_cpu(env), BP_CPU);
+}
+
+/*
+ * S2E: arms the breakpoints and watchpoints that DR7 enables. The objects that
+ * the lists, the slots and watchpoint_hit point to may have been freed, so they
+ * are replaced without being read. A watchpoint hit that the CPU loop has not
+ * handled yet moves to the new watchpoint of the same slot.
+ */
+void cpu_x86_arm_hw_breakpoints(CPUX86State *env) {
+    CPUState *cs = env_cpu(env);
+    int hit_slot = -1;
+
+    for (int i = 0; i < DR7_MAX_BP; i++) {
+        if (cs->watchpoint_hit && env->cpu_watchpoint[i] == cs->watchpoint_hit) {
+            hit_slot = i;
+        }
+    }
+
+    QTAILQ_INIT(&cs->breakpoints);
+    QTAILQ_INIT(&cs->watchpoints);
+    cs->watchpoint_hit = NULL;
+    for (int i = 0; i < DR7_MAX_BP; i++) {
+        /* This also clears cpu_watchpoint[i], which is in a union with it. */
+        env->cpu_breakpoint[i] = NULL;
+    }
+    env->hflags &= ~HF_IOBPT_MASK;
+    for (int i = 0; i < DR7_MAX_BP; i++) {
+        env->hflags |= hw_breakpoint_insert(env, i);
+    }
+
+    if (hit_slot >= 0 && (hw_breakpoint_type(env->dr[7], hit_slot) & 1) && env->cpu_watchpoint[hit_slot]) {
+        cs->watchpoint_hit = env->cpu_watchpoint[hit_slot];
+        cs->watchpoint_hit->flags |= BP_WATCHPOINT_HIT;
+    }
+}
+
 void breakpoint_handler(CPUState *cs) {
-    X86CPU *cpu = X86_CPU(cs);
-    CPUX86State *env = &cpu->env;
+    CPUX86State *env = cpu_env(cs);
+    /*
+     * S2E: the DR6 bits of a #DB that waited for the last instruction to complete,
+     * see the HF_INHIBIT_IRQ_MASK case below. This function then runs through
+     * CPU_INTERRUPT_DEBUG, or before that instruction through an instruction
+     * breakpoint on it. In both cases it raises only the delayed #DB. An
+     * instruction breakpoint gets its own #DB when the CPU loop reaches it again.
+     */
+    target_ulong delayed_hits = env->delayed_db;
+
+    if (delayed_hits) {
+        env->delayed_db = 0;
+        cpu_reset_interrupt(cs, CPU_INTERRUPT_DEBUG);
+    }
 
     if (cs->watchpoint_hit) {
         if (cs->watchpoint_hit->flags & BP_CPU) {
+            target_ulong dr6 = env->dr[6];
+
             cs->watchpoint_hit = NULL;
             if (check_hw_breakpoints(env, false)) {
                 /*
-                 * FIXME: #DB should be delayed by one instruction if
-                 * INHIBIT_IRQ is set (STI cannot trigger a watchpoint).
-                 * The delayed #DB should also fuse with one generated
-                 * by ICEBP (aka INT1).
+                 * S2E: after mov ss or pop ss, the processor delays the #DB until
+                 * the next instruction completes, so that a stack switch made of mov
+                 * ss and mov esp cannot be interrupted. When that instruction is
+                 * syscall, sysenter or a software interrupt, the #DB arrives at the
+                 * first instruction of the handler. HF_INHIBIT_IRQ_MASK is set here
+                 * only if the instruction that just completed set it, because
+                 * gen_eob() clears the flag at the end of an instruction that starts
+                 * with it. Only mov ss, pop ss and sti set it, and sti does not
+                 * access memory. DR6 keeps its value until the #DB is raised. A data
+                 * breakpoint hit by the next instruction joins the delayed #DB.
                  */
+                if (env->hflags & HF_INHIBIT_IRQ_MASK) {
+                    env->delayed_db = (env->dr[6] & 0xf) | delayed_hits;
+                    env->dr[6] = dr6;
+                    x86_cpu_delay_debug_excp(cs);
+                    cpu_loop_exit_noexc(cs);
+                }
+
+                env->dr[6] |= delayed_hits;
                 raise_exception(env, EXCP01_DB);
-            } else {
+            } else if (!delayed_hits) {
                 cpu_loop_exit_noexc(cs);
             }
         }
-    } else {
+    } else if (!delayed_hits) {
         if (cpu_breakpoint_test(cs, env->eip, BP_CPU)) {
             check_hw_breakpoints(env, true);
             raise_exception(env, EXCP01_DB);
         }
     }
+
+    /* S2E: raises the delayed #DB, see above. */
+    if (delayed_hits) {
+        env->dr[6] = (env->dr[6] & ~0xf) | delayed_hits;
+        raise_exception(env, EXCP01_DB);
+    }
 }
+#endif
 
 target_ulong helper_get_dr(CPUX86State *env, int reg) {
     if (reg >= 4 && reg < 6) {
