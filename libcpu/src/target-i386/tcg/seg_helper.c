@@ -297,6 +297,7 @@ static void switch_tss_ra(CPUX86State *env, int tss_selector, uint32_t e1, uint3
     int mmu_index, index;
     target_ulong ptr;
     X86Access old, new;
+    int old_cpl = env->hflags & HF_CPL_MASK;
 
     type = (e2 >> DESC_TYPE_SHIFT) & 0xf;
     LOG_PCALL("switch_tss: sel=0x%04x type=%d src=%d\n", tss_selector, type, source);
@@ -497,6 +498,9 @@ static void switch_tss_ra(CPUX86State *env, int tss_selector, uint32_t e1, uint3
     env->ldt.base = 0;
     env->ldt.limit = 0;
     env->ldt.flags = 0;
+
+    /* S2E: load_seg_vm() and cpu_x86_load_seg_cache() did not set the final CPL. */
+    se_privilege_change(old_cpl, (new_eflags & VM_MASK) ? 3 : (new_segs[R_CS] & 3));
 
     /* load the LDT */
     if (new_ldt & 4) {
@@ -830,6 +834,8 @@ static void do_interrupt_protected(CPUX86State *env, int intno, int is_int, int 
     selector = (selector & ~3) | dpl;
     cpu_x86_load_seg_cache(env, R_CS, selector, get_seg_base(e1, e2), get_seg_limit(e1, e2), e2);
     env->eip = offset;
+
+    se_privilege_change(cpl, dpl); /* S2E */
 }
 
 #ifdef TARGET_X86_64
@@ -1056,6 +1062,8 @@ void helper_sysret(CPUX86State *env, int dflag) {
                                DESC_G_MASK | DESC_B_MASK | DESC_P_MASK | DESC_S_MASK | (3 << DESC_DPL_SHIFT) |
                                    DESC_W_MASK | DESC_A_MASK);
     }
+
+    se_privilege_change(cpl, 3); /* S2E */
 }
 
 /* real mode interrupt */
@@ -1816,6 +1824,8 @@ void helper_lcall_protected(CPUX86State *env, int new_cs, target_ulong new_eip, 
         cpu_x86_load_seg_cache(env, R_CS, selector, get_seg_base(e1, e2), get_seg_limit(e1, e2), e2);
         SET_ESP(sa.sp, sa.sp_mask);
         env->eip = offset;
+
+        se_privilege_change(cpl, dpl); /* S2E */
     }
 }
 
@@ -2080,7 +2090,9 @@ return_to_vm86:
     load_seg_vm(env, R_GS, new_gs & 0xffff);
 
     env->eip = new_eip & 0xffff;
-    env->regs[R_ESP] = new_esp;
+    WR_cpu(env, regs[R_ESP], new_esp);
+
+    se_privilege_change(cpl, 3); /* S2E */
 }
 
 void helper_iret_protected(CPUX86State *env, int shift, int next_eip) {
@@ -2118,6 +2130,8 @@ void helper_lret_protected(CPUX86State *env, int shift, int addend) {
 }
 
 void helper_sysenter(CPUX86State *env) {
+    int cpl = env->hflags & HF_CPL_MASK;
+
     if (env->sysenter_cs == 0) {
         raise_exception_err_ra(env, EXCP0D_GPF, 0, GETPC());
     }
@@ -2139,6 +2153,8 @@ void helper_sysenter(CPUX86State *env) {
                            DESC_G_MASK | DESC_B_MASK | DESC_P_MASK | DESC_S_MASK | DESC_W_MASK | DESC_A_MASK);
     env->regs[R_ESP] = env->sysenter_esp;
     env->eip = env->sysenter_eip;
+
+    se_privilege_change(cpl, 0); /* S2E */
 }
 
 void helper_sysexit(CPUX86State *env, int dflag) {
@@ -2168,6 +2184,8 @@ void helper_sysexit(CPUX86State *env, int dflag) {
     }
     env->regs[R_ESP] = env->regs[R_ECX];
     env->eip = env->regs[R_EDX];
+
+    se_privilege_change(cpl, 3); /* S2E */
 }
 
 target_ulong helper_lsl(CPUX86State *env, target_ulong selector1) {

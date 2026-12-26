@@ -26,6 +26,7 @@
 
 void helper_syscall(CPUX86State *env, int next_eip_addend) {
     int selector;
+    int cpl = env->hflags & HF_CPL_MASK;
 
     if (!(env->efer & MSR_EFER_SCE)) {
         raise_exception_err_ra(env, EXCP06_ILLOP, 0, GETPC());
@@ -65,6 +66,8 @@ void helper_syscall(CPUX86State *env, int next_eip_addend) {
                                DESC_G_MASK | DESC_B_MASK | DESC_P_MASK | DESC_S_MASK | DESC_W_MASK | DESC_A_MASK);
         env->eip = (uint32_t) env->star;
     }
+
+    se_privilege_change(cpl, 0); /* S2E */
 }
 
 void handle_even_inj(CPUX86State *env, int intno, int is_int, int error_code, int is_hw, int rm) {

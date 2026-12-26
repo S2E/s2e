@@ -127,6 +127,7 @@ void helper_vmrun(CPUX86State *env, int aflag, int next_eip_addend) {
     uint64_t new_cr4;
     uint64_t new_dr6;
     uint64_t new_dr7;
+    int cpl = env->hflags & HF_CPL_MASK;
 
     if (aflag == 2) {
         addr = env->regs[R_EAX];
@@ -307,6 +308,8 @@ void helper_vmrun(CPUX86State *env, int aflag, int next_eip_addend) {
     if (virtual_gif_set(env)) {
         env->hflags2 |= HF2_VGIF_MASK;
     }
+
+    se_privilege_change(cpl, env->hflags & HF_CPL_MASK); /* S2E */
 
     /* maybe we need to inject an event */
     event_inj = x86_ldl_phys(cs, env->vm_vmcb + offsetof(struct vmcb, control.event_inj));
@@ -589,6 +592,7 @@ void cpu_vmexit(CPUX86State *env, uint64_t exit_code, uint64_t exit_info_1, uint
 
 void do_vmexit(CPUX86State *env) {
     CPUState *cs = env_cpu(env);
+    int cpl = env->hflags & HF_CPL_MASK;
 
     if (env->hflags & HF_INHIBIT_IRQ_MASK) {
         x86_stl_phys(cs, env->vm_vmcb + offsetof(struct vmcb, control.int_state), SVM_INTERRUPT_SHADOW_MASK);
@@ -689,6 +693,8 @@ void do_vmexit(CPUX86State *env) {
 
     env->hflags2 &= ~HF2_GIF_MASK;
     env->hflags2 &= ~HF2_VGIF_MASK;
+
+    se_privilege_change(cpl, env->hflags & HF_CPL_MASK); /* S2E */
 
     /* FIXME: Checks the reloaded host state for consistency. */
 
