@@ -20,13 +20,9 @@
 /* S2E: the include block is replaced, see s2e/target-deps.h. */
 #include "s2e/target-deps.h"
 
-void helper_outl(CPUX86State *env, uint32_t port, uint32_t data) {
-    address_space_stl_le(&address_space_io, port, data, cpu_get_mem_attrs(env), NULL);
-}
+#include "../helper-tcg.h"
 
-target_ulong helper_inl(CPUX86State *env, uint32_t port) {
-    return address_space_ldl_le(&address_space_io, port, cpu_get_mem_attrs(env), NULL);
-}
+/* S2E: the port I/O helpers are in s2e/x86-helpers.c. */
 
 target_ulong helper_read_cr8(CPUX86State *env) {
     if (!(env->hflags2 & HF2_VINTR_MASK)) {
@@ -73,6 +69,9 @@ void helper_write_crN(CPUX86State *env, int reg, target_ulong t0) {
                 bql_lock();
                 cpu_set_apic_tpr(env_archcpu(env)->apic_state, t0);
                 bql_unlock();
+                /* S2E: the KVM client may now have an interrupt to inject. It can only
+                   do so after the CPU loop exits. */
+                cpu_exit(env_cpu(env));
             }
             env->int_ctl = (env->int_ctl & ~V_TPR_MASK) | (t0 & V_TPR_MASK);
 
@@ -89,15 +88,12 @@ void helper_write_crN(CPUX86State *env, int reg, target_ulong t0) {
     }
 }
 
-void helper_wrmsr(CPUX86State *env) {
-    uint64_t val;
+/* S2E: the body of upstream's helper_wrmsr(). libs2e also writes MSRs, through
+   helper_wrmsr_v(). Returns false if the write must raise #GP. */
+static bool se_wrmsr(CPUX86State *env, uint32_t msr, uint64_t val) {
     CPUState *cs = env_cpu(env);
 
-    cpu_svm_check_intercept_param(env, SVM_EXIT_MSR, 1, GETPC());
-
-    val = ((uint32_t) env->regs[R_EAX]) | ((uint64_t) ((uint32_t) env->regs[R_EDX]) << 32);
-
-    switch ((uint32_t) env->regs[R_ECX]) {
+    switch (msr) {
         case MSR_IA32_SYSENTER_CS:
             env->sysenter_cs = val & 0xffff;
             break;
@@ -191,7 +187,7 @@ void helper_wrmsr(CPUX86State *env) {
         case MSR_MTRRphysBase(5):
         case MSR_MTRRphysBase(6):
         case MSR_MTRRphysBase(7):
-            env->mtrr_var[((uint32_t) env->regs[R_ECX] - MSR_MTRRphysBase(0)) / 2].base = val;
+            env->mtrr_var[(msr - MSR_MTRRphysBase(0)) / 2].base = val;
             break;
         case MSR_MTRRphysMask(0):
         case MSR_MTRRphysMask(1):
@@ -201,14 +197,14 @@ void helper_wrmsr(CPUX86State *env) {
         case MSR_MTRRphysMask(5):
         case MSR_MTRRphysMask(6):
         case MSR_MTRRphysMask(7):
-            env->mtrr_var[((uint32_t) env->regs[R_ECX] - MSR_MTRRphysMask(0)) / 2].mask = val;
+            env->mtrr_var[(msr - MSR_MTRRphysMask(0)) / 2].mask = val;
             break;
         case MSR_MTRRfix64K_00000:
-            env->mtrr_fixed[(uint32_t) env->regs[R_ECX] - MSR_MTRRfix64K_00000] = val;
+            env->mtrr_fixed[msr - MSR_MTRRfix64K_00000] = val;
             break;
         case MSR_MTRRfix16K_80000:
         case MSR_MTRRfix16K_A0000:
-            env->mtrr_fixed[(uint32_t) env->regs[R_ECX] - MSR_MTRRfix16K_80000 + 1] = val;
+            env->mtrr_fixed[msr - MSR_MTRRfix16K_80000 + 1] = val;
             break;
         case MSR_MTRRfix4K_C0000:
         case MSR_MTRRfix4K_C8000:
@@ -218,7 +214,7 @@ void helper_wrmsr(CPUX86State *env) {
         case MSR_MTRRfix4K_E8000:
         case MSR_MTRRfix4K_F0000:
         case MSR_MTRRfix4K_F8000:
-            env->mtrr_fixed[(uint32_t) env->regs[R_ECX] - MSR_MTRRfix4K_C0000 + 3] = val;
+            env->mtrr_fixed[msr - MSR_MTRRfix4K_C0000 + 3] = val;
             break;
         case MSR_MTRRdefType:
             env->mtrr_deftype = val;
@@ -245,7 +241,7 @@ void helper_wrmsr(CPUX86State *env) {
             break;
         case MSR_APIC_START ... MSR_APIC_END: {
             int ret;
-            int index = (uint32_t) env->regs[R_ECX] - MSR_APIC_START;
+            int index = msr - MSR_APIC_START;
 
             bql_lock();
             ret = apic_msr_write(env_archcpu(env)->apic_state, index, val);
@@ -257,9 +253,8 @@ void helper_wrmsr(CPUX86State *env) {
             break;
         }
         default:
-            if ((uint32_t) env->regs[R_ECX] >= MSR_MC0_CTL &&
-                (uint32_t) env->regs[R_ECX] < MSR_MC0_CTL + (4 * env->mcg_cap & 0xff)) {
-                uint32_t offset = (uint32_t) env->regs[R_ECX] - MSR_MC0_CTL;
+            if (msr >= MSR_MC0_CTL && msr < MSR_MC0_CTL + (4 * env->mcg_cap & 0xff)) {
+                uint32_t offset = msr - MSR_MC0_CTL;
                 if ((offset & 0x3) != 0 || (val == 0 || val == ~(uint64_t) 0)) {
                     env->mce_banks[offset] = val;
                 }
@@ -268,18 +263,38 @@ void helper_wrmsr(CPUX86State *env) {
             /* XXX: exception? */
             break;
     }
-    return;
+    return true;
 error:
-    raise_exception_err_ra(env, EXCP0D_GPF, 0, GETPC());
+    return false;
 }
 
-void helper_rdmsr(CPUX86State *env) {
+void helper_wrmsr(CPUX86State *env) {
+    uint64_t val;
+
+    cpu_svm_check_intercept_param(env, SVM_EXIT_MSR, 1, GETPC());
+
+    val = ((uint32_t) env->regs[R_EAX]) | ((uint64_t) ((uint32_t) env->regs[R_EDX]) << 32);
+
+    if (!se_wrmsr(env, env->regs[R_ECX], val)) {
+        raise_exception_err_ra(env, EXCP0D_GPF, 0, GETPC());
+    }
+}
+
+#ifndef SYMBEX_LLVM_LIB
+/* S2E: writes an MSR for libs2e, which ignores invalid values. */
+void helper_wrmsr_v(target_ulong index, uint64_t val) {
+    extern CPUX86State *env;
+
+    se_wrmsr(env, index, val);
+}
+#endif
+
+/* S2E: the body of upstream's helper_rdmsr(), see se_wrmsr(). */
+static bool se_rdmsr(CPUX86State *env, uint32_t msr, uint64_t *pval) {
     X86CPU *x86_cpu = env_archcpu(env);
     uint64_t val;
 
-    cpu_svm_check_intercept_param(env, SVM_EXIT_MSR, 0, GETPC());
-
-    switch ((uint32_t) env->regs[R_ECX]) {
+    switch (msr) {
         case MSR_IA32_SYSENTER_CS:
             val = env->sysenter_cs;
             break;
@@ -347,7 +362,7 @@ void helper_rdmsr(CPUX86State *env) {
         case MSR_MTRRphysBase(5):
         case MSR_MTRRphysBase(6):
         case MSR_MTRRphysBase(7):
-            val = env->mtrr_var[((uint32_t) env->regs[R_ECX] - MSR_MTRRphysBase(0)) / 2].base;
+            val = env->mtrr_var[(msr - MSR_MTRRphysBase(0)) / 2].base;
             break;
         case MSR_MTRRphysMask(0):
         case MSR_MTRRphysMask(1):
@@ -357,14 +372,14 @@ void helper_rdmsr(CPUX86State *env) {
         case MSR_MTRRphysMask(5):
         case MSR_MTRRphysMask(6):
         case MSR_MTRRphysMask(7):
-            val = env->mtrr_var[((uint32_t) env->regs[R_ECX] - MSR_MTRRphysMask(0)) / 2].mask;
+            val = env->mtrr_var[(msr - MSR_MTRRphysMask(0)) / 2].mask;
             break;
         case MSR_MTRRfix64K_00000:
             val = env->mtrr_fixed[0];
             break;
         case MSR_MTRRfix16K_80000:
         case MSR_MTRRfix16K_A0000:
-            val = env->mtrr_fixed[(uint32_t) env->regs[R_ECX] - MSR_MTRRfix16K_80000 + 1];
+            val = env->mtrr_fixed[msr - MSR_MTRRfix16K_80000 + 1];
             break;
         case MSR_MTRRfix4K_C0000:
         case MSR_MTRRfix4K_C8000:
@@ -374,7 +389,7 @@ void helper_rdmsr(CPUX86State *env) {
         case MSR_MTRRfix4K_E8000:
         case MSR_MTRRfix4K_F0000:
         case MSR_MTRRfix4K_F8000:
-            val = env->mtrr_fixed[(uint32_t) env->regs[R_ECX] - MSR_MTRRfix4K_C0000 + 3];
+            val = env->mtrr_fixed[msr - MSR_MTRRfix4K_C0000 + 3];
             break;
         case MSR_MTRRdefType:
             val = env->mtrr_deftype;
@@ -415,21 +430,20 @@ void helper_rdmsr(CPUX86State *env) {
         }
         case MSR_APIC_START ... MSR_APIC_END: {
             int ret;
-            int index = (uint32_t) env->regs[R_ECX] - MSR_APIC_START;
+            int index = msr - MSR_APIC_START;
 
             bql_lock();
             ret = apic_msr_read(x86_cpu->apic_state, index, &val);
             bql_unlock();
             if (ret < 0) {
-                raise_exception_err_ra(env, EXCP0D_GPF, 0, GETPC());
+                return false;
             }
 
             break;
         }
         default:
-            if ((uint32_t) env->regs[R_ECX] >= MSR_MC0_CTL &&
-                (uint32_t) env->regs[R_ECX] < MSR_MC0_CTL + (4 * env->mcg_cap & 0xff)) {
-                uint32_t offset = (uint32_t) env->regs[R_ECX] - MSR_MC0_CTL;
+            if (msr >= MSR_MC0_CTL && msr < MSR_MC0_CTL + (4 * env->mcg_cap & 0xff)) {
+                uint32_t offset = msr - MSR_MC0_CTL;
                 val = env->mce_banks[offset];
                 break;
             }
@@ -437,9 +451,31 @@ void helper_rdmsr(CPUX86State *env) {
             val = 0;
             break;
     }
+    *pval = val;
+    return true;
+}
+
+void helper_rdmsr(CPUX86State *env) {
+    uint64_t val;
+
+    cpu_svm_check_intercept_param(env, SVM_EXIT_MSR, 0, GETPC());
+
+    if (!se_rdmsr(env, env->regs[R_ECX], &val)) {
+        raise_exception_err_ra(env, EXCP0D_GPF, 0, GETPC());
+    }
     env->regs[R_EAX] = (uint32_t) (val);
     env->regs[R_EDX] = (uint32_t) (val >> 32);
 }
+
+#ifndef SYMBEX_LLVM_LIB
+/* S2E: reads an MSR for libs2e. Returns 0 if the read would raise #GP. */
+uint64_t helper_rdmsr_v(uint64_t index) {
+    extern CPUX86State *env;
+    uint64_t val;
+
+    return se_rdmsr(env, index, &val) ? val : 0;
+}
+#endif
 
 void helper_flush_page(CPUX86State *env, target_ulong addr) {
     tlb_flush_page(env_cpu(env), addr);
