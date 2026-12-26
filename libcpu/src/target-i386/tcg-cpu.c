@@ -28,24 +28,40 @@
 
 static TCGTBCPUState x86_get_tb_cpu_state(CPUState *cs) {
     CPUX86State *env = cpu_env(cs);
-    target_ulong cs_base = env->segs[R_CS].base;
-    target_ulong pc = cs_base + env->eip;
+    uint32_t flags, cs_base;
+    vaddr pc;
 
-    return (TCGTBCPUState) {
-        .pc = pc,
-        .flags = env->hflags | (env->eflags & (IOPL_MASK | TF_MASK | RF_MASK | VM_MASK)),
-        .cs_base = cs_base,
-    };
+    flags = env->hflags | (env->eflags & (IOPL_MASK | TF_MASK | RF_MASK | VM_MASK | AC_MASK));
+    if (env->hflags & HF_CS64_MASK) {
+        cs_base = 0;
+        pc = env->eip;
+    } else {
+        cs_base = env->segs[R_CS].base;
+        pc = (uint32_t) (cs_base + env->eip);
+    }
+
+    return (TCGTBCPUState) {.pc = pc, .flags = flags, .cs_base = cs_base};
 }
 
 static void x86_cpu_synchronize_from_tb(CPUState *cs, const TranslationBlock *tb) {
-    cpu_env(cs)->eip = tb->pc - tb->cs_base;
+    CPUX86State *env = cpu_env(cs);
+
+    if (tb->flags & HF_CS64_MASK) {
+        env->eip = tb->pc;
+    } else {
+        env->eip = (uint32_t) (tb->pc - tb->cs_base);
+    }
 }
 
 static void x86_restore_state_to_opc(CPUState *cs, const TranslationBlock *tb, const uint64_t *data) {
     CPUX86State *env = cpu_env(cs);
     int cc_op = data[1];
-    env->eip = data[0] - tb->cs_base;
+
+    if (tb->flags & HF_CS64_MASK) {
+        env->eip = data[0];
+    } else {
+        env->eip = (uint32_t) (data[0] - tb->cs_base);
+    }
 
     if (cc_op != CC_OP_DYNAMIC) {
         env->cc_op = cc_op;
@@ -209,10 +225,8 @@ static void x86_cpu_set_pc(CPUState *cs, vaddr value) {
 }
 
 static vaddr x86_cpu_get_pc(CPUState *cs) {
-    CPUX86State *env = cpu_env(cs);
-
     /* Match x86_get_tb_cpu_state(). */
-    return env->eip + env->segs[R_CS].base;
+    return x86_get_tb_cpu_state(cs).pc;
 }
 
 const CPUClass g_x86_cpu_class = {
