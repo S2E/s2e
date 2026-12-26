@@ -57,6 +57,11 @@ void cpu_check_watchpoint(CPUState *cpu, vaddr addr, vaddr len, MemTxAttrs attrs
 bool x86_cpu_tlb_fill(CPUState *cs, vaddr addr, int size, MMUAccessType access_type, int mmu_idx, bool probe,
                       uintptr_t retaddr);
 
+/// Raises the guest exception for an access that violates the alignment that
+/// its instruction requires.
+G_NORETURN void x86_cpu_do_unaligned_access(CPUState *cs, vaddr addr, MMUAccessType access_type, int mmu_idx,
+                                            uintptr_t retaddr);
+
 /// The native guest memory accessors. ra is 0 when the caller is not
 /// generated code.
 uint8_t cpu_ldb_mmu(CPUArchState *env, vaddr ptr, MemOpIdx oi, uintptr_t ra);
