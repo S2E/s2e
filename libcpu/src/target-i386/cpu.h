@@ -512,4 +512,24 @@ static inline bool x86_cpu_interrupts_enabled(CPUX86State *env) {
 extern const CPUClass g_x86_cpu_class;
 void x86_cpu_delay_debug_excp(CPUState *cs);
 
+typedef struct PropValue {
+    const char *prop, *value;
+} PropValue;
+
+/* Special values for X86CPUVersion: */
+
+/* Resolve to latest CPU version */
+#define CPU_VERSION_LATEST -1
+
+/*
+ * Resolve to version defined by current machine type.
+ * See x86_cpu_set_default_version()
+ */
+#define CPU_VERSION_AUTO -2
+
+/* Don't resolve to any versioned CPU models, like old QEMU versions */
+#define CPU_VERSION_LEGACY 0
+
+typedef int X86CPUVersion;
+
 #endif /* CPU_I386_H */
