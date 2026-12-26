@@ -54,6 +54,7 @@ add_library (
 
     utils/aes.c
     utils/bitmap.c
+    utils/bitops.c
     utils/bufferiszero.c
     utils/cacheflush.c
     utils/clmul.c
