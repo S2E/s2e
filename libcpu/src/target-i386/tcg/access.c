@@ -69,6 +69,11 @@ static void *access_ptr(X86Access *ac, vaddr addr, unsigned len) {
      * otherwise fall back to slow accesses.
      */
     if (likely(offset >= ac->size1)) {
+        /* S2E: only one of the two pages can need the slow path, for example
+           when it holds symbolic data. */
+        if (!ac->haddr2) {
+            return NULL;
+        }
         return ac->haddr2 + (offset - ac->size1);
     }
     return NULL;
