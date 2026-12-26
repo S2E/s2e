@@ -71,6 +71,39 @@ static std::vector<ref<Expr>> GenerateLoads(const std::vector<std::string> &varN
     return ret;
 }
 
+/// The halves of a 128-bit value must not depend on each other.
+TEST(ExprTest, OrOfHalvesIsConcat) {
+    auto loads = GenerateLoads({"low", "high"}, Expr::Int64);
+    auto low = loads[0], high = loads[1];
+    auto cst = ConstantExpr::create(0x1122334455667788, Expr::Int64);
+    auto combine = [](const ref<Expr> &h, const ref<Expr> &l, unsigned shift) {
+        return OrExpr::create(
+            ShlExpr::create(ZExtExpr::create(h, Expr::Int128), ConstantExpr::create(shift, Expr::Int128)),
+            ZExtExpr::create(l, Expr::Int128));
+    };
+    auto check = [&](const ref<Expr> &h, const ref<Expr> &l) {
+        auto e = combine(h, l, 64);
+        EXPECT_EQ(ExtractExpr::create(e, 0, Expr::Int64), l);
+        EXPECT_EQ(ExtractExpr::create(e, 64, Expr::Int64), h);
+        EXPECT_EQ(ExtractExpr::create(e, 96, Expr::Int32), ExtractExpr::create(h, 32, Expr::Int32));
+    };
+    check(high, low);
+    check(cst, low);
+    check(high, cst);
+
+    // There is a gap between the values
+    auto low8 = ExtractExpr::create(low, 0, Expr::Int8);
+    auto gap = combine(high, low8, 64);
+    EXPECT_EQ(ExtractExpr::create(gap, 0, Expr::Int64), ZExtExpr::create(low8, Expr::Int64));
+    EXPECT_EQ(ExtractExpr::create(gap, 64, Expr::Int64), high);
+
+    // The shift drops the upper half of the value
+    EXPECT_EQ(ExtractExpr::create(combine(high, low, 96), 96, Expr::Int32), ExtractExpr::create(high, 0, Expr::Int32));
+
+    // The values overlap
+    EXPECT_TRUE(isa<OrExpr>(combine(high, low, 32)));
+}
+
 /// \brief Simulate an unaligned read from memory.
 /// An unaligned read is a read whose start address is not a multiple of the access size.
 /// Unaligned reads are broken down into two aligned reads which are then
