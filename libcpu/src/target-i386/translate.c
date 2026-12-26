@@ -7676,9 +7676,6 @@ static void i386_tr_translate_insn(DisasContextBase *dcbase, CPUState *cpu) {
     DisasContext *dc = container_of(dcbase, DisasContext, base);
     target_ulong pc_start = dc->base.pc_next;
     int orig_cc_op = dc->cc_op;
-#ifdef CONFIG_SYMBEX
-    se_tr_insn_checkpoint(&dc->se);
-#endif
 
     switch (sigsetjmp(dc->jmpbuf, 0)) {
         case 0:
@@ -7690,7 +7687,7 @@ static void i386_tr_translate_insn(DisasContextBase *dcbase, CPUState *cpu) {
             tcg_remove_ops_after(dc->base.insn_start);
             dc->cc_op = orig_cc_op;
 #ifdef CONFIG_SYMBEX
-            se_tr_insn_rewind(&dc->se);
+            se_tr_insn_undo(&dc->se);
 #endif
             gen_exception(dc, EXCP0D_GPF, pc_start - dc->cs_base);
             break;
