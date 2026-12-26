@@ -1547,7 +1547,7 @@ static void do_interrupt_all(int intno, int is_int, int error_code, target_ulong
         }
     }
     if (env->cr[0] & CR0_PE_MASK) {
-        if (env->hflags & HF_SVMI_MASK)
+        if (env->hflags & HF_GUEST_MASK)
             handle_even_inj(intno, is_int, error_code, is_hw, 0);
 #ifdef TARGET_X86_64
         if (env->hflags & HF_LMA_MASK) {
@@ -1558,12 +1558,12 @@ static void do_interrupt_all(int intno, int is_int, int error_code, target_ulong
             do_interrupt_protected(env, intno, is_int, error_code, next_eip, is_hw);
         }
     } else {
-        if (env->hflags & HF_SVMI_MASK)
+        if (env->hflags & HF_GUEST_MASK)
             handle_even_inj(intno, is_int, error_code, is_hw, 1);
         do_interrupt_real(env, intno, is_int, error_code, next_eip);
     }
 
-    if (env->hflags & HF_SVMI_MASK) {
+    if (env->hflags & HF_GUEST_MASK) {
         uint32_t event_inj = ldl_phys(env->vm_vmcb + offsetof(struct vmcb, control.event_inj));
         stl_phys(env->vm_vmcb + offsetof(struct vmcb, control.event_inj), event_inj & ~SVM_EVTINJ_VALID);
     }
@@ -1594,7 +1594,7 @@ static int check_exception(int intno, int *error_code) {
     libcpu_log_mask(CPU_LOG_INT, "check_exception old: 0x%x new 0x%x\n", env->old_exception, intno);
 
     if (env->old_exception == EXCP08_DBLE) {
-        if (env->hflags & HF_SVMI_MASK)
+        if (env->hflags & HF_GUEST_MASK)
             helper_vmexit(SVM_EXIT_SHUTDOWN, 0); /* does not return */
 
         libcpu_log_mask(CPU_LOG_RESET, "Triple fault\n");
@@ -5121,7 +5121,7 @@ void helper_vmrun(int aflag, int next_eip_addend) {
     env->intercept_exceptions = ldl_phys(env->vm_vmcb + offsetof(struct vmcb, control.intercept_exceptions));
 
     /* enable intercepts */
-    env->hflags |= HF_SVMI_MASK;
+    env->hflags |= HF_GUEST_MASK;
 
     env->tsc_offset = ldq_phys(env->vm_vmcb + offsetof(struct vmcb, control.tsc_offset));
 
@@ -5334,7 +5334,7 @@ void helper_invlpga(int aflag) {
 }
 
 void helper_svm_check_intercept_param(uint32_t type, uint64_t param) {
-    if (likely(!(env->hflags & HF_SVMI_MASK)))
+    if (likely(!(env->hflags & HF_GUEST_MASK)))
         return;
     switch (type) {
         case SVM_EXIT_READ_CR0 ... SVM_EXIT_READ_CR0 + 8:
@@ -5475,7 +5475,7 @@ void helper_vmexit(uint32_t exit_code, uint64_t exit_info_1) {
 
     /* Reload the host state from vm_hsave */
     env->hflags2 &= ~(HF2_HIF_MASK | HF2_VINTR_MASK);
-    env->hflags &= ~HF_SVMI_MASK;
+    env->hflags &= ~HF_GUEST_MASK;
     env->intercept = 0;
     env->intercept_exceptions = 0;
     env_cpu(env)->interrupt_request &= ~CPU_INTERRUPT_VIRQ;

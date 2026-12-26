@@ -787,7 +787,7 @@ static void gen_check_io(DisasContext *s, int ot, target_ulong cur_eip, uint32_t
                 break;
         }
     }
-    if (s->flags & HF_SVMI_MASK) {
+    if (s->flags & HF_GUEST_MASK) {
         if (!state_saved) {
             if (s->cc_op != CC_OP_DYNAMIC)
                 gen_op_set_cc_op(s->cc_op);
@@ -2427,7 +2427,7 @@ static inline int svm_is_rep(int prefixes) {
 static inline void gen_svm_check_intercept_param(DisasContext *s, target_ulong pc_start, uint32_t type,
                                                  uint64_t param) {
     /* no SVM activated; fast case */
-    if (likely(!(s->flags & HF_SVMI_MASK)))
+    if (likely(!(s->flags & HF_GUEST_MASK)))
         return;
     if (s->cc_op != CC_OP_DYNAMIC)
         gen_op_set_cc_op(s->cc_op);

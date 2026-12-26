@@ -36,7 +36,7 @@
 /// \return the value for hflags
 ///
 uint32_t cpu_compute_hflags(const CPUX86State *env) {
-    uint32_t hflags = HF_SOFTMMU_MASK;
+    uint32_t hflags = 0;
 
     /* Update CR0 flags */
     target_ulong pe_state = (env->cr[0] & CR0_PE_MASK);
@@ -174,9 +174,6 @@ void cpu_state_reset(CPUX86State *env) {
 
     /* init to reset state */
 
-#ifdef CONFIG_SOFTMMU
-    env->hflags |= HF_SOFTMMU_MASK;
-#endif
     env->hflags2 |= HF2_GIF_MASK;
 
     cpu_x86_update_cr0(env, 0x60000010);
@@ -258,28 +255,36 @@ int cpu_x86_support_mca_broadcast(CPUX86State *env) {
 /***********************************************************/
 /* x86 debug */
 
-static const char *cc_op_str[] = {
-    "DYNAMIC", "EFLAGS",
+static const char *const cc_op_str[] = {
+    [CC_OP_DYNAMIC] = "DYNAMIC",
 
-    "MULB",    "MULW",   "MULL",   "MULQ",
+    [CC_OP_EFLAGS] = "EFLAGS",   [CC_OP_ADCX] = "ADCX",     [CC_OP_ADOX] = "ADOX",     [CC_OP_ADCOX] = "ADCOX",
 
-    "ADDB",    "ADDW",   "ADDL",   "ADDQ",
+    [CC_OP_MULB] = "MULB",       [CC_OP_MULW] = "MULW",     [CC_OP_MULL] = "MULL",     [CC_OP_MULQ] = "MULQ",
 
-    "ADCB",    "ADCW",   "ADCL",   "ADCQ",
+    [CC_OP_ADDB] = "ADDB",       [CC_OP_ADDW] = "ADDW",     [CC_OP_ADDL] = "ADDL",     [CC_OP_ADDQ] = "ADDQ",
 
-    "SUBB",    "SUBW",   "SUBL",   "SUBQ",
+    [CC_OP_ADCB] = "ADCB",       [CC_OP_ADCW] = "ADCW",     [CC_OP_ADCL] = "ADCL",     [CC_OP_ADCQ] = "ADCQ",
 
-    "SBBB",    "SBBW",   "SBBL",   "SBBQ",
+    [CC_OP_SUBB] = "SUBB",       [CC_OP_SUBW] = "SUBW",     [CC_OP_SUBL] = "SUBL",     [CC_OP_SUBQ] = "SUBQ",
 
-    "LOGICB",  "LOGICW", "LOGICL", "LOGICQ",
+    [CC_OP_SBBB] = "SBBB",       [CC_OP_SBBW] = "SBBW",     [CC_OP_SBBL] = "SBBL",     [CC_OP_SBBQ] = "SBBQ",
 
-    "INCB",    "INCW",   "INCL",   "INCQ",
+    [CC_OP_LOGICB] = "LOGICB",   [CC_OP_LOGICW] = "LOGICW", [CC_OP_LOGICL] = "LOGICL", [CC_OP_LOGICQ] = "LOGICQ",
 
-    "DECB",    "DECW",   "DECL",   "DECQ",
+    [CC_OP_INCB] = "INCB",       [CC_OP_INCW] = "INCW",     [CC_OP_INCL] = "INCL",     [CC_OP_INCQ] = "INCQ",
 
-    "SHLB",    "SHLW",   "SHLL",   "SHLQ",
+    [CC_OP_DECB] = "DECB",       [CC_OP_DECW] = "DECW",     [CC_OP_DECL] = "DECL",     [CC_OP_DECQ] = "DECQ",
 
-    "SARB",    "SARW",   "SARL",   "SARQ",
+    [CC_OP_SHLB] = "SHLB",       [CC_OP_SHLW] = "SHLW",     [CC_OP_SHLL] = "SHLL",     [CC_OP_SHLQ] = "SHLQ",
+
+    [CC_OP_SARB] = "SARB",       [CC_OP_SARW] = "SARW",     [CC_OP_SARL] = "SARL",     [CC_OP_SARQ] = "SARQ",
+
+    [CC_OP_BMILGB] = "BMILGB",   [CC_OP_BMILGW] = "BMILGW", [CC_OP_BMILGL] = "BMILGL", [CC_OP_BMILGQ] = "BMILGQ",
+
+    [CC_OP_POPCNT] = "POPCNT",
+
+    [CC_OP_SBB_SELF] = "SBBx,x",
 };
 
 static void cpu_x86_dump_seg_cache(CPUX86State *env, FILE *f, fprintf_function cpu_fprintf, const char *name,
@@ -416,7 +421,7 @@ void cpu_dump_state(CPUState *cpu, FILE *f, int flags) {
     }
 
     if (flags & X86_DUMP_CCOP) {
-        if ((unsigned) env->cc_op < CC_OP_NB)
+        if ((unsigned) env->cc_op <= CC_OP_DYNAMIC)
             snprintf(cc_op_name, sizeof(cc_op_name), "%s", cc_op_str[env->cc_op]);
         else
             snprintf(cc_op_name, sizeof(cc_op_name), "[%d]", (int) env->cc_op);
