@@ -128,6 +128,9 @@
 
 #define SVM_EXIT_ERR -1
 
+#define SVM_NPTEXIT_GPA (1ULL << 32)
+#define SVM_NPTEXIT_GPT (1ULL << 33)
+
 #define SVM_CR0_SELECTIVE_MASK (1 << 3 | 1) /* TS and MP */
 
 struct LIBCPU_PACKED vmcb_control_area {

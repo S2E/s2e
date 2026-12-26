@@ -45,6 +45,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <unistd.h>
@@ -240,7 +241,9 @@ out:
 }
 
 int init_magic_page(uintptr_t start, size_t size) {
-    char *magic = mmap((void *) start, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, 0, 0);
+    // MAP_FIXED_NOREPLACE fails if the page overlaps a mapping of cgcload.
+    char *magic =
+        mmap((void *) start, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, 0, 0);
     if (magic != (void *) CGC_MAGIC_PAGE) {
         goto out;
     }
@@ -266,14 +269,20 @@ out:
 }
 
 /// @brief CGC stack has to be RWX and at a specific location.
+///
+/// The stack must not replace a mapping that cgcload still uses. For example,
+/// glibc makes system calls through the vDSO. If the vDSO lies in the stack
+/// range, the mmap() call returns into zeroed memory. MAP_FIXED_NOREPLACE
+/// makes mmap() fail in that case.
 int init_stack(uintptr_t top, uintptr_t size) {
     uintptr_t base = top - size;
     void *stack;
 
-    stack =
-        mmap((void *) base, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, 0, 0);
+    stack = mmap((void *) base, size, PROT_READ | PROT_WRITE | PROT_EXEC,
+                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, 0, 0);
 
     if ((void *) stack == MAP_FAILED) {
+        fprintf(stderr, "could not map the stack at %#lx: %s\n", (unsigned long) base, strerror(errno));
         return -1;
     }
 

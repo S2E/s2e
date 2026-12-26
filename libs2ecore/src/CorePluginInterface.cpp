@@ -25,11 +25,7 @@
 #include <cpu/i386/cpu.h>
 #include <tcg/tcg.h>
 #include <tcg/tcg-op.h>
-
-extern "C" {
-#include <tcg/exec/helper-proto.h>
-#include <tcg/exec/helper-gen.h>
-}
+#include <cpu/se_helper-gen.h>
 
 #include <cpu/exec.h>
 
@@ -94,21 +90,13 @@ void s2e_tcg_emit_custom_instruction(uint64_t arg) {
     gen_helper_s2e_tcg_custom_instruction_handler(t0);
 }
 
-/* Instrument generated code to emit signal on execution */
-/* Next pc, when != -1, indicates with which value to update the program counter
-   before calling the annotation. This is useful when instrumenting instructions
-   that do not explicitely update the program counter by themselves. */
-static void s2e_tcg_instrument_code(ExecutionSignal *signal, uint64_t pc, uint64_t nextpc = -1) {
-    if (nextpc != (uint64_t) -1) {
-#if TCG_TARGET_REG_BITS == 64 && defined(TARGET_X86_64)
-        TCGv_i64 tpc = tcg_constant_i64((tcg_target_ulong) nextpc);
-        tcg_gen_st_i64(tpc, tcg_env, offsetof(CPUX86State, eip));
-#else
-        TCGv_i32 tpc = tcg_constant_i32((tcg_target_ulong) nextpc);
-        tcg_gen_st_i32(tpc, tcg_env, offsetof(CPUX86State, eip));
-#endif
-    }
-
+/// Instruments the generated code to emit the signal on execution. This function
+/// does not write the program counter. A caller that needs it up to date calls
+/// s2e_gen_pc_update() first, which leaves the write to the frontend.
+///
+/// @param signal the signal to emit
+/// @param pc the program counter that the handlers receive
+static void s2e_tcg_instrument_code(ExecutionSignal *signal, uint64_t pc) {
     TCGv_ptr t0 = tcg_constant_ptr(signal);
     TCGv_i64 t1 = tcg_constant_i64(pc);
     gen_helper_s2e_tcg_execution_handler(t0, t1);
@@ -296,7 +284,12 @@ void s2e_on_translate_instruction_end(void *context, TranslationBlock *tb, uint6
         g_s2e->getCorePlugin()->onTranslateInstructionEnd.emit(signal, g_s2e_state.get(), tb, pc);
         if (!signal->empty()) {
             s2e_gen_flags_update(context);
-            s2e_tcg_instrument_code(signal, pc, nextpc);
+            // The code of an instruction that does not end the TB may not store
+            // the program counter, so the handler would see a stale one.
+            if (nextpc != (uint64_t) -1) {
+                s2e_gen_pc_update(context, nextpc + tb->cs_base, tb->cs_base);
+            }
+            s2e_tcg_instrument_code(signal, pc - tb->cs_base);
             se_tb->executionSignals.push_back(new ExecutionSignal);
         }
     } catch (s2e::CpuExitException &) {

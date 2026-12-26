@@ -242,15 +242,44 @@ HWND TargetApp::FindWindowWithTitleOrClass(HWND Root, LPCSTR Text, BOOLEAN SubSt
     return RetVal;
 }
 
-void TargetApp::setTopLevelWindow(HWND hWindow)
+bool TargetApp::setTopLevelWindow(HWND hWindow)
 {
+    // Several threads may call this function. Only the first call registers the window.
+    if (InterlockedExchange(&m_top_level_window_claimed, 1)) {
+        return false;
+    }
+
+    // m_startedHandlingOpenEvent enables the checks that use m_pid, so it is set last.
+    GetWindowThreadProcessId(hWindow, &m_pid);
+    m_topLevelWindowHandle = hWindow;
+    m_startedHandlingOpenEvent = true;
+
     TICKLERMSG("using main window %p\n", hWindow);
     S2ETicklerNotifyMainWindowOpen();
     S2ETakeScreenshot();
+    return true;
+}
 
-    m_topLevelWindowHandle = hWindow;
-    m_startedHandlingOpenEvent = true;
-    GetWindowThreadProcessId(hWindow, &m_pid);
+bool TargetApp::findTopLevelWindow()
+{
+    std::string className = getTopLevelWindowClass();
+
+    // Windows of the same class may be hidden, so look at all of them.
+    HWND hWindow = NULL;
+    while ((hWindow = FindWindowExA(NULL, hWindow, className.c_str(), NULL)) != NULL) {
+        if (!IsWindowVisible(hWindow)) {
+            continue;
+        }
+
+        if (!setTopLevelWindow(hWindow)) {
+            return false;
+        }
+
+        TICKLERMSG("found main window %p by polling\n", hWindow);
+        return true;
+    }
+
+    return false;
 }
 
 bool TargetApp::isTopLevelWindow(HWND hWindow)

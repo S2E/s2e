@@ -179,7 +179,7 @@ static s2e_trace::PbTraceRegisterData *getRegs(S2EExecutionState *state) {
 
     uint32_t symbMask = 0;
 
-    for (unsigned i = 0; i < sizeof(env->regs) / sizeof(env->regs[0]); ++i) {
+    for (unsigned i = 0; i < CPU_NB_REGS; ++i) {
         // XXX: make it portable across architectures
         unsigned offset = offsetof(CPUX86State, regs[i]);
         target_ulong concreteData;

@@ -29,7 +29,7 @@
 #include <tcg/exec/helper-proto.h>
 #include <tcg/exec/helper-gen.h>
 
-#define HELPER_H "tcg/helper.h"
+#define HELPER_H "helper.h"
 #include <tcg/exec/helper-info.c.inc>
 #undef HELPER_H
 
@@ -38,8 +38,10 @@
 // clang-format on
 
 #include <cpu/disas.h>
+#include <cpu/exec/translator.h>
 
 #ifdef CONFIG_SYMBEX
+#include "s2e/translate-events.h"
 #include <cpu/se_libcpu.h>
 #endif
 
@@ -70,7 +72,7 @@
 // #define MACRO_TEST   1
 
 /* global register indexes */
-static TCGv cpu_A0, cpu_cc_src, cpu_cc_dst, cpu_cc_tmp;
+static TCGv cpu_A0, cpu_cc_src, cpu_cc_dst, cpu_cc_src2;
 static TCGv_i32 cpu_cc_op;
 static TCGv cpu_regs[CPU_NB_REGS];
 /* local temps */
@@ -87,16 +89,13 @@ static int x86_64_hregs;
 #endif
 
 typedef struct DisasContext {
+    DisasContextBase base;
+
     /* current insn context */
     int override; /* -1 if no override */
     int prefix;
     int aflag, dflag;
-#ifdef CONFIG_SYMBEX
-    int retim_value;
-#endif
     target_ulong pc; /* pc = eip + cs_base */
-    int is_jmp;      /* 1 = means jump (stop translation), 2 means CPU
-                        static state change (stop translation) */
     /* current block context */
     target_ulong cs_base; /* base of CS segment */
     int pe;               /* protected mode */
@@ -118,62 +117,75 @@ typedef struct DisasContext {
     int jmp_opt;            /* use direct block chaining for direct jumps */
     int mem_index;          /* select memory access functions */
     uint64_t flags;         /* all execution flags */
-    struct TranslationBlock *tb;
-    int popl_esp_hack; /* for correct popl with esp base handling */
-    int rip_offset;    /* only used in x86_64, but left for simplicity */
+    int popl_esp_hack;      /* for correct popl with esp base handling */
+    int rip_offset;         /* only used in x86_64, but left for simplicity */
     int cpuid_features;
     int cpuid_ext_features;
     int cpuid_ext2_features;
     int cpuid_ext3_features;
 
 #ifdef CONFIG_SYMBEX
-    void *cpuState;
-    target_ulong insPc;  /* pc of the instruction being translated */
-    int useNextPc;       /* indicates whether nextPc is valid */
-    target_ulong nextPc; /* pc of the instruction following insPc */
-    int enable_jmp_im;
-    int done_instr_end; /* 1 when onTranslateInstructionEnd was called */
-
-    // Pointer to tcg pointer for the current instruction
-    uint16_t *ins_opc;
-    TCGArg *ins_arg;
-
-    int done_reg_access_end; /* 1 when onTranslateRegisterAccess was called */
-    int instrument;          /* 1 when it is ok to call plugin code */
-    int invalid_instr;       /* tb contains invalid instruction */
+    SEDisasContext se;
 #endif
     CPUX86State *env;
     // enum ETranslationBlockType tb_type;
+    sigjmp_buf jmpbuf;
 } DisasContext;
 
 #ifdef CONFIG_SYMBEX
-#define SET_TB_TYPE(t)       s->tb->se_tb_type = t;
-#define SET_TB_CALL_EIP(eip) s->tb->se_tb_call_eip = eip;
+#define SET_TB_TYPE(t)       se_tr_set_tb_type(&s->se, t);
+#define SET_TB_CALL_EIP(eip) se_tr_set_call_target(&s->se, eip);
 #else
 #define SET_TB_TYPE(t)
 #define SET_TB_CALL_EIP(call_eip)
 #endif
 
-#ifdef CONFIG_SYMBEX
-static inline void instr_translate_compute_reg_mask_end(DisasContext *dc) {
-    uint64_t rmask, wmask, accesses_mem;
+#define X86_MAX_INSN_LENGTH 15
 
-    if (dc->done_reg_access_end) {
-        return;
-    }
-
-    tcg_calc_regmask(tcg_ctx, &rmask, &wmask, &accesses_mem);
-
-    // First six bits denote access to flags registers + env ptr
-    rmask >>= 6;
-    wmask >>= 6;
-
-    g_sqi.events.on_translate_register_access(dc->tb, dc->insPc, rmask, wmask, (int) accesses_mem);
-
-    dc->done_reg_access_end = 1;
+static inline int cur_insn_len(DisasContext *s) {
+    return s->pc - s->base.pc_next;
 }
 
-#endif
+/* S2E: upstream's advance_pc() from decode-new.c.inc, with no check for a later
+   instruction of the TB that reaches its second page. Ending the TB before such
+   an instruction would mean undoing what the QEMU 1.0 decoder and the S2E events
+   did for it. i386_tr_translate_insn() catches the longjmp. */
+static uint64_t advance_pc(CPUX86State *env, DisasContext *s, int num_bytes) {
+    uint64_t pc = s->pc;
+
+    s->pc += num_bytes;
+    if (unlikely(cur_insn_len(s) > X86_MAX_INSN_LENGTH)) {
+        /* If the instruction's 16th byte is on a different page than the 1st, a
+         * page fault on the second page wins over the general protection fault
+         * caused by the instruction being too long.
+         * This can happen even if the operand is only one byte long!
+         */
+        if (((s->pc - 1) ^ (pc - 1)) & TARGET_PAGE_MASK) {
+            (void) translator_ldub(env, &s->base, (s->pc - 1) & TARGET_PAGE_MASK);
+        }
+        siglongjmp(s->jmpbuf, 1);
+    }
+
+    return pc;
+}
+
+static inline uint8_t x86_ldub_code(CPUX86State *env, DisasContext *s) {
+    return translator_ldub(env, &s->base, advance_pc(env, s, 1));
+}
+
+static inline uint16_t x86_lduw_code(CPUX86State *env, DisasContext *s) {
+    return translator_lduw_end(env, &s->base, advance_pc(env, s, 2), MO_LE);
+}
+
+static inline uint32_t x86_ldl_code(CPUX86State *env, DisasContext *s) {
+    return translator_ldl_end(env, &s->base, advance_pc(env, s, 4), MO_LE);
+}
+
+/* S2E: also defined for i386, because the S2E instruction (0x0f 0x3f) has an
+   8-byte operand. */
+static inline uint64_t x86_ldq_code(CPUX86State *env, DisasContext *s) {
+    return translator_ldq_end(env, &s->base, advance_pc(env, s, 8), MO_LE);
+}
 
 static void gen_eob(DisasContext *s);
 static void gen_jmp(DisasContext *s, target_ulong eip);
@@ -321,66 +333,6 @@ static inline void gen_save_eip(DisasContext *s, target_ulong pc) {
     tcg_gen_st_tl(cpu_tmp0, tcg_env, offsetof(CPUArchState, eip));
 }
 
-#ifdef CONFIG_SYMBEX
-void *g_invokeCallRetInstrumentation __attribute__((weak));
-
-static inline void instr_gen_call_ret(DisasContext *s, int isCall) {
-    if (likely(!*g_sqi.events.on_call_return_signals_count)) {
-        return;
-    }
-
-    // Ignore 16-bit mode
-    if ((s->tb->flags >> VM_SHIFT) & 1) {
-        return;
-    }
-
-    int instrument = g_sqi.events.on_call_return_translate(s->pc, isCall);
-    if (!instrument) {
-        return;
-    }
-
-    TCGLabel *clabel = gen_new_label();
-    TCGv_ptr ptr = tcg_constant_ptr(&g_invokeCallRetInstrumentation);
-
-    tcg_gen_ld_i64(cpu_tmp1_i64, ptr, 0);
-
-    tcg_gen_brcondi_i64(TCG_COND_EQ, cpu_tmp1_i64, 0, clabel);
-
-    tcg_gen_movi_tl(cpu_T[1], s->insPc);
-
-    if (isCall) {
-        gen_helper_se_call(cpu_T[1]);
-    } else {
-        gen_helper_se_ret(cpu_T[1], tcg_constant_i32(s->retim_value));
-    }
-
-    gen_set_label(clabel);
-}
-
-static inline void gen_instr_end(DisasContext *s) {
-    if (unlikely(*g_sqi.events.on_translate_instruction_end_signals_count && s->instrument))
-        g_sqi.events.on_translate_instruction_end(s, s->tb, s->insPc, s->useNextPc ? s->nextPc : (uint64_t) -1);
-}
-
-static inline void gen_eob_event(DisasContext *s, int static_target, target_ulong target_pc) {
-    gen_instr_end(s);
-
-    if (unlikely(*g_sqi.events.on_translate_block_end_signals_count && s->instrument))
-        g_sqi.events.on_translate_block_end(s->tb, s->insPc, static_target, target_pc);
-
-    if (unlikely(*g_sqi.events.on_call_return_signals_count && s->instrument)) {
-        if (s->tb->se_tb_type == TB_CALL || s->tb->se_tb_type == TB_CALL_IND) {
-            instr_gen_call_ret(s, 1);
-        } else if (s->tb->se_tb_type == TB_RET) {
-            instr_gen_call_ret(s, 0);
-        }
-    }
-
-    s->done_instr_end = 1;
-}
-
-#endif
-
 static inline void gen_op_mov_reg_v(int ot, int reg, TCGv t0) {
     switch (ot) {
         case OT_BYTE:
@@ -456,7 +408,8 @@ static inline void gen_op_mov_TN_reg(int ot, int t_index, int reg) {
 }
 
 static inline void gen_op_movl_A0_reg(int reg) {
-    tcg_gen_mov_tl(cpu_A0, cpu_regs[reg]);
+    /* A 32-bit address in 64-bit mode ignores the upper half of the register. */
+    tcg_gen_ext32u_tl(cpu_A0, cpu_regs[reg]);
 }
 
 static inline void gen_op_addl_A0_im(int32_t val) {
@@ -1841,9 +1794,9 @@ static void gen_rotc_rm_T1(DisasContext *s, int ot, int op1, int is_right) {
 
     /* update eflags */
     label1 = gen_new_label();
-    tcg_gen_brcondi_tl(TCG_COND_EQ, cpu_cc_tmp, -1, label1);
+    tcg_gen_brcondi_tl(TCG_COND_EQ, cpu_cc_src2, -1, label1);
 
-    tcg_gen_mov_tl(cpu_cc_src, cpu_cc_tmp);
+    tcg_gen_mov_tl(cpu_cc_src, cpu_cc_src2);
     tcg_gen_discard_tl(cpu_cc_dst);
     tcg_gen_movi_i32(cpu_cc_op, CC_OP_EFLAGS);
 
@@ -2054,7 +2007,7 @@ static void gen_lea_modrm(DisasContext *s, int modrm, int *reg_ptr, int *offset_
 
         if (base == 4) {
             havesib = 1;
-            code = cpu_ldub_code(s->env, s->pc++);
+            code = x86_ldub_code(s->env, s);
             scale = (code >> 6) & 3;
             index = ((code >> 3) & 7) | REX_X(s);
             base = (code & 7);
@@ -2065,14 +2018,11 @@ static void gen_lea_modrm(DisasContext *s, int modrm, int *reg_ptr, int *offset_
             case 0:
                 if ((base & 7) == 5) {
                     base = -1;
-                    disp = (int32_t) cpu_ldl_code(s->env, s->pc);
-                    s->pc += 4;
+                    disp = (int32_t) x86_ldl_code(s->env, s);
                     if (CODE64(s) && !havesib) {
                         disp += s->pc + s->rip_offset;
 #ifdef CONFIG_SYMBEX
-                        if (unlikely(*g_sqi.events.on_translate_lea_rip_relative_signals_count && s->instrument)) {
-                            g_sqi.events.on_translate_lea_rip_relative(s, s->tb, s->tb->pcOfLastInstr, disp);
-                        }
+                        se_tr_lea_rip_relative(&s->se, disp);
 #endif
                     }
                 } else {
@@ -2080,12 +2030,11 @@ static void gen_lea_modrm(DisasContext *s, int modrm, int *reg_ptr, int *offset_
                 }
                 break;
             case 1:
-                disp = (int8_t) cpu_ldub_code(s->env, s->pc++);
+                disp = (int8_t) x86_ldub_code(s->env, s);
                 break;
             default:
             case 2:
-                disp = (int32_t) cpu_ldl_code(s->env, s->pc);
-                s->pc += 4;
+                disp = (int32_t) x86_ldl_code(s->env, s);
                 break;
         }
 
@@ -2147,8 +2096,7 @@ static void gen_lea_modrm(DisasContext *s, int modrm, int *reg_ptr, int *offset_
         switch (mod) {
             case 0:
                 if (rm == 6) {
-                    disp = cpu_lduw_code(s->env, s->pc);
-                    s->pc += 2;
+                    disp = x86_lduw_code(s->env, s);
                     gen_op_movl_A0_im(disp);
                     rm = 0; /* avoid SS override */
                     goto no_rm;
@@ -2157,12 +2105,11 @@ static void gen_lea_modrm(DisasContext *s, int modrm, int *reg_ptr, int *offset_
                 }
                 break;
             case 1:
-                disp = (int8_t) cpu_ldub_code(s->env, s->pc++);
+                disp = (int8_t) x86_ldub_code(s->env, s);
                 break;
             default:
             case 2:
-                disp = cpu_lduw_code(s->env, s->pc);
-                s->pc += 2;
+                disp = x86_lduw_code(s->env, s);
                 break;
         }
         switch (rm) {
@@ -2229,37 +2176,39 @@ static void gen_nop_modrm(DisasContext *s, int modrm) {
         base = rm;
 
         if (base == 4) {
-            code = cpu_ldub_code(s->env, s->pc++);
+            code = x86_ldub_code(s->env, s);
             base = (code & 7);
         }
 
+        /* The displacement is read, so that the TB records its page and the
+           instruction length counts it. */
         switch (mod) {
             case 0:
                 if (base == 5) {
-                    s->pc += 4;
+                    (void) x86_ldl_code(s->env, s);
                 }
                 break;
             case 1:
-                s->pc++;
+                (void) x86_ldub_code(s->env, s);
                 break;
             default:
             case 2:
-                s->pc += 4;
+                (void) x86_ldl_code(s->env, s);
                 break;
         }
     } else {
         switch (mod) {
             case 0:
                 if (rm == 6) {
-                    s->pc += 2;
+                    (void) x86_lduw_code(s->env, s);
                 }
                 break;
             case 1:
-                s->pc++;
+                (void) x86_ldub_code(s->env, s);
                 break;
             default:
             case 2:
-                s->pc += 2;
+                (void) x86_lduw_code(s->env, s);
                 break;
         }
     }
@@ -2322,17 +2271,14 @@ static inline uint32_t insn_get(DisasContext *s, int ot) {
 
     switch (ot) {
         case OT_BYTE:
-            ret = cpu_ldub_code(s->env, s->pc);
-            s->pc++;
+            ret = x86_ldub_code(s->env, s);
             break;
         case OT_WORD:
-            ret = cpu_lduw_code(s->env, s->pc);
-            s->pc += 2;
+            ret = x86_lduw_code(s->env, s);
             break;
         default:
         case OT_LONG:
-            ret = cpu_ldl_code(s->env, s->pc);
-            s->pc += 4;
+            ret = x86_ldl_code(s->env, s);
             break;
     }
     return ret;
@@ -2350,7 +2296,7 @@ static inline void gen_goto_tb(DisasContext *s, int tb_num, target_ulong eip) {
     target_ulong pc;
 
     pc = s->cs_base + eip;
-    tb = s->tb;
+    tb = s->base.tb;
 
     /* NOTE: we handle the case where the TB spans two pages here */
     if (!(tb->cflags & CF_NO_GOTO_TB) && ((pc & TARGET_PAGE_MASK) == (tb->pc & TARGET_PAGE_MASK) ||
@@ -2358,7 +2304,7 @@ static inline void gen_goto_tb(DisasContext *s, int tb_num, target_ulong eip) {
 /* jump to same page: we can use a direct jump */
 #ifdef CONFIG_SYMBEX
         gen_jmp_im(s, eip);
-        gen_eob_event(s, 1, eip);
+        se_tr_block_end(&s->se, 1, eip, s->pc);
         tcg_gen_goto_tb(tb_num);
 #else
         tcg_gen_goto_tb(tb_num);
@@ -2369,7 +2315,7 @@ static inline void gen_goto_tb(DisasContext *s, int tb_num, target_ulong eip) {
         /* jump to another page: currently not optimized */
         gen_jmp_im(s, eip);
 #ifdef CONFIG_SYMBEX
-        gen_eob_event(s, 1, eip);
+        se_tr_block_end(&s->se, 1, eip, s->pc);
 #endif
         gen_eob(s);
     }
@@ -2389,7 +2335,7 @@ static inline void gen_jcc(DisasContext *s, int b, target_ulong val, target_ulon
 
         gen_set_label(l1);
         gen_goto_tb(s, 1, val);
-        s->is_jmp = DISAS_TB_JUMP;
+        s->base.is_jmp = DISAS_NORETURN;
     } else {
 
         l1 = gen_new_label();
@@ -2398,14 +2344,14 @@ static inline void gen_jcc(DisasContext *s, int b, target_ulong val, target_ulon
 
         gen_jmp_im(s, next_eip);
 #ifdef CONFIG_SYMBEX
-        gen_eob_event(s, 1, next_eip);
+        se_tr_block_end(&s->se, 1, next_eip, s->pc);
 #endif
         tcg_gen_br(l2);
 
         gen_set_label(l1);
         gen_jmp_im(s, val);
 #ifdef CONFIG_SYMBEX
-        gen_eob_event(s, 1, val);
+        se_tr_block_end(&s->se, 1, val, s->pc);
 #endif
         gen_set_label(l2);
         gen_eob(s);
@@ -2466,11 +2412,11 @@ static void gen_movl_seg_T0(DisasContext *s, int seg_reg, target_ulong cur_eip) 
            stop as a special handling must be done to disable hardware
            interrupts for the next instruction */
         if (seg_reg == R_SS || (s->code32 && seg_reg < R_FS))
-            s->is_jmp = DISAS_TB_JUMP;
+            s->base.is_jmp = DISAS_NORETURN;
     } else {
         gen_op_movl_seg_T0_vm(seg_reg);
         if (seg_reg == R_SS)
-            s->is_jmp = DISAS_TB_JUMP;
+            s->base.is_jmp = DISAS_NORETURN;
     }
 }
 
@@ -2673,7 +2619,7 @@ static void gen_enter(DisasContext *s, int esp_addend, int level) {
         ot = s->dflag ? OT_QUAD : OT_WORD;
         opsize = 1 << ot;
 
-        gen_op_movl_A0_reg(R_ESP);
+        gen_op_movq_A0_reg(R_ESP);
         gen_op_addq_A0_im(-opsize);
         tcg_gen_mov_tl(cpu_T[1], cpu_A0);
 
@@ -2718,13 +2664,10 @@ static void gen_exception(DisasContext *s, int trapno, target_ulong cur_eip) {
         gen_op_set_cc_op(s->cc_op);
     gen_jmp_im(s, cur_eip);
 #ifdef CONFIG_SYMBEX
-    if (trapno == 6) {
-        s->invalid_instr = 1;
-    }
-    gen_eob_event(s, 0, 0);
+    se_tr_exception(&s->se, trapno == EXCP06_ILLOP, s->pc);
 #endif
     gen_helper_raise_exception(tcg_constant_i32(trapno));
-    s->is_jmp = DISAS_TB_JUMP;
+    s->base.is_jmp = DISAS_NORETURN;
 }
 
 /* an interrupt is different from an exception because of the
@@ -2734,22 +2677,10 @@ static void gen_interrupt(DisasContext *s, int intno, target_ulong cur_eip, targ
         gen_op_set_cc_op(s->cc_op);
     gen_jmp_im(s, cur_eip);
 #ifdef CONFIG_SYMBEX
-    SET_TB_TYPE(TB_INTERRUPT);
-    gen_eob_event(s, 0, 0);
+    se_tr_interrupt(&s->se, s->pc);
 #endif
     gen_helper_raise_interrupt(tcg_constant_i32(intno), tcg_constant_i32(next_eip - cur_eip));
-    s->is_jmp = DISAS_TB_JUMP;
-}
-
-static void gen_debug(DisasContext *s, target_ulong cur_eip) {
-    if (s->cc_op != CC_OP_DYNAMIC)
-        gen_op_set_cc_op(s->cc_op);
-    gen_jmp_im(s, cur_eip);
-#ifdef CONFIG_SYMBEX
-    gen_eob_event(s, 0, 0);
-#endif
-    gen_helper_debug();
-    s->is_jmp = DISAS_TB_JUMP;
+    s->base.is_jmp = DISAS_NORETURN;
 }
 
 /* generate a generic end of block. Trace exception is also generated
@@ -2765,18 +2696,16 @@ static void gen_eob(DisasContext *s) {
     }
 
 #ifdef CONFIG_SYMBEX
-    if (!s->done_instr_end) {
-        // Catch all the remaining cases
-        gen_eob_event(s, 0, 0);
-    }
+    // Catch all the remaining cases
+    se_tr_block_end_default(&s->se, s->pc);
 #endif
 
     if (s->cc_op != CC_OP_DYNAMIC)
         gen_op_set_cc_op(s->cc_op);
-    if (s->tb->flags & HF_INHIBIT_IRQ_MASK) {
+    if (s->base.tb->flags & HF_INHIBIT_IRQ_MASK) {
         gen_helper_reset_inhibit_irq();
     }
-    if (s->tb->flags & HF_RF_MASK) {
+    if (s->base.tb->flags & HF_RF_MASK) {
         gen_helper_reset_rf();
     }
     if (s->singlestep_enabled) {
@@ -2786,7 +2715,7 @@ static void gen_eob(DisasContext *s) {
     } else {
         tcg_gen_exit_tb(NULL, 0);
     }
-    s->is_jmp = DISAS_TB_JUMP;
+    s->base.is_jmp = DISAS_NORETURN;
 }
 
 /* generate a jump to eip. No segment change must happen before as a
@@ -2795,11 +2724,11 @@ static void gen_jmp_tb(DisasContext *s, target_ulong eip, int tb_num) {
     if (s->jmp_opt) {
         gen_update_cc_op(s);
         gen_goto_tb(s, tb_num, eip);
-        s->is_jmp = DISAS_TB_JUMP;
+        s->base.is_jmp = DISAS_NORETURN;
     } else {
         gen_jmp_im(s, eip);
 #ifdef CONFIG_SYMBEX
-        gen_eob_event(s, 1, eip);
+        se_tr_block_end(&s->se, 1, eip, s->pc);
 #endif
         gen_eob(s);
     }
@@ -3138,7 +3067,7 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
         gen_helper_enter_mmx();
     }
 
-    modrm = cpu_ldub_code(s->env, s->pc++);
+    modrm = x86_ldub_code(s->env, s);
     reg = ((modrm >> 3) & 7);
     if (is_xmm)
         reg |= rex_r;
@@ -3174,7 +3103,7 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
                 if (b1 & 1) {
                     gen_stq_env_A0(s->mem_index, offsetof(CPUX86State, xmm_regs[reg]));
                 } else {
-                    tcg_gen_ld32u_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_regs[reg].XMM_L(0)));
+                    tcg_gen_ld32u_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_regs[reg].ZMM_L(0)));
                     gen_op_st_T0_A0(OT_LONG + s->mem_index);
                 }
                 break;
@@ -3235,40 +3164,40 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
                 if (mod != 3) {
                     gen_lea_modrm(s, modrm, &reg_addr, &offset_addr);
                     gen_op_ld_T0_A0(OT_LONG + s->mem_index);
-                    tcg_gen_st32_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_regs[reg].XMM_L(0)));
+                    tcg_gen_st32_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_regs[reg].ZMM_L(0)));
                     gen_op_movl_T0_0();
-                    tcg_gen_st32_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_regs[reg].XMM_L(1)));
-                    tcg_gen_st32_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_regs[reg].XMM_L(2)));
-                    tcg_gen_st32_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_regs[reg].XMM_L(3)));
+                    tcg_gen_st32_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_regs[reg].ZMM_L(1)));
+                    tcg_gen_st32_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_regs[reg].ZMM_L(2)));
+                    tcg_gen_st32_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_regs[reg].ZMM_L(3)));
                 } else {
                     rm = (modrm & 7) | REX_B(s);
-                    gen_op_movl(offsetof(CPUX86State, xmm_regs[reg].XMM_L(0)),
-                                offsetof(CPUX86State, xmm_regs[rm].XMM_L(0)));
+                    gen_op_movl(offsetof(CPUX86State, xmm_regs[reg].ZMM_L(0)),
+                                offsetof(CPUX86State, xmm_regs[rm].ZMM_L(0)));
                 }
                 break;
             case 0x310: /* movsd xmm, ea */
                 if (mod != 3) {
                     gen_lea_modrm(s, modrm, &reg_addr, &offset_addr);
-                    gen_ldq_env_A0(s->mem_index, offsetof(CPUX86State, xmm_regs[reg].XMM_Q(0)));
+                    gen_ldq_env_A0(s->mem_index, offsetof(CPUX86State, xmm_regs[reg].ZMM_Q(0)));
                     gen_op_movl_T0_0();
-                    tcg_gen_st32_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_regs[reg].XMM_L(2)));
-                    tcg_gen_st32_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_regs[reg].XMM_L(3)));
+                    tcg_gen_st32_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_regs[reg].ZMM_L(2)));
+                    tcg_gen_st32_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_regs[reg].ZMM_L(3)));
                 } else {
                     rm = (modrm & 7) | REX_B(s);
-                    gen_op_movq(offsetof(CPUX86State, xmm_regs[reg].XMM_Q(0)),
-                                offsetof(CPUX86State, xmm_regs[rm].XMM_Q(0)));
+                    gen_op_movq(offsetof(CPUX86State, xmm_regs[reg].ZMM_Q(0)),
+                                offsetof(CPUX86State, xmm_regs[rm].ZMM_Q(0)));
                 }
                 break;
             case 0x012: /* movlps */
             case 0x112: /* movlpd */
                 if (mod != 3) {
                     gen_lea_modrm(s, modrm, &reg_addr, &offset_addr);
-                    gen_ldq_env_A0(s->mem_index, offsetof(CPUX86State, xmm_regs[reg].XMM_Q(0)));
+                    gen_ldq_env_A0(s->mem_index, offsetof(CPUX86State, xmm_regs[reg].ZMM_Q(0)));
                 } else {
                     /* movhlps */
                     rm = (modrm & 7) | REX_B(s);
-                    gen_op_movq(offsetof(CPUX86State, xmm_regs[reg].XMM_Q(0)),
-                                offsetof(CPUX86State, xmm_regs[rm].XMM_Q(1)));
+                    gen_op_movq(offsetof(CPUX86State, xmm_regs[reg].ZMM_Q(0)),
+                                offsetof(CPUX86State, xmm_regs[rm].ZMM_Q(1)));
                 }
                 break;
             case 0x212: /* movsldup */
@@ -3277,38 +3206,38 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
                     gen_ldo_env_A0(s->mem_index, offsetof(CPUX86State, xmm_regs[reg]));
                 } else {
                     rm = (modrm & 7) | REX_B(s);
-                    gen_op_movl(offsetof(CPUX86State, xmm_regs[reg].XMM_L(0)),
-                                offsetof(CPUX86State, xmm_regs[rm].XMM_L(0)));
-                    gen_op_movl(offsetof(CPUX86State, xmm_regs[reg].XMM_L(2)),
-                                offsetof(CPUX86State, xmm_regs[rm].XMM_L(2)));
+                    gen_op_movl(offsetof(CPUX86State, xmm_regs[reg].ZMM_L(0)),
+                                offsetof(CPUX86State, xmm_regs[rm].ZMM_L(0)));
+                    gen_op_movl(offsetof(CPUX86State, xmm_regs[reg].ZMM_L(2)),
+                                offsetof(CPUX86State, xmm_regs[rm].ZMM_L(2)));
                 }
-                gen_op_movl(offsetof(CPUX86State, xmm_regs[reg].XMM_L(1)),
-                            offsetof(CPUX86State, xmm_regs[reg].XMM_L(0)));
-                gen_op_movl(offsetof(CPUX86State, xmm_regs[reg].XMM_L(3)),
-                            offsetof(CPUX86State, xmm_regs[reg].XMM_L(2)));
+                gen_op_movl(offsetof(CPUX86State, xmm_regs[reg].ZMM_L(1)),
+                            offsetof(CPUX86State, xmm_regs[reg].ZMM_L(0)));
+                gen_op_movl(offsetof(CPUX86State, xmm_regs[reg].ZMM_L(3)),
+                            offsetof(CPUX86State, xmm_regs[reg].ZMM_L(2)));
                 break;
             case 0x312: /* movddup */
                 if (mod != 3) {
                     gen_lea_modrm(s, modrm, &reg_addr, &offset_addr);
-                    gen_ldq_env_A0(s->mem_index, offsetof(CPUX86State, xmm_regs[reg].XMM_Q(0)));
+                    gen_ldq_env_A0(s->mem_index, offsetof(CPUX86State, xmm_regs[reg].ZMM_Q(0)));
                 } else {
                     rm = (modrm & 7) | REX_B(s);
-                    gen_op_movq(offsetof(CPUX86State, xmm_regs[reg].XMM_Q(0)),
-                                offsetof(CPUX86State, xmm_regs[rm].XMM_Q(0)));
+                    gen_op_movq(offsetof(CPUX86State, xmm_regs[reg].ZMM_Q(0)),
+                                offsetof(CPUX86State, xmm_regs[rm].ZMM_Q(0)));
                 }
-                gen_op_movq(offsetof(CPUX86State, xmm_regs[reg].XMM_Q(1)),
-                            offsetof(CPUX86State, xmm_regs[reg].XMM_Q(0)));
+                gen_op_movq(offsetof(CPUX86State, xmm_regs[reg].ZMM_Q(1)),
+                            offsetof(CPUX86State, xmm_regs[reg].ZMM_Q(0)));
                 break;
             case 0x016: /* movhps */
             case 0x116: /* movhpd */
                 if (mod != 3) {
                     gen_lea_modrm(s, modrm, &reg_addr, &offset_addr);
-                    gen_ldq_env_A0(s->mem_index, offsetof(CPUX86State, xmm_regs[reg].XMM_Q(1)));
+                    gen_ldq_env_A0(s->mem_index, offsetof(CPUX86State, xmm_regs[reg].ZMM_Q(1)));
                 } else {
                     /* movlhps */
                     rm = (modrm & 7) | REX_B(s);
-                    gen_op_movq(offsetof(CPUX86State, xmm_regs[reg].XMM_Q(1)),
-                                offsetof(CPUX86State, xmm_regs[rm].XMM_Q(0)));
+                    gen_op_movq(offsetof(CPUX86State, xmm_regs[reg].ZMM_Q(1)),
+                                offsetof(CPUX86State, xmm_regs[rm].ZMM_Q(0)));
                 }
                 break;
             case 0x216: /* movshdup */
@@ -3317,15 +3246,15 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
                     gen_ldo_env_A0(s->mem_index, offsetof(CPUX86State, xmm_regs[reg]));
                 } else {
                     rm = (modrm & 7) | REX_B(s);
-                    gen_op_movl(offsetof(CPUX86State, xmm_regs[reg].XMM_L(1)),
-                                offsetof(CPUX86State, xmm_regs[rm].XMM_L(1)));
-                    gen_op_movl(offsetof(CPUX86State, xmm_regs[reg].XMM_L(3)),
-                                offsetof(CPUX86State, xmm_regs[rm].XMM_L(3)));
+                    gen_op_movl(offsetof(CPUX86State, xmm_regs[reg].ZMM_L(1)),
+                                offsetof(CPUX86State, xmm_regs[rm].ZMM_L(1)));
+                    gen_op_movl(offsetof(CPUX86State, xmm_regs[reg].ZMM_L(3)),
+                                offsetof(CPUX86State, xmm_regs[rm].ZMM_L(3)));
                 }
-                gen_op_movl(offsetof(CPUX86State, xmm_regs[reg].XMM_L(0)),
-                            offsetof(CPUX86State, xmm_regs[reg].XMM_L(1)));
-                gen_op_movl(offsetof(CPUX86State, xmm_regs[reg].XMM_L(2)),
-                            offsetof(CPUX86State, xmm_regs[reg].XMM_L(3)));
+                gen_op_movl(offsetof(CPUX86State, xmm_regs[reg].ZMM_L(0)),
+                            offsetof(CPUX86State, xmm_regs[reg].ZMM_L(1)));
+                gen_op_movl(offsetof(CPUX86State, xmm_regs[reg].ZMM_L(2)),
+                            offsetof(CPUX86State, xmm_regs[reg].ZMM_L(3)));
                 break;
             case 0x178:
             case 0x378: {
@@ -3333,8 +3262,8 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
 
                 if (b1 == 1 && reg != 0)
                     goto illegal_op;
-                field_length = cpu_ldub_code(s->env, s->pc++) & 0x3F;
-                bit_index = cpu_ldub_code(s->env, s->pc++) & 0x3F;
+                field_length = x86_ldub_code(s->env, s) & 0x3F;
+                bit_index = x86_ldub_code(s->env, s) & 0x3F;
                 tcg_gen_addi_ptr(cpu_ptr0, tcg_env, offsetof(CPUX86State, xmm_regs[reg]));
                 if (b1 == 1)
                     gen_helper_extrq_i(cpu_ptr0, tcg_constant_i32(bit_index), tcg_constant_i32(field_length));
@@ -3356,25 +3285,25 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
             case 0x17e: /* movd ea, xmm */
 #ifdef TARGET_X86_64
                 if (s->dflag == 2) {
-                    tcg_gen_ld_i64(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_regs[reg].XMM_Q(0)));
+                    tcg_gen_ld_i64(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_regs[reg].ZMM_Q(0)));
                     gen_ldst_modrm(s, modrm, OT_QUAD, OR_TMP0, 1);
                 } else
 #endif
                 {
-                    tcg_gen_ld32u_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_regs[reg].XMM_L(0)));
+                    tcg_gen_ld32u_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_regs[reg].ZMM_L(0)));
                     gen_ldst_modrm(s, modrm, OT_LONG, OR_TMP0, 1);
                 }
                 break;
             case 0x27e: /* movq xmm, ea */
                 if (mod != 3) {
                     gen_lea_modrm(s, modrm, &reg_addr, &offset_addr);
-                    gen_ldq_env_A0(s->mem_index, offsetof(CPUX86State, xmm_regs[reg].XMM_Q(0)));
+                    gen_ldq_env_A0(s->mem_index, offsetof(CPUX86State, xmm_regs[reg].ZMM_Q(0)));
                 } else {
                     rm = (modrm & 7) | REX_B(s);
-                    gen_op_movq(offsetof(CPUX86State, xmm_regs[reg].XMM_Q(0)),
-                                offsetof(CPUX86State, xmm_regs[rm].XMM_Q(0)));
+                    gen_op_movq(offsetof(CPUX86State, xmm_regs[reg].ZMM_Q(0)),
+                                offsetof(CPUX86State, xmm_regs[rm].ZMM_Q(0)));
                 }
-                gen_op_movq_env_0(offsetof(CPUX86State, xmm_regs[reg].XMM_Q(1)));
+                gen_op_movq_env_0(offsetof(CPUX86State, xmm_regs[reg].ZMM_Q(1)));
                 break;
             case 0x7f: /* movq ea, mm */
                 if (mod != 3) {
@@ -3402,29 +3331,29 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
             case 0x211: /* movss ea, xmm */
                 if (mod != 3) {
                     gen_lea_modrm(s, modrm, &reg_addr, &offset_addr);
-                    tcg_gen_ld32u_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_regs[reg].XMM_L(0)));
+                    tcg_gen_ld32u_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_regs[reg].ZMM_L(0)));
                     gen_op_st_T0_A0(OT_LONG + s->mem_index);
                 } else {
                     rm = (modrm & 7) | REX_B(s);
-                    gen_op_movl(offsetof(CPUX86State, xmm_regs[rm].XMM_L(0)),
-                                offsetof(CPUX86State, xmm_regs[reg].XMM_L(0)));
+                    gen_op_movl(offsetof(CPUX86State, xmm_regs[rm].ZMM_L(0)),
+                                offsetof(CPUX86State, xmm_regs[reg].ZMM_L(0)));
                 }
                 break;
             case 0x311: /* movsd ea, xmm */
                 if (mod != 3) {
                     gen_lea_modrm(s, modrm, &reg_addr, &offset_addr);
-                    gen_stq_env_A0(s->mem_index, offsetof(CPUX86State, xmm_regs[reg].XMM_Q(0)));
+                    gen_stq_env_A0(s->mem_index, offsetof(CPUX86State, xmm_regs[reg].ZMM_Q(0)));
                 } else {
                     rm = (modrm & 7) | REX_B(s);
-                    gen_op_movq(offsetof(CPUX86State, xmm_regs[rm].XMM_Q(0)),
-                                offsetof(CPUX86State, xmm_regs[reg].XMM_Q(0)));
+                    gen_op_movq(offsetof(CPUX86State, xmm_regs[rm].ZMM_Q(0)),
+                                offsetof(CPUX86State, xmm_regs[reg].ZMM_Q(0)));
                 }
                 break;
             case 0x013: /* movlps */
             case 0x113: /* movlpd */
                 if (mod != 3) {
                     gen_lea_modrm(s, modrm, &reg_addr, &offset_addr);
-                    gen_stq_env_A0(s->mem_index, offsetof(CPUX86State, xmm_regs[reg].XMM_Q(0)));
+                    gen_stq_env_A0(s->mem_index, offsetof(CPUX86State, xmm_regs[reg].ZMM_Q(0)));
                 } else {
                     goto illegal_op;
                 }
@@ -3433,7 +3362,7 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
             case 0x117: /* movhpd */
                 if (mod != 3) {
                     gen_lea_modrm(s, modrm, &reg_addr, &offset_addr);
-                    gen_stq_env_A0(s->mem_index, offsetof(CPUX86State, xmm_regs[reg].XMM_Q(1)));
+                    gen_stq_env_A0(s->mem_index, offsetof(CPUX86State, xmm_regs[reg].ZMM_Q(1)));
                 } else {
                     goto illegal_op;
                 }
@@ -3447,12 +3376,12 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
                 if (b1 >= 2) {
                     goto illegal_op;
                 }
-                val = cpu_ldub_code(s->env, s->pc++);
+                val = x86_ldub_code(s->env, s);
                 if (is_xmm) {
                     gen_op_movl_T0_im(val);
-                    tcg_gen_st32_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_t0.XMM_L(0)));
+                    tcg_gen_st32_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_t0.ZMM_L(0)));
                     gen_op_movl_T0_0();
-                    tcg_gen_st32_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_t0.XMM_L(1)));
+                    tcg_gen_st32_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_t0.ZMM_L(1)));
                     op1_offset = offsetof(CPUX86State, xmm_t0);
                 } else {
                     gen_op_movl_T0_im(val);
@@ -3566,10 +3495,10 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
                 if (mod != 3) {
                     gen_lea_modrm(s, modrm, &reg_addr, &offset_addr);
                     if ((b >> 8) & 1) {
-                        gen_ldq_env_A0(s->mem_index, offsetof(CPUX86State, xmm_t0.XMM_Q(0)));
+                        gen_ldq_env_A0(s->mem_index, offsetof(CPUX86State, xmm_t0.ZMM_Q(0)));
                     } else {
                         gen_op_ld_T0_A0(OT_LONG + s->mem_index);
-                        tcg_gen_st32_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_t0.XMM_L(0)));
+                        tcg_gen_st32_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_t0.ZMM_L(0)));
                     }
                     op2_offset = offsetof(CPUX86State, xmm_t0);
                 } else {
@@ -3590,10 +3519,10 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
             case 0x1c4:
                 s->rip_offset = 1;
                 gen_ldst_modrm(s, modrm, OT_WORD, OR_TMP0, 0);
-                val = cpu_ldub_code(s->env, s->pc++);
+                val = x86_ldub_code(s->env, s);
                 if (b1) {
                     val &= 7;
-                    tcg_gen_st16_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_regs[reg].XMM_W(val)));
+                    tcg_gen_st16_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_regs[reg].ZMM_W(val)));
                 } else {
                     val &= 3;
                     tcg_gen_st16_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, fpregs[reg].mmx.MMX_W(val)));
@@ -3604,11 +3533,11 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
                 if (mod != 3)
                     goto illegal_op;
                 ot = (s->dflag == 2) ? OT_QUAD : OT_LONG;
-                val = cpu_ldub_code(s->env, s->pc++);
+                val = x86_ldub_code(s->env, s);
                 if (b1) {
                     val &= 7;
                     rm = (modrm & 7) | REX_B(s);
-                    tcg_gen_ld16u_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_regs[rm].XMM_W(val)));
+                    tcg_gen_ld16u_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_regs[rm].ZMM_W(val)));
                 } else {
                     val &= 3;
                     rm = (modrm & 7);
@@ -3620,24 +3549,24 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
             case 0x1d6: /* movq ea, xmm */
                 if (mod != 3) {
                     gen_lea_modrm(s, modrm, &reg_addr, &offset_addr);
-                    gen_stq_env_A0(s->mem_index, offsetof(CPUX86State, xmm_regs[reg].XMM_Q(0)));
+                    gen_stq_env_A0(s->mem_index, offsetof(CPUX86State, xmm_regs[reg].ZMM_Q(0)));
                 } else {
                     rm = (modrm & 7) | REX_B(s);
-                    gen_op_movq(offsetof(CPUX86State, xmm_regs[rm].XMM_Q(0)),
-                                offsetof(CPUX86State, xmm_regs[reg].XMM_Q(0)));
-                    gen_op_movq_env_0(offsetof(CPUX86State, xmm_regs[rm].XMM_Q(1)));
+                    gen_op_movq(offsetof(CPUX86State, xmm_regs[rm].ZMM_Q(0)),
+                                offsetof(CPUX86State, xmm_regs[reg].ZMM_Q(0)));
+                    gen_op_movq_env_0(offsetof(CPUX86State, xmm_regs[rm].ZMM_Q(1)));
                 }
                 break;
             case 0x2d6: /* movq2dq */
                 gen_helper_enter_mmx();
                 rm = (modrm & 7);
-                gen_op_movq(offsetof(CPUX86State, xmm_regs[reg].XMM_Q(0)), offsetof(CPUX86State, fpregs[rm].mmx));
-                gen_op_movq_env_0(offsetof(CPUX86State, xmm_regs[reg].XMM_Q(1)));
+                gen_op_movq(offsetof(CPUX86State, xmm_regs[reg].ZMM_Q(0)), offsetof(CPUX86State, fpregs[rm].mmx));
+                gen_op_movq_env_0(offsetof(CPUX86State, xmm_regs[reg].ZMM_Q(1)));
                 break;
             case 0x3d6: /* movdq2q */
                 gen_helper_enter_mmx();
                 rm = (modrm & 7) | REX_B(s);
-                gen_op_movq(offsetof(CPUX86State, fpregs[reg & 7].mmx), offsetof(CPUX86State, xmm_regs[rm].XMM_Q(0)));
+                gen_op_movq(offsetof(CPUX86State, fpregs[reg & 7].mmx), offsetof(CPUX86State, xmm_regs[rm].ZMM_Q(0)));
                 break;
             case 0xd7: /* pmovmskb */
             case 0x1d7:
@@ -3661,7 +3590,7 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
                     goto crc32;
             case 0x038:
                 b = modrm;
-                modrm = cpu_ldub_code(s->env, s->pc++);
+                modrm = x86_ldub_code(s->env, s);
                 rm = modrm & 7;
                 reg = ((modrm >> 3) & 7) | rex_r;
                 mod = (modrm >> 6) & 3;
@@ -3734,7 +3663,7 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
             case 0x338: /* crc32 */
             crc32:
                 b = modrm;
-                modrm = cpu_ldub_code(s->env, s->pc++);
+                modrm = x86_ldub_code(s->env, s);
                 reg = ((modrm >> 3) & 7) | rex_r;
 
                 if (b != 0xf0 && b != 0xf1)
@@ -3763,7 +3692,7 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
             case 0x03a:
             case 0x13a:
                 b = modrm;
-                modrm = cpu_ldub_code(s->env, s->pc++);
+                modrm = x86_ldub_code(s->env, s);
                 rm = modrm & 7;
                 reg = ((modrm >> 3) & 7) | rex_r;
                 mod = (modrm >> 6) & 3;
@@ -3783,17 +3712,17 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
                     if (mod != 3)
                         gen_lea_modrm(s, modrm, &reg_addr, &offset_addr);
                     reg = ((modrm >> 3) & 7) | rex_r;
-                    val = cpu_ldub_code(s->env, s->pc++);
+                    val = x86_ldub_code(s->env, s);
                     switch (b) {
                         case 0x14: /* pextrb */
-                            tcg_gen_ld8u_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_regs[reg].XMM_B(val & 15)));
+                            tcg_gen_ld8u_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_regs[reg].ZMM_B(val & 15)));
                             if (mod == 3)
                                 gen_op_mov_reg_T0(ot, rm);
                             else
                                 tcg_gen_qemu_st8(cpu_T[0], cpu_A0, (s->mem_index >> 2) - 1);
                             break;
                         case 0x15: /* pextrw */
-                            tcg_gen_ld16u_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_regs[reg].XMM_W(val & 7)));
+                            tcg_gen_ld16u_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_regs[reg].ZMM_W(val & 7)));
                             if (mod == 3)
                                 gen_op_mov_reg_T0(ot, rm);
                             else
@@ -3802,7 +3731,7 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
                         case 0x16:
                             if (ot == OT_LONG) { /* pextrd */
                                 tcg_gen_ld_i32(cpu_tmp2_i32, tcg_env,
-                                               offsetof(CPUX86State, xmm_regs[reg].XMM_L(val & 3)));
+                                               offsetof(CPUX86State, xmm_regs[reg].ZMM_L(val & 3)));
                                 tcg_gen_extu_i32_tl(cpu_T[0], cpu_tmp2_i32);
                                 if (mod == 3)
                                     gen_op_mov_reg_v(ot, rm, cpu_T[0]);
@@ -3811,7 +3740,7 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
                             } else { /* pextrq */
 #ifdef TARGET_X86_64
                                 tcg_gen_ld_i64(cpu_tmp1_i64, tcg_env,
-                                               offsetof(CPUX86State, xmm_regs[reg].XMM_Q(val & 1)));
+                                               offsetof(CPUX86State, xmm_regs[reg].ZMM_Q(val & 1)));
                                 if (mod == 3)
                                     gen_op_mov_reg_v(ot, rm, cpu_tmp1_i64);
                                 else
@@ -3822,7 +3751,7 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
                             }
                             break;
                         case 0x17: /* extractps */
-                            tcg_gen_ld32u_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_regs[reg].XMM_L(val & 3)));
+                            tcg_gen_ld32u_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_regs[reg].ZMM_L(val & 3)));
                             if (mod == 3)
                                 gen_op_mov_reg_T0(ot, rm);
                             else
@@ -3833,30 +3762,30 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
                                 gen_op_mov_TN_reg(OT_LONG, 0, rm);
                             else
                                 tcg_gen_qemu_ld8u(cpu_tmp0, cpu_A0, (s->mem_index >> 2) - 1);
-                            tcg_gen_st8_tl(cpu_tmp0, tcg_env, offsetof(CPUX86State, xmm_regs[reg].XMM_B(val & 15)));
+                            tcg_gen_st8_tl(cpu_tmp0, tcg_env, offsetof(CPUX86State, xmm_regs[reg].ZMM_B(val & 15)));
                             break;
                         case 0x21: /* insertps */
                             if (mod == 3) {
                                 tcg_gen_ld_i32(cpu_tmp2_i32, tcg_env,
-                                               offsetof(CPUX86State, xmm_regs[rm].XMM_L((val >> 6) & 3)));
+                                               offsetof(CPUX86State, xmm_regs[rm].ZMM_L((val >> 6) & 3)));
                             } else {
                                 tcg_gen_qemu_ld32u(cpu_tmp0, cpu_A0, (s->mem_index >> 2) - 1);
                                 tcg_gen_trunc_tl_i32(cpu_tmp2_i32, cpu_tmp0);
                             }
                             tcg_gen_st_i32(cpu_tmp2_i32, tcg_env,
-                                           offsetof(CPUX86State, xmm_regs[reg].XMM_L((val >> 4) & 3)));
+                                           offsetof(CPUX86State, xmm_regs[reg].ZMM_L((val >> 4) & 3)));
                             if ((val >> 0) & 1)
                                 tcg_gen_st_i32(tcg_constant_i32(0 /*float32_zero*/), tcg_env,
-                                               offsetof(CPUX86State, xmm_regs[reg].XMM_L(0)));
+                                               offsetof(CPUX86State, xmm_regs[reg].ZMM_L(0)));
                             if ((val >> 1) & 1)
                                 tcg_gen_st_i32(tcg_constant_i32(0 /*float32_zero*/), tcg_env,
-                                               offsetof(CPUX86State, xmm_regs[reg].XMM_L(1)));
+                                               offsetof(CPUX86State, xmm_regs[reg].ZMM_L(1)));
                             if ((val >> 2) & 1)
                                 tcg_gen_st_i32(tcg_constant_i32(0 /*float32_zero*/), tcg_env,
-                                               offsetof(CPUX86State, xmm_regs[reg].XMM_L(2)));
+                                               offsetof(CPUX86State, xmm_regs[reg].ZMM_L(2)));
                             if ((val >> 3) & 1)
                                 tcg_gen_st_i32(tcg_constant_i32(0 /*float32_zero*/), tcg_env,
-                                               offsetof(CPUX86State, xmm_regs[reg].XMM_L(3)));
+                                               offsetof(CPUX86State, xmm_regs[reg].ZMM_L(3)));
                             break;
                         case 0x22:
                             if (ot == OT_LONG) { /* pinsrd */
@@ -3866,7 +3795,7 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
                                     tcg_gen_qemu_ld32u(cpu_tmp0, cpu_A0, (s->mem_index >> 2) - 1);
                                 tcg_gen_trunc_tl_i32(cpu_tmp2_i32, cpu_tmp0);
                                 tcg_gen_st_i32(cpu_tmp2_i32, tcg_env,
-                                               offsetof(CPUX86State, xmm_regs[reg].XMM_L(val & 3)));
+                                               offsetof(CPUX86State, xmm_regs[reg].ZMM_L(val & 3)));
                             } else { /* pinsrq */
 #ifdef TARGET_X86_64
                                 if (mod == 3)
@@ -3874,7 +3803,7 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
                                 else
                                     tcg_gen_qemu_ld64(cpu_tmp1_i64, cpu_A0, (s->mem_index >> 2) - 1);
                                 tcg_gen_st_i64(cpu_tmp1_i64, tcg_env,
-                                               offsetof(CPUX86State, xmm_regs[reg].XMM_Q(val & 1)));
+                                               offsetof(CPUX86State, xmm_regs[reg].ZMM_Q(val & 1)));
 #else
                                 goto illegal_op;
 #endif
@@ -3903,7 +3832,7 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
                         gen_ldq_env_A0(s->mem_index, op2_offset);
                     }
                 }
-                val = cpu_ldub_code(s->env, s->pc++);
+                val = x86_ldub_code(s->env, s);
 
                 if ((b & 0xfc) == 0x60) { /* pcmpXstrX */
                     s->cc_op = CC_OP_EFLAGS;
@@ -3941,10 +3870,10 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
                     if (b1 == 2) {
                         /* 32 bit access */
                         gen_op_ld_T0_A0(OT_LONG + s->mem_index);
-                        tcg_gen_st32_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_t0.XMM_L(0)));
+                        tcg_gen_st32_tl(cpu_T[0], tcg_env, offsetof(CPUX86State, xmm_t0.ZMM_L(0)));
                     } else {
                         /* 64 bit access */
-                        gen_ldq_env_A0(s->mem_index, offsetof(CPUX86State, xmm_t0.XMM_D(0)));
+                        gen_ldq_env_A0(s->mem_index, offsetof(CPUX86State, xmm_t0.ZMM_D(0)));
                     }
                 } else {
                     gen_ldo_env_A0(s->mem_index, op2_offset);
@@ -3968,7 +3897,7 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
             case 0x0f: /* 3DNow! data insns */
                 if (!(s->cpuid_ext2_features & CPUID_EXT2_3DNOW))
                     goto illegal_op;
-                val = cpu_ldub_code(s->env, s->pc++);
+                val = x86_ldub_code(s->env, s);
                 sse_op2 = sse_op_table5[val];
                 if (!sse_op2)
                     goto illegal_op;
@@ -3978,14 +3907,14 @@ static void gen_sse(DisasContext *s, int b, target_ulong pc_start, int rex_r) {
                 break;
             case 0x70: /* pshufx insn */
             case 0xc6: /* pshufx insn */
-                val = cpu_ldub_code(s->env, s->pc++);
+                val = x86_ldub_code(s->env, s);
                 tcg_gen_addi_ptr(cpu_ptr0, tcg_env, op1_offset);
                 tcg_gen_addi_ptr(cpu_ptr1, tcg_env, op2_offset);
                 ((void (*)(TCGv_ptr, TCGv_ptr, TCGv_i32)) sse_op2)(cpu_ptr0, cpu_ptr1, tcg_constant_i32(val));
                 break;
             case 0xc2:
                 /* compare insns */
-                val = cpu_ldub_code(s->env, s->pc++);
+                val = x86_ldub_code(s->env, s);
                 if (val >= 8)
                     goto illegal_op;
                 sse_op2 = sse_op_table4[val][b1];
@@ -4048,7 +3977,7 @@ void instr_gen_pc_update(void *context, target_ulong pc, target_ulong cs_base) {
 }
 #endif
 
-/* convert one instruction. s->is_jmp is set if the translation must
+/* convert one instruction. s->base.is_jmp is set if the translation must
    be stopped. Return the next pc value */
 static target_ulong disas_insn(DisasContext *s, target_ulong pc_start) {
     int b, prefixes, aflag, dflag;
@@ -4056,10 +3985,6 @@ static target_ulong disas_insn(DisasContext *s, target_ulong pc_start) {
     int modrm, reg, rm, mod, reg_addr, op, opreg, offset_addr, val;
     target_ulong next_eip, tval;
     int rex_w, rex_r;
-
-    // This is required for precise pc generation. The trailing zero pads out
-    // the fixed INSN_START_WORDS-wide slot; i386 only uses one extra word.
-    tcg_gen_insn_start(pc_start, s->cc_op, 0);
 
 #ifdef ENABLE_PRECISE_EXCEPTION_DEBUGGING
     tcg_gen_movi_tl(cpu_tmp0, pc_start - s->cs_base);
@@ -4080,8 +4005,7 @@ static target_ulong disas_insn(DisasContext *s, target_ulong pc_start) {
 #endif
     s->rip_offset = 0; /* for relative ip address */
 next_byte:
-    b = cpu_ldub_code(s->env, s->pc);
-    s->pc++;
+    b = x86_ldub_code(s->env, s);
 /* check prefixes */
 #ifdef TARGET_X86_64
     if (CODE64(s)) {
@@ -4196,27 +4120,24 @@ reswitch:
         case 0x13f: /* s2e_op */
         {
 #ifdef CONFIG_SYMBEX
-            if (likely(*g_sqi.mode.allow_custom_instructions)) {
-                instr_gen_pc_update(s, pc_start, s->cs_base);
-
-                uint64_t arg = cpu_ldq_code(s->env, s->pc);
-                g_sqi.events.tcg_emit_custom_instruction(arg);
+            if (se_tr_custom_instruction_allowed()) {
+                uint64_t arg = x86_ldq_code(s->env, s);
+                se_tr_custom_instruction(&s->se, pc_start, arg);
             } else {
                 goto illegal_op;
             }
 #else
             /* Some simple symbex opcodes can be made available without symbex extensions */
-            uint64_t se_opcode = cpu_ldq_code(s->env, s->pc);
+            uint64_t se_opcode = x86_ldq_code(s->env, s);
             tcg_gen_movi_i64(cpu_tmp1_i64, se_opcode);
             gen_helper_se_opcode(cpu_tmp1_i64);
 #endif
-            s->pc += 8;
             break;
         }
         case 0x0f:
             /**************************/
             /* extended op code */
-            b = cpu_ldub_code(s->env, s->pc++) | 0x100;
+            b = x86_ldub_code(s->env, s) | 0x100;
             goto reswitch;
 
         /**************************/
@@ -4240,7 +4161,7 @@ reswitch:
 
             switch (f) {
                 case 0: /* OP Ev, Gv */
-                    modrm = cpu_ldub_code(s->env, s->pc++);
+                    modrm = x86_ldub_code(s->env, s);
                     reg = ((modrm >> 3) & 7) | rex_r;
                     mod = (modrm >> 6) & 3;
                     rm = (modrm & 7) | REX_B(s);
@@ -4262,7 +4183,7 @@ reswitch:
                     gen_op(s, op, ot, opreg);
                     break;
                 case 1: /* OP Gv, Ev */
-                    modrm = cpu_ldub_code(s->env, s->pc++);
+                    modrm = x86_ldub_code(s->env, s);
                     mod = (modrm >> 6) & 3;
                     reg = ((modrm >> 3) & 7) | rex_r;
                     rm = (modrm & 7) | REX_B(s);
@@ -4297,7 +4218,7 @@ reswitch:
             else
                 ot = dflag + OT_WORD;
 
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             mod = (modrm >> 6) & 3;
             rm = (modrm & 7) | REX_B(s);
             op = (modrm >> 3) & 7;
@@ -4345,7 +4266,7 @@ reswitch:
             else
                 ot = dflag + OT_WORD;
 
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             mod = (modrm >> 6) & 3;
             rm = (modrm & 7) | REX_B(s);
             op = (modrm >> 3) & 7;
@@ -4577,7 +4498,7 @@ reswitch:
             else
                 ot = dflag + OT_WORD;
 
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             mod = (modrm >> 6) & 3;
             rm = (modrm & 7) | REX_B(s);
             op = (modrm >> 3) & 7;
@@ -4599,9 +4520,7 @@ reswitch:
                 gen_lea_modrm(s, modrm, &reg_addr, &offset_addr);
                 if (op >= 2 && op != 3 && op != 5) {
 #ifdef CONFIG_SYMBEX
-                    if (s->instrument) {
-                        g_sqi.events.on_translate_indirect_cti_start(s, s->tb, s->insPc, rm, op, offset_addr);
-                    }
+                    se_tr_indirect_cti_start(&s->se, rm, op, offset_addr);
 #endif
                     gen_op_ld_T0_A0(ot + s->mem_index);
                 }
@@ -4700,7 +4619,7 @@ reswitch:
             else
                 ot = dflag + OT_WORD;
 
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             reg = ((modrm >> 3) & 7) | rex_r;
 
             gen_ldst_modrm(s, modrm, ot, OR_TMP0, 0);
@@ -4765,7 +4684,7 @@ reswitch:
         case 0x69:  /* imul Gv, Ev, I */
         case 0x6b:
             ot = dflag + OT_WORD;
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             reg = ((modrm >> 3) & 7) | rex_r;
             if (b == 0x69)
                 s->rip_offset = insn_const_size(ot);
@@ -4829,7 +4748,7 @@ reswitch:
                 ot = OT_BYTE;
             else
                 ot = dflag + OT_WORD;
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             reg = ((modrm >> 3) & 7) | rex_r;
             mod = (modrm >> 6) & 3;
             if (mod == 3) {
@@ -4860,7 +4779,7 @@ reswitch:
                 ot = OT_BYTE;
             else
                 ot = dflag + OT_WORD;
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             reg = ((modrm >> 3) & 7) | rex_r;
             mod = (modrm >> 6) & 3;
             t0 = tcg_temp_new();
@@ -4903,7 +4822,7 @@ reswitch:
             s->cc_op = CC_OP_SUBB + ot;
         } break;
         case 0x1c7: /* cmpxchg8b */
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             mod = (modrm >> 6) & 3;
             if ((mod == 3) || ((modrm & 0x38) != 0x8))
                 goto illegal_op;
@@ -4974,9 +4893,7 @@ reswitch:
 #ifdef CONFIG_SYMBEX
             struct special_instruction_data_t data;
             data.immediate_value = val;
-            if (unlikely(*g_sqi.events.on_translate_special_instruction_end_signals_count)) {
-                g_sqi.events.on_translate_special_instruction_end(s, s->tb, pc_start, PUSHIM, &data, 0);
-            }
+            se_tr_special_instruction_end(&s->se, pc_start, PUSHIM, &data);
 #endif
 
             break;
@@ -4986,7 +4903,7 @@ reswitch:
             } else {
                 ot = dflag + OT_WORD;
             }
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             mod = (modrm >> 6) & 3;
             gen_pop_T0(s);
             if (mod == 3) {
@@ -5005,9 +4922,8 @@ reswitch:
         case 0xc8: /* enter */
         {
             int level;
-            val = cpu_lduw_code(s->env, s->pc);
-            s->pc += 2;
-            level = cpu_ldub_code(s->env, s->pc++);
+            val = x86_lduw_code(s->env, s);
+            level = x86_ldub_code(s->env, s);
             gen_enter(s, val, level);
         } break;
         case 0xc9: /* leave */
@@ -5058,11 +4974,11 @@ reswitch:
                 /* if reg == SS, inhibit interrupts/trace. */
                 /* If several instructions disable interrupts, only the
                    _first_ does it */
-                if (!(s->tb->flags & HF_INHIBIT_IRQ_MASK))
+                if (!(s->base.tb->flags & HF_INHIBIT_IRQ_MASK))
                     gen_helper_set_inhibit_irq();
                 s->tf = 0;
             }
-            if (s->is_jmp) {
+            if (s->base.is_jmp) {
                 gen_jmp_im(s, s->pc - s->cs_base);
                 gen_eob(s);
             }
@@ -5072,7 +4988,7 @@ reswitch:
             gen_pop_T0(s);
             gen_movl_seg_T0(s, (b >> 3) & 7, pc_start - s->cs_base);
             gen_pop_update(s);
-            if (s->is_jmp) {
+            if (s->base.is_jmp) {
                 gen_jmp_im(s, s->pc - s->cs_base);
                 gen_eob(s);
             }
@@ -5086,7 +5002,7 @@ reswitch:
                 ot = OT_BYTE;
             else
                 ot = dflag + OT_WORD;
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             reg = ((modrm >> 3) & 7) | rex_r;
 
             /* generate a generic store */
@@ -5098,7 +5014,7 @@ reswitch:
                 ot = OT_BYTE;
             else
                 ot = dflag + OT_WORD;
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             mod = (modrm >> 6) & 3;
             if (mod != 3) {
                 s->rip_offset = insn_const_size(ot);
@@ -5117,14 +5033,14 @@ reswitch:
                 ot = OT_BYTE;
             else
                 ot = OT_WORD + dflag;
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             reg = ((modrm >> 3) & 7) | rex_r;
 
             gen_ldst_modrm(s, modrm, ot, OR_TMP0, 0);
             gen_op_mov_reg_T0(ot, reg);
             break;
         case 0x8e: /* mov seg, Gv */
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             reg = (modrm >> 3) & 7;
             if (reg >= 6 || reg == R_CS)
                 goto illegal_op;
@@ -5134,17 +5050,17 @@ reswitch:
                 /* if reg == SS, inhibit interrupts/trace */
                 /* If several instructions disable interrupts, only the
                    _first_ does it */
-                if (!(s->tb->flags & HF_INHIBIT_IRQ_MASK))
+                if (!(s->base.tb->flags & HF_INHIBIT_IRQ_MASK))
                     gen_helper_set_inhibit_irq();
                 s->tf = 0;
             }
-            if (s->is_jmp) {
+            if (s->base.is_jmp) {
                 gen_jmp_im(s, s->pc - s->cs_base);
                 gen_eob(s);
             }
             break;
         case 0x8c: /* mov Gv, seg */
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             reg = (modrm >> 3) & 7;
             mod = (modrm >> 6) & 3;
             if (reg >= 6)
@@ -5167,7 +5083,7 @@ reswitch:
             d_ot = dflag + OT_WORD;
             /* ot is the size of source */
             ot = (b & 1) + OT_BYTE;
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             reg = ((modrm >> 3) & 7) | rex_r;
             mod = (modrm >> 6) & 3;
             rm = (modrm & 7) | REX_B(s);
@@ -5203,7 +5119,7 @@ reswitch:
 
         case 0x8d: /* lea */
             ot = dflag + OT_WORD;
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             mod = (modrm >> 6) & 3;
             if (mod == 3)
                 goto illegal_op;
@@ -5229,8 +5145,7 @@ reswitch:
                 ot = dflag + OT_WORD;
 #ifdef TARGET_X86_64
             if (s->aflag == 2) {
-                offset_addr = cpu_ldq_code(s->env, s->pc);
-                s->pc += 8;
+                offset_addr = x86_ldq_code(s->env, s);
                 gen_op_movq_A0_im(offset_addr);
             } else
 #endif
@@ -5284,8 +5199,7 @@ reswitch:
             if (dflag == 2) {
                 uint64_t tmp;
                 /* 64 bit case */
-                tmp = cpu_ldq_code(s->env, s->pc);
-                s->pc += 8;
+                tmp = x86_ldq_code(s->env, s);
                 reg = (b & 7) | REX_B(s);
                 gen_movtl_T0_im(tmp);
                 gen_op_mov_reg_T0(OT_QUAD, reg);
@@ -5312,7 +5226,7 @@ reswitch:
                 ot = OT_BYTE;
             else
                 ot = dflag + OT_WORD;
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             reg = ((modrm >> 3) & 7) | rex_r;
             mod = (modrm >> 6) & 3;
             if (mod == 3) {
@@ -5355,7 +5269,7 @@ reswitch:
             op = R_GS;
         do_lxx:
             ot = dflag ? OT_LONG : OT_WORD;
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             reg = ((modrm >> 3) & 7) | rex_r;
             mod = (modrm >> 6) & 3;
             if (mod == 3)
@@ -5368,7 +5282,7 @@ reswitch:
             gen_movl_seg_T0(s, op, pc_start - s->cs_base);
             /* then put the data */
             gen_op_mov_reg_T1(ot, reg);
-            if (s->is_jmp) {
+            if (s->base.is_jmp) {
                 gen_jmp_im(s, s->pc - s->cs_base);
                 gen_eob(s);
             }
@@ -5386,7 +5300,7 @@ reswitch:
             else
                 ot = dflag + OT_WORD;
 
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             mod = (modrm >> 6) & 3;
             op = (modrm >> 3) & 7;
 
@@ -5405,7 +5319,7 @@ reswitch:
                 gen_shift(s, op, ot, opreg, OR_ECX);
             } else {
                 if (shift == 2) {
-                    shift = cpu_ldub_code(s->env, s->pc++);
+                    shift = x86_ldub_code(s->env, s);
                 }
                 gen_shifti(s, op, ot, opreg, shift);
             }
@@ -5438,7 +5352,7 @@ reswitch:
             shift = 0;
         do_shiftd:
             ot = dflag + OT_WORD;
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             mod = (modrm >> 6) & 3;
             rm = (modrm & 7) | REX_B(s);
             reg = ((modrm >> 3) & 7) | rex_r;
@@ -5451,7 +5365,7 @@ reswitch:
             gen_op_mov_TN_reg(ot, 1, reg);
 
             if (shift) {
-                val = cpu_ldub_code(s->env, s->pc++);
+                val = x86_ldub_code(s->env, s);
                 tcg_gen_movi_tl(cpu_T3, val);
             } else {
                 tcg_gen_mov_tl(cpu_T3, cpu_regs[R_ECX]);
@@ -5468,7 +5382,7 @@ reswitch:
                 gen_exception(s, EXCP07_PREX, pc_start - s->cs_base);
                 break;
             }
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             mod = (modrm >> 6) & 3;
             rm = modrm & 7;
             op = ((b & 7) << 3) | ((modrm >> 3) & 7);
@@ -6095,7 +6009,7 @@ reswitch:
 
             gen_save_eip(s, pc_start);
 
-            val = cpu_ldub_code(s->env, s->pc++);
+            val = x86_ldub_code(s->env, s);
             gen_op_movl_T0_im(val);
             gen_check_io(s, ot, pc_start - s->cs_base, SVM_IOIO_TYPE_MASK | svm_is_rep(prefixes));
             tcg_gen_trunc_tl_i32(cpu_tmp2_i32, cpu_T[0]);
@@ -6111,7 +6025,7 @@ reswitch:
 
             gen_save_eip(s, pc_start);
 
-            val = cpu_ldub_code(s->env, s->pc++);
+            val = x86_ldub_code(s->env, s);
             gen_op_movl_T0_im(val);
             gen_check_io(s, ot, pc_start - s->cs_base, svm_is_rep(prefixes));
             gen_op_mov_TN_reg(ot, 1, R_EAX);
@@ -6158,20 +6072,16 @@ reswitch:
         /************************/
         /* control */
         case 0xc2: /* ret im */
-            SET_TB_TYPE(TB_RET);
 #ifdef CONFIG_SYMBEX
-            if (unlikely(*g_sqi.events.on_translate_jump_start_signals_count && s->instrument)) {
-                g_sqi.events.on_translate_jump_start(s, s->tb, pc_start, JT_RET);
-            }
+            se_tr_jump_start(&s->se, pc_start, JT_RET);
 #endif
-            val = cpu_ldsw_code(s->env, s->pc);
-            s->pc += 2;
+            val = (int16_t) x86_lduw_code(s->env, s);
             gen_pop_T0(s);
             if (CODE64(s) && s->dflag)
                 s->dflag = 2;
 
 #ifdef CONFIG_SYMBEX
-            s->retim_value = val;
+            se_tr_set_ret_imm(&s->se, val);
 #endif
             gen_stack_update(s, val + (2 << s->dflag));
             if (s->dflag == 0)
@@ -6180,11 +6090,8 @@ reswitch:
             gen_eob(s);
             break;
         case 0xc3: /* ret */
-            SET_TB_TYPE(TB_RET);
 #ifdef CONFIG_SYMBEX
-            if (unlikely(*g_sqi.events.on_translate_jump_start_signals_count && s->instrument)) {
-                g_sqi.events.on_translate_jump_start(s, s->tb, pc_start, JT_RET);
-            }
+            se_tr_jump_start(&s->se, pc_start, JT_RET);
 #endif
             gen_pop_T0(s);
             gen_pop_update(s);
@@ -6194,14 +6101,10 @@ reswitch:
             gen_eob(s);
             break;
         case 0xca: /* lret im */
-            SET_TB_TYPE(TB_RET);
 #ifdef CONFIG_SYMBEX
-            if (unlikely(*g_sqi.events.on_translate_jump_start_signals_count && s->instrument)) {
-                g_sqi.events.on_translate_jump_start(s, s->tb, pc_start, JT_LRET);
-            }
+            se_tr_jump_start(&s->se, pc_start, JT_LRET);
 #endif
-            val = cpu_ldsw_code(s->env, s->pc);
-            s->pc += 2;
+            val = (int16_t) x86_lduw_code(s->env, s);
         do_lret:
             if (s->pe && !s->vm86) {
                 if (s->cc_op != CC_OP_DYNAMIC)
@@ -6227,11 +6130,8 @@ reswitch:
             gen_eob(s);
             break;
         case 0xcb: /* lret */
-            SET_TB_TYPE(TB_RET);
 #ifdef CONFIG_SYMBEX
-            if (unlikely(*g_sqi.events.on_translate_jump_start_signals_count && s->instrument)) {
-                g_sqi.events.on_translate_jump_start(s, s->tb, pc_start, JT_LRET);
-            }
+            se_tr_jump_start(&s->se, pc_start, JT_LRET);
 #endif
             val = 0;
             goto do_lret;
@@ -6349,7 +6249,7 @@ reswitch:
             break;
 
         case 0x190 ... 0x19f: /* setcc Gv */
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             gen_setcc(s, b);
             gen_ldst_modrm(s, modrm, OT_BYTE, OR_TMP0, 1);
             break;
@@ -6359,7 +6259,7 @@ reswitch:
             TCGv t0;
 
             ot = dflag + OT_WORD;
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             reg = ((modrm >> 3) & 7) | rex_r;
             mod = (modrm >> 6) & 3;
             t0 = tcg_temp_new();
@@ -6498,7 +6398,7 @@ reswitch:
         /* bit operations */
         case 0x1ba: /* bt/bts/btr/btc Gv, im */
             ot = dflag + OT_WORD;
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             op = (modrm >> 3) & 7;
             mod = (modrm >> 6) & 3;
             rm = (modrm & 7) | REX_B(s);
@@ -6510,7 +6410,7 @@ reswitch:
                 gen_op_mov_TN_reg(ot, 0, rm);
             }
             /* load shift */
-            val = cpu_ldub_code(s->env, s->pc++);
+            val = x86_ldub_code(s->env, s);
             gen_op_movl_T1_im(val);
             if (op < 4)
                 goto illegal_op;
@@ -6529,7 +6429,7 @@ reswitch:
             op = 3;
         do_btx:
             ot = dflag + OT_WORD;
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             reg = ((modrm >> 3) & 7) | rex_r;
             mod = (modrm >> 6) & 3;
             rm = (modrm & 7) | REX_B(s);
@@ -6590,7 +6490,7 @@ reswitch:
             TCGv t0;
 
             ot = dflag + OT_WORD;
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             reg = ((modrm >> 3) & 7) | rex_r;
             gen_ldst_modrm(s, modrm, ot, OR_TMP0, 0);
             gen_extu(ot, cpu_T[0]);
@@ -6662,7 +6562,7 @@ reswitch:
         case 0xd4: /* aam */
             if (CODE64(s))
                 goto illegal_op;
-            val = cpu_ldub_code(s->env, s->pc++);
+            val = x86_ldub_code(s->env, s);
             if (val == 0) {
                 gen_exception(s, EXCP00_DIVZ, pc_start - s->cs_base);
             } else {
@@ -6673,7 +6573,7 @@ reswitch:
         case 0xd5: /* aad */
             if (CODE64(s))
                 goto illegal_op;
-            val = cpu_ldub_code(s->env, s->pc++);
+            val = x86_ldub_code(s->env, s);
             gen_helper_aad(tcg_constant_i32(val));
             s->cc_op = CC_OP_LOGICB;
             break;
@@ -6704,18 +6604,14 @@ reswitch:
             break;
         case 0xcc: /* int3 */
 #ifdef CONFIG_SYMBEX
-            if (unlikely(*g_sqi.events.on_translate_soft_interrupt_signals_count && s->instrument)) {
-                g_sqi.events.on_translate_soft_interrupt_start(s, s->tb, pc_start, 3);
-            }
+            se_tr_soft_interrupt(&s->se, pc_start, 3);
 #endif
             gen_interrupt(s, EXCP03_INT3, pc_start - s->cs_base, s->pc - s->cs_base);
             break;
         case 0xcd: /* int N */
-            val = cpu_ldub_code(s->env, s->pc++);
+            val = x86_ldub_code(s->env, s);
 #ifdef CONFIG_SYMBEX
-            if (unlikely(*g_sqi.events.on_translate_soft_interrupt_signals_count && s->instrument)) {
-                g_sqi.events.on_translate_soft_interrupt_start(s, s->tb, pc_start, val);
-            }
+            se_tr_soft_interrupt(&s->se, pc_start, val);
 #endif
 
             if (s->vm86 && s->iopl != 3) {
@@ -6737,10 +6633,10 @@ reswitch:
             gen_update_cc_op(s);
             gen_jmp_im(s, s->pc - s->cs_base);
 #ifdef CONFIG_SYMBEX
-            gen_eob_event(s, 0, 0);
+            se_tr_block_end(&s->se, 0, 0, s->pc);
 #endif
             gen_helper_icebp();
-            s->is_jmp = DISAS_TB_JUMP;
+            s->base.is_jmp = DISAS_NORETURN;
             break;
         case 0xfa: /* cli */
             if (!s->vm86) {
@@ -6765,7 +6661,7 @@ reswitch:
                     /* interruptions are enabled only the first insn after sti */
                     /* If several instructions disable interrupts, only the
                        _first_ does it */
-                    if (!(s->tb->flags & HF_INHIBIT_IRQ_MASK))
+                    if (!(s->base.tb->flags & HF_INHIBIT_IRQ_MASK))
                         gen_helper_set_inhibit_irq();
                     /* give a chance to handle pending irqs */
                     gen_jmp_im(s, s->pc - s->cs_base);
@@ -6785,7 +6681,7 @@ reswitch:
             if (CODE64(s))
                 goto illegal_op;
             ot = dflag ? OT_LONG : OT_WORD;
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             reg = (modrm >> 3) & 7;
             mod = (modrm >> 6) & 3;
             if (mod == 3)
@@ -6869,14 +6765,14 @@ reswitch:
             gen_set_label(l3);
             gen_jmp_im(s, next_eip);
 #ifdef CONFIG_SYMBEX
-            gen_eob_event(s, 1, next_eip);
+            se_tr_block_end(&s->se, 1, next_eip, s->pc);
 #endif
             gen_eob(s);
 
             gen_set_label(l1);
             gen_jmp_im(s, tval);
 #ifdef CONFIG_SYMBEX
-            gen_eob_event(s, 1, tval);
+            se_tr_block_end(&s->se, 1, tval, s->pc);
 #endif
             gen_eob(s);
         } break;
@@ -6901,9 +6797,7 @@ reswitch:
             gen_jmp_im(s, pc_start - s->cs_base);
             gen_helper_rdtsc();
 #ifdef CONFIG_SYMBEX
-            if (unlikely(*g_sqi.events.on_translate_special_instruction_end_signals_count)) {
-                g_sqi.events.on_translate_special_instruction_end(s, s->tb, pc_start, RDTSC, NULL, 0);
-            }
+            se_tr_special_instruction_end(&s->se, pc_start, RDTSC, NULL);
 #endif
             break;
         case 0x133: /* rdpmc */
@@ -6915,7 +6809,7 @@ reswitch:
         case 0x134: /* sysenter */
             SET_TB_TYPE(TB_SYSENTER);
             /* For Intel SYSENTER is valid on 64-bit */
-            if (CODE64(s) && s->env->cpuid.cpuid_vendor1 != CPUID_VENDOR_INTEL_1)
+            if (CODE64(s) && s->env->cpuid_vendor1 != CPUID_VENDOR_INTEL_1)
                 goto illegal_op;
             if (!s->pe) {
                 gen_exception(s, EXCP0D_GPF, pc_start - s->cs_base);
@@ -6924,16 +6818,14 @@ reswitch:
                 gen_jmp_im(s, pc_start - s->cs_base);
                 gen_helper_sysenter();
 #ifdef CONFIG_SYMBEX
-                if (unlikely(*g_sqi.events.on_translate_special_instruction_end_signals_count)) {
-                    g_sqi.events.on_translate_special_instruction_end(s, s->tb, pc_start, SYSENTER, NULL, 0);
-                }
+                se_tr_special_instruction_end(&s->se, pc_start, SYSENTER, NULL);
 #endif
                 gen_eob(s);
             }
             break;
         case 0x135: /* sysexit */
             /* For Intel SYSEXIT is valid on 64-bit */
-            if (CODE64(s) && s->env->cpuid.cpuid_vendor1 != CPUID_VENDOR_INTEL_1)
+            if (CODE64(s) && s->env->cpuid_vendor1 != CPUID_VENDOR_INTEL_1)
                 goto illegal_op;
             if (!s->pe) {
                 gen_exception(s, EXCP0D_GPF, pc_start - s->cs_base);
@@ -6951,9 +6843,7 @@ reswitch:
             gen_jmp_im(s, pc_start - s->cs_base);
             gen_helper_syscall(tcg_constant_i32(s->pc - pc_start));
 #ifdef CONFIG_SYMBEX
-            if (unlikely(*g_sqi.events.on_translate_special_instruction_end_signals_count)) {
-                g_sqi.events.on_translate_special_instruction_end(s, s->tb, pc_start, SYSCALL, NULL, 0);
-            }
+            se_tr_special_instruction_end(&s->se, pc_start, SYSCALL, NULL);
 #endif
             gen_eob(s);
             break;
@@ -6985,11 +6875,11 @@ reswitch:
                     gen_op_set_cc_op(s->cc_op);
                 gen_jmp_im(s, pc_start - s->cs_base);
                 gen_helper_hlt(tcg_constant_i32(s->pc - pc_start));
-                s->is_jmp = DISAS_TB_JUMP;
+                s->base.is_jmp = DISAS_NORETURN;
             }
             break;
         case 0x100:
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             mod = (modrm >> 6) & 3;
             op = (modrm >> 3) & 7;
             switch (op) {
@@ -7057,7 +6947,7 @@ reswitch:
             }
             break;
         case 0x101:
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             mod = (modrm >> 6) & 3;
             op = (modrm >> 3) & 7;
             rm = modrm & 7;
@@ -7138,8 +7028,8 @@ reswitch:
                                     break;
                                 } else {
                                     gen_helper_vmrun(tcg_constant_i32(s->aflag), tcg_constant_i32(s->pc - pc_start));
-                                    tcg_gen_exit_tb(s->tb, 0);
-                                    s->is_jmp = DISAS_TB_JUMP;
+                                    tcg_gen_exit_tb(s->base.tb, 0);
+                                    s->base.is_jmp = DISAS_NORETURN;
                                 }
                                 break;
                             case 1: /* VMMCALL */
@@ -7311,7 +7201,7 @@ reswitch:
                 /* d_ot is the size of destination */
                 d_ot = dflag + OT_WORD;
 
-                modrm = cpu_ldub_code(s->env, s->pc++);
+                modrm = x86_ldub_code(s->env, s);
                 reg = ((modrm >> 3) & 7) | rex_r;
                 mod = (modrm >> 6) & 3;
                 rm = (modrm & 7) | REX_B(s);
@@ -7343,7 +7233,7 @@ reswitch:
                 t1 = tcg_temp_new();
                 t2 = tcg_temp_new();
                 ot = OT_WORD;
-                modrm = cpu_ldub_code(s->env, s->pc++);
+                modrm = x86_ldub_code(s->env, s);
                 reg = (modrm >> 3) & 7;
                 mod = (modrm >> 6) & 3;
                 rm = modrm & 7;
@@ -7386,7 +7276,7 @@ reswitch:
             if (!s->pe || s->vm86)
                 goto illegal_op;
             ot = dflag ? OT_LONG : OT_WORD;
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             reg = ((modrm >> 3) & 7) | rex_r;
             gen_ldst_modrm(s, modrm, OT_WORD, OR_TMP0, 0);
             t0 = tcg_temp_new();
@@ -7404,7 +7294,7 @@ reswitch:
             s->cc_op = CC_OP_EFLAGS;
         } break;
         case 0x118:
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             mod = (modrm >> 6) & 3;
             op = (modrm >> 3) & 7;
             switch (op) {
@@ -7423,7 +7313,7 @@ reswitch:
             }
             break;
         case 0x119 ... 0x11f: /* nop (multi byte) */
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             gen_nop_modrm(s, modrm);
             break;
         case 0x120: /* mov reg, crN */
@@ -7431,7 +7321,7 @@ reswitch:
             if (s->cpl != 0) {
                 gen_exception(s, EXCP0D_GPF, pc_start - s->cs_base);
             } else {
-                modrm = cpu_ldub_code(s->env, s->pc++);
+                modrm = x86_ldub_code(s->env, s);
                 if ((modrm & 0xc0) != 0xc0)
                     goto illegal_op;
                 rm = (modrm & 7) | REX_B(s);
@@ -7472,7 +7362,7 @@ reswitch:
             if (s->cpl != 0) {
                 gen_exception(s, EXCP0D_GPF, pc_start - s->cs_base);
             } else {
-                modrm = cpu_ldub_code(s->env, s->pc++);
+                modrm = x86_ldub_code(s->env, s);
                 if ((modrm & 0xc0) != 0xc0)
                     goto illegal_op;
                 rm = (modrm & 7) | REX_B(s);
@@ -7513,7 +7403,7 @@ reswitch:
             if (!(s->cpuid_features & CPUID_SSE2))
                 goto illegal_op;
             ot = s->dflag == 2 ? OT_QUAD : OT_LONG;
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             mod = (modrm >> 6) & 3;
             if (mod == 3)
                 goto illegal_op;
@@ -7522,7 +7412,7 @@ reswitch:
             gen_ldst_modrm(s, modrm, ot, reg, 1);
             break;
         case 0x1ae:
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             mod = (modrm >> 6) & 3;
             op = (modrm >> 3) & 7;
             switch (op) {
@@ -7593,7 +7483,7 @@ reswitch:
             }
             break;
         case 0x10d: /* 3DNow! prefetch(w) */
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             mod = (modrm >> 6) & 3;
             if (mod == 3)
                 goto illegal_op;
@@ -7615,7 +7505,7 @@ reswitch:
             if (!(s->cpuid_ext_features & CPUID_EXT_POPCNT))
                 goto illegal_op;
 
-            modrm = cpu_ldub_code(s->env, s->pc++);
+            modrm = x86_ldub_code(s->env, s);
             reg = ((modrm >> 3) & 7);
 
             if (s->prefix & PREFIX_DATA)
@@ -7653,7 +7543,7 @@ reswitch:
      * There must not be any more instructions after gen_eob is called,
      * they would be dead code anyway, causing crashes in tcg-llvm.
      */
-    if (!s->is_jmp) {
+    if (!s->base.is_jmp) {
         if (s->prefix & PREFIX_LOCK)
             gen_helper_unlock();
     }
@@ -7670,7 +7560,7 @@ void optimize_flags_init(void) {
     cpu_cc_op = tcg_global_mem_new_i32(tcg_env, offsetof(CPUX86State, cc_op), "cc_op");
     cpu_cc_src = tcg_global_mem_new(tcg_env, offsetof(CPUX86State, cc_src), "cc_src");
     cpu_cc_dst = tcg_global_mem_new(tcg_env, offsetof(CPUX86State, cc_dst), "cc_dst");
-    cpu_cc_tmp = tcg_global_mem_new(tcg_env, offsetof(CPUX86State, cc_tmp), "cc_tmp");
+    cpu_cc_src2 = tcg_global_mem_new(tcg_env, offsetof(CPUX86State, cc_src2), "cc_src2");
 
 #ifdef TARGET_X86_64
     cpu_regs[R_EAX] = tcg_global_mem_new_i64(tcg_env, offsetof(CPUX86State, regs[R_EAX]), "rax");
@@ -7701,57 +7591,10 @@ void optimize_flags_init(void) {
 #endif
 }
 
-/* S2E: upstream's gen_tb_start() and gen_tb_end() from accel/tcg/translator.c,
-   without the instruction count updates under CF_USE_ICOUNT. libcpu has no
-   icount mode, so that flag is never set. */
-static inline void gen_tb_start(TranslationBlock *tb) {
-    uint32_t cflags = tb->cflags;
-    TCGv_i32 count = NULL;
-
-    if ((cflags & CF_USE_ICOUNT) || !(cflags & CF_NOIRQ)) {
-        count = tcg_temp_new_i32();
-        tcg_gen_ld_i32(count, tcg_env, offsetof(CPUState, neg.icount_decr.u32) - sizeof(CPUState));
-    }
-
-    /*
-     * Emit the check against icount_decr.u32 to see if we should exit
-     * unless we suppress the check with CF_NOIRQ. If we are using
-     * icount and have suppressed interruption the higher level code
-     * should have ensured we don't run more instructions than the
-     * budget.
-     */
-    if (cflags & CF_NOIRQ) {
-        tcg_ctx->exitreq_label = NULL;
-    } else {
-        tcg_ctx->exitreq_label = gen_new_label();
-        tcg_gen_brcondi_i32(TCG_COND_LT, count, 0, tcg_ctx->exitreq_label);
-    }
-}
-
-static inline void gen_tb_end(TranslationBlock *tb) {
-    if (tcg_ctx->exitreq_label) {
-        gen_set_label(tcg_ctx->exitreq_label);
-        tcg_gen_exit_tb(tb, TB_EXIT_REQUESTED);
-    }
-}
-
-/* generate intermediate code in gen_opc_buf and gen_opparam_buf for
-   basic block 'tb'.*/
-static inline void gen_intermediate_code_internal(CPUX86State *env, TranslationBlock *tb, int max_insns) {
-    DisasContext dc1, *dc = &dc1;
-    target_ulong pc_ptr, new_pc_ptr;
-    CPUBreakpoint *bp;
-    uint64_t flags;
-    target_ulong pc_start;
-    target_ulong cs_base;
-    int num_insns;
-
-    /* generate intermediate code */
-    pc_start = tb->pc;
-    cs_base = tb->cs_base;
-    flags = tb->flags;
-
-    memset(dc, 0, sizeof(*dc));
+static void i386_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cpu) {
+    DisasContext *dc = container_of(dcbase, DisasContext, base);
+    CPUX86State *env = cpu_env(cpu);
+    uint32_t flags = dc->base.tb->flags;
 
     dc->env = env;
     dc->pe = (flags >> HF_PE_SHIFT) & 1;
@@ -7763,30 +7606,25 @@ static inline void gen_intermediate_code_internal(CPUX86State *env, TranslationB
     dc->cpl = (flags >> HF_CPL_SHIFT) & 3;
     dc->iopl = (flags >> IOPL_SHIFT) & 3;
     dc->tf = (flags >> TF_SHIFT) & 1;
-    dc->singlestep_enabled = env_cpu(env)->singlestep_enabled;
+    dc->singlestep_enabled = cpu->singlestep_enabled;
     dc->cc_op = CC_OP_DYNAMIC;
-    dc->cs_base = cs_base;
-    dc->tb = tb;
+    dc->cs_base = dc->base.tb->cs_base;
     dc->popl_esp_hack = 0;
-    /* select memory access functions */
-    dc->mem_index = 0;
-    if (flags & HF_SOFTMMU_MASK) {
-        if (dc->cpl == 3)
-            dc->mem_index = 2 * 4;
-        else
-            dc->mem_index = 1 * 4;
-    }
-    dc->cpuid_features = env->cpuid.cpuid_features;
-    dc->cpuid_ext_features = env->cpuid.cpuid_ext_features;
-    dc->cpuid_ext2_features = env->cpuid.cpuid_ext2_features;
-    dc->cpuid_ext3_features = env->cpuid.cpuid_ext3_features;
+    /* select memory access functions. The memory operations take the operand
+       size and the MMU index in one value, the size in the low 2 bits and the
+       index plus one above them (gen_op_ld_v()). */
+    dc->mem_index = (cpu_mmu_index(cpu, false) + 1) * 4;
+    dc->cpuid_features = env->features[FEAT_1_EDX];
+    dc->cpuid_ext_features = env->features[FEAT_1_ECX];
+    dc->cpuid_ext2_features = env->features[FEAT_8000_0001_EDX];
+    dc->cpuid_ext3_features = env->features[FEAT_8000_0001_ECX];
 #ifdef TARGET_X86_64
     dc->lma = (flags >> HF_LMA_SHIFT) & 1;
     dc->code64 = (flags >> HF_CS64_SHIFT) & 1;
 #endif
     dc->flags = flags;
     dc->jmp_opt =
-        !(dc->tf || env_cpu(env)->singlestep_enabled || (flags & HF_INHIBIT_IRQ_MASK) || (tb->cflags & CF_NO_GOTO_TB)
+        !(dc->tf || cpu->singlestep_enabled || (flags & HF_INHIBIT_IRQ_MASK) || (tb_cflags(dc->base.tb) & CF_NO_GOTO_TB)
 #ifndef CONFIG_SOFTMMU
           || (flags & HF_SOFTMMU_MASK)
 #endif
@@ -7806,126 +7644,132 @@ static inline void gen_intermediate_code_internal(CPUX86State *env, TranslationB
     cpu_ptr0 = tcg_temp_new_ptr();
     cpu_ptr1 = tcg_temp_new_ptr();
 
-    dc->is_jmp = DISAS_NEXT;
-    pc_ptr = pc_start;
-    num_insns = 0;
+#ifdef CONFIG_SYMBEX
+    se_tr_init(&dc->se, dc, dc->base.tb);
+#endif
+}
 
-    gen_tb_start(tb);
+static void i386_tr_tb_start(DisasContextBase *dcbase, CPUState *cpu) {
+#ifdef CONFIG_SYMBEX
+    DisasContext *dc = container_of(dcbase, DisasContext, base);
+
+    se_tr_tb_start(&dc->se, dc->base.pc_first);
+#endif
+}
+
+static void i386_tr_insn_start(DisasContextBase *dcbase, CPUState *cpu) {
+    DisasContext *dc = container_of(dcbase, DisasContext, base);
+    target_ulong pc = dc->base.pc_next;
 
 #ifdef CONFIG_SYMBEX
-    dc->instrument = 1;
-
-    dc->enable_jmp_im = 1;
-    dc->cpuState = env;
-    tb->se_tb_type = TB_DEFAULT;
-    tb->se_tb_call_eip = 0;
-
-    /* Make sure to refer to the original TB instead of the
-       temporary one in case we regenerate LLVM bitcode */
-    tcg_gen_movi_i64(cpu_tmp1_i64, (uint64_t) tb);
-    tcg_gen_st_i64(cpu_tmp1_i64, tcg_env,
-                   (int) offsetof(ArchCPU, parent_obj.se_current_tb) - (int) offsetof(ArchCPU, env));
-
-    if (unlikely(*g_sqi.events.on_translate_block_start_signals_count && dc->instrument)) {
-        g_sqi.events.on_translate_block_start(dc, tb, pc_start);
-    }
+    se_tr_insn_start(&dc->se, pc);
 #endif
 
-    for (;;) {
-        if (unlikely(!QTAILQ_EMPTY(&env_cpu(env)->breakpoints))) {
-            QTAILQ_FOREACH (bp, &env_cpu(env)->breakpoints, entry) {
-                if (bp->pc == pc_ptr && !((bp->flags & BP_CPU) && (tb->flags & HF_RF_MASK))) {
-                    gen_debug(dc, pc_ptr - dc->cs_base);
-                    break;
-                }
-            }
-        }
+    // This is required for precise pc generation. The trailing zero pads out
+    // the fixed INSN_START_WORDS-wide slot; i386 only uses one extra word.
+    // translator_loop() takes the last op of this function as the marker, so the
+    // instrumentation of the instruction start comes before it.
+    tcg_gen_insn_start(pc, dc->cc_op, 0);
+}
 
+static void i386_tr_translate_insn(DisasContextBase *dcbase, CPUState *cpu) {
+    DisasContext *dc = container_of(dcbase, DisasContext, base);
+    target_ulong pc_start = dc->base.pc_next;
+    int orig_cc_op = dc->cc_op;
 #ifdef CONFIG_SYMBEX
-        dc->insPc = pc_ptr;
-        dc->done_instr_end = 0;
-        dc->done_reg_access_end = 0;
-
-        if (unlikely(*g_sqi.events.on_translate_instruction_start_signals_count && dc->instrument)) {
-            g_sqi.events.on_translate_instruction_start(dc, tb, pc_ptr);
-        }
-
-        tb->pcOfLastInstr = pc_ptr;
-        dc->useNextPc = 0;
-        dc->nextPc = -1;
+    se_tr_insn_checkpoint(&dc->se);
 #endif
 
-        new_pc_ptr = disas_insn(dc, pc_ptr);
-
-#ifdef CONFIG_SYMBEX
-        // Compute the register mask and send the onRegisterAccess event
-        if (unlikely(*g_sqi.events.on_translate_register_access_signals_count && dc->instrument)) {
-            instr_translate_compute_reg_mask_end(dc);
-        }
-#endif
-
-#ifdef CONFIG_SYMBEX
-        if (!dc->is_jmp) {
-            // Allow proper pc update for onTranslateInstruction events
-            dc->nextPc = new_pc_ptr - dc->cs_base;
-            dc->useNextPc = 1;
-
-            // Jumps are treated specially, as they end the TB
-            gen_instr_end(dc);
-        }
-#endif
-        pc_ptr = new_pc_ptr;
-        num_insns++;
-        /* stop translation if indicated */
-        if (dc->is_jmp) {
+    switch (sigsetjmp(dc->jmpbuf, 0)) {
+        case 0:
+            disas_insn(dc, pc_start);
             break;
-        }
+        case 1:
+            /* S2E: the decoder emits ops and sets the type of the TB while it
+               reads the instruction, so both are undone before the #GP. */
+            tcg_remove_ops_after(dc->base.insn_start);
+            dc->cc_op = orig_cc_op;
+#ifdef CONFIG_SYMBEX
+            se_tr_insn_rewind(&dc->se);
+#endif
+            gen_exception(dc, EXCP0D_GPF, pc_start - dc->cs_base);
+            break;
+        default:
+            g_assert_not_reached();
+    }
+
+#ifdef CONFIG_SYMBEX
+    se_tr_insn_end(&dc->se, dc->base.is_jmp != DISAS_NEXT, dc->pc - dc->cs_base);
+#endif
+
+    dc->base.pc_next = dc->pc;
+    if (dc->base.is_jmp == DISAS_NEXT) {
         /* if single step mode, we generate only one instruction and
            generate an exception */
         /* if irq were inhibited with HF_INHIBIT_IRQ_MASK, we clear
            the flag and abort the translation to give the irqs a
            change to be happen */
-        if (dc->tf || dc->singlestep_enabled || (flags & HF_INHIBIT_IRQ_MASK)) {
-            gen_jmp_im(dc, pc_ptr - dc->cs_base);
+        if (dc->tf || dc->singlestep_enabled || (dc->flags & HF_INHIBIT_IRQ_MASK)) {
+            dc->base.is_jmp = DISAS_TOO_MANY;
+        } else if (!translator_is_same_page(&dc->base, dc->base.pc_next)) {
+            /* Every instruction of the TB starts on its first page, which
+               check_for_breakpoints_slow() checks for breakpoints. */
+            dc->base.is_jmp = DISAS_TOO_MANY;
+        }
+    }
+}
+
+static void i386_tr_tb_stop(DisasContextBase *dcbase, CPUState *cpu) {
+    DisasContext *dc = container_of(dcbase, DisasContext, base);
+
+    switch (dc->base.is_jmp) {
+        case DISAS_TOO_MANY:
+            gen_jmp_im(dc, dc->base.pc_next - dc->cs_base);
 #ifdef CONFIG_SYMBEX
-            gen_eob_event(dc, 1, pc_ptr - dc->cs_base);
+            se_tr_block_end(&dc->se, 1, dc->base.pc_next - dc->cs_base, dc->pc);
 #endif
             gen_eob(dc);
             break;
-        }
-
-        /* if too long translation, stop generation too */
-        if (tcg_op_buf_full() || (pc_ptr - pc_start) >= (TARGET_PAGE_SIZE - 32) || num_insns >= max_insns) {
-            gen_jmp_im(dc, pc_ptr - dc->cs_base);
-#ifdef CONFIG_SYMBEX
-            gen_eob_event(dc, 1, pc_ptr - dc->cs_base);
-#endif
-            gen_eob(dc);
+        case DISAS_NORETURN:
             break;
-        }
+        default:
+            g_assert_not_reached();
     }
+}
 
-    gen_tb_end(tb);
+static const TranslatorOps i386_tr_ops = {
+    .init_disas_context = i386_tr_init_disas_context,
+    .tb_start = i386_tr_tb_start,
+    .insn_start = i386_tr_insn_start,
+    .translate_insn = i386_tr_translate_insn,
+    .tb_stop = i386_tr_tb_stop,
+};
 
-#ifdef CONFIG_SYMBEX
-    if (dc->invalid_instr) {
-        tb->se_tb_type = TB_EXCP;
-    }
-#endif
+void x86_translate_code(CPUState *cpu, TranslationBlock *tb, int *max_insns, vaddr pc, void *host_pc) {
+    DisasContext dc;
+
+    /* S2E: the S2E fields of DisasContext must start at 0. */
+    memset(&dc, 0, sizeof(dc));
+
+    /* S2E: the guest address type that the backend and the LLVM translator
+       expect (see cpu_gen_init()). */
+    translator_loop(cpu, tb, max_insns, pc, host_pc, &i386_tr_ops, &dc.base,
+                    TARGET_LONG_BITS == 32 ? TCG_TYPE_I32 : TCG_TYPE_I64);
 
 #ifdef DEBUG_DISAS
+    /* S2E: translator_loop() does not print the instructions, because
+       qemu_loglevel_mask() never enables CPU_LOG_TB_IN_ASM. */
     if (libcpu_loglevel_mask(CPU_LOG_TB_IN_ASM)) {
-        int disas_flags;
+        int disas_flags = !dc.code32;
         libcpu_log("----------------\n");
-        libcpu_log("IN %#" PRIx64 " - cs:eip=%#" PRIx64 ":%#" PRIx64 "\n", (uint64_t) pc_start, (uint64_t) cs_base,
-                   (uint64_t) env->eip);
+        libcpu_log("IN %#" PRIx64 " - cs:eip=%#" PRIx64 ":%#" PRIx64 "\n", (uint64_t) pc, (uint64_t) tb->cs_base,
+                   (uint64_t) cpu_env(cpu)->eip);
 #ifdef TARGET_X86_64
-        if (dc->code64)
+        if (dc.code64) {
             disas_flags = 2;
-        else
+        }
 #endif
-            disas_flags = !dc->code32;
-        log_target_disas(env, pc_start, pc_ptr - pc_start, disas_flags);
+        log_target_disas(cpu_env(cpu), pc, tb->size, disas_flags);
         libcpu_log("\n");
     }
 
@@ -7935,16 +7779,7 @@ static inline void gen_intermediate_code_internal(CPUX86State *env, TranslationB
     }
 #endif
 
-    tb->size = pc_ptr - pc_start;
-    tb->icount = num_insns;
-
 #ifdef CONFIG_SYMBEX
-    if (unlikely(*g_sqi.events.on_translate_block_complete_signals_count && dc->instrument)) {
-        g_sqi.events.on_translate_block_complete(tb, dc->insPc);
-    }
+    se_tr_tb_complete(&dc.se);
 #endif
-}
-
-void gen_intermediate_code(CPUX86State *env, TranslationBlock *tb, int max_insns) {
-    gen_intermediate_code_internal(env, tb, max_insns);
 }

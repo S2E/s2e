@@ -44,28 +44,8 @@
 #define RR_cpu(cpu, reg, value) value = (cpu)->reg
 #endif
 
-extern "C" {
-// XXX: fix this declaration
-void helper_wrmsr_v(target_ulong index, uint64_t val);
-uint64_t helper_rdmsr_v(uint64_t index);
-}
-
 namespace s2e {
 namespace kvm {
-
-// MPX (Memory Protection Extensions) register types
-typedef struct BNDReg {
-    uint64_t lower;
-    uint64_t upper;
-} BNDReg;
-
-typedef struct BNDCSReg {
-    uint64_t cfgu;
-    uint64_t status;
-} BNDCSReg;
-
-// AVX-512 constants
-#define NB_OPMASK_REGS 8
 
 typedef union X86LegacyXSaveArea {
     struct {
@@ -185,7 +165,7 @@ int VCPU::setRegisters(kvm_regs *regs) {
         // It should be OK to skip these because the KVM client usually writes
         // back the value it has just read when KVM_RUN exits. That value
         // is already stored in the CPU state of the symbex engine.
-        assert(regs->rflags == m_env->mflags);
+        assert(regs->rflags == m_env->eflags);
     } else {
         cpu_set_eflags(m_env, regs->rflags);
     }
@@ -213,10 +193,21 @@ int VCPU::setFPU(kvm_fpu *fpu) {
     for (unsigned i = 0; i < CPU_NB_REGS; ++i) {
         XMMReg reg;
         memcpy(&reg, fpu->xmm[i], sizeof(reg));
-        WR_cpu(m_env, xmm_regs[i], reg);
+        WR_cpu(m_env, xmm_regs[i].ZMM_X(0), reg);
     }
     WR_cpu(m_env, mxcsr, fpu->mxcsr);
+    updateFloatStatus(fpu->fcw, fpu->mxcsr);
     return 0;
+}
+
+void VCPU::updateFloatStatus(uint32_t fpuc, uint32_t mxcsr) {
+    float_status fp_status, sse_status;
+    RR_cpu(m_env, fp_status, fp_status);
+    RR_cpu(m_env, sse_status, sse_status);
+    cpu_x86_fpuc_to_float_status(fpuc, &fp_status);
+    cpu_x86_mxcsr_to_float_status(mxcsr, &sse_status, &fp_status);
+    WR_cpu(m_env, fp_status, fp_status);
+    WR_cpu(m_env, sse_status, sse_status);
 }
 
 int VCPU::setXSAVE(kvm_xsave *xsave) {
@@ -265,9 +256,10 @@ int VCPU::setXSAVE(kvm_xsave *xsave) {
         // Restore XMM (low 128 bits)
         XMMReg xmm_reg;
         memcpy(&xmm_reg, xsave_area->legacy.xmm_regs[i], sizeof(xmm_reg));
-        WR_cpu(m_env, xmm_regs[i], xmm_reg);
+        WR_cpu(m_env, xmm_regs[i].ZMM_X(0), xmm_reg);
     }
 
+    updateFloatStatus(xsave_area->legacy.fcw, xsave_area->legacy.mxcsr);
     return 0;
 }
 
@@ -368,7 +360,7 @@ int VCPU::getRegisters(kvm_regs *regs) {
         fprintf(stderr, "warning: kvm asking cpu state while handling io\n");
         // We must at least give the system flags to the KVM client, which
         // may use them to compute the segment registers.
-        regs->rflags = m_env->mflags;
+        regs->rflags = m_env->eflags;
     }
 
     return 0;
@@ -398,7 +390,7 @@ int VCPU::getFPU(kvm_fpu *fpu) {
     }
     for (int i = 0; i < CPU_NB_REGS; ++i) {
         XMMReg reg;
-        RR_cpu(m_env, xmm_regs[i], reg);
+        RR_cpu(m_env, xmm_regs[i].ZMM_X(0), reg);
         memcpy(fpu->xmm[i], &reg, sizeof(reg));
     }
     RR_cpu(m_env, mxcsr, fpu->mxcsr);
@@ -448,7 +440,7 @@ int VCPU::getXSAVE(kvm_xsave *xsave) {
     for (i = 0; i < CPU_NB_REGS; i++) {
         // XMM (low 128 bits) in legacy area
         XMMReg xmm_reg;
-        RR_cpu(m_env, xmm_regs[i], xmm_reg);
+        RR_cpu(m_env, xmm_regs[i].ZMM_X(0), xmm_reg);
         memcpy(xsave_area->legacy.xmm_regs[i], &xmm_reg, sizeof(xmm_reg));
     }
 
@@ -490,7 +482,7 @@ void VCPU::get8086Segment(kvm_segment *kvm_seg, const SegmentCache *libcpu_seg) 
 int VCPU::getSystemRegisters(kvm_sregs *sregs) {
     // XXX: what about the interrupt bitmap?
 
-    if (m_env->mflags & VM_MASK) {
+    if (m_env->eflags & VM_MASK) {
         get8086Segment(&sregs->cs, &m_env->segs[R_CS]);
         get8086Segment(&sregs->ds, &m_env->segs[R_DS]);
         get8086Segment(&sregs->es, &m_env->segs[R_ES]);
@@ -547,6 +539,19 @@ int VCPU::setDebugRegs(kvm_debugregs *dregs) {
     return 0;
 }
 
+/// libcpu only has XCR0. The entries of other registers are ignored.
+int VCPU::setXCRS(const kvm_xcrs *xcrs) {
+    if (xcrs->nr_xcrs > KVM_MAX_XCRS || xcrs->flags) {
+        return -EINVAL;
+    }
+    for (unsigned i = 0; i < xcrs->nr_xcrs; ++i) {
+        if (xcrs->xcrs[i].xcr == 0) {
+            m_env->xcr0 = xcrs->xcrs[i].value;
+        }
+    }
+    return 0;
+}
+
 ///
 /// The functions below check the cpu state that the kvm client writes while
 /// it handles a device state snapshot. The symbolic execution engine manages
@@ -589,7 +594,7 @@ static void check_client_segment(const char *name, const kvm_segment &client, co
 void VCPU::check_registers(const kvm_regs *regs) const {
     // The other registers may be symbolic, the client does not have them
     check_client_value("rip", 0, regs->rip, m_env->eip);
-    check_client_value("rflags", 0, regs->rflags, m_env->mflags);
+    check_client_value("rflags", 0, regs->rflags, m_env->eflags);
 }
 
 void VCPU::check_system_registers(const kvm_sregs *sregs) {
@@ -627,6 +632,14 @@ void VCPU::check_debug_registers(const kvm_debugregs *dregs) const {
     check_client_value("dr", 7, dregs->dr7, m_env->dr[7]);
 }
 
+void VCPU::check_xcrs(const kvm_xcrs *xcrs) const {
+    for (unsigned i = 0; i < xcrs->nr_xcrs && i < KVM_MAX_XCRS; ++i) {
+        if (xcrs->xcrs[i].xcr == 0) {
+            check_client_value("xcr", 0, xcrs->xcrs[i].value, m_env->xcr0);
+        }
+    }
+}
+
 int VCPU::set_device_state_msrs(const kvm_msrs *msrs) {
     for (unsigned i = 0; i < msrs->nmsrs; ++i) {
         const auto &entry = msrs->entries[i];
@@ -647,6 +660,14 @@ int VCPU::getDebugRegs(kvm_debugregs *dregs) {
     }
     dregs->dr6 = m_env->dr[6];
     dregs->dr7 = m_env->dr[7];
+    return 0;
+}
+
+int VCPU::getXCRS(kvm_xcrs *xcrs) {
+    memset(xcrs, 0, sizeof(*xcrs));
+    xcrs->nr_xcrs = 1;
+    xcrs->xcrs[0].xcr = 0;
+    xcrs->xcrs[0].value = m_env->xcr0;
     return 0;
 }
 

@@ -29,10 +29,11 @@
 
 /// @param cpu the CPU
 /// @param ifetch true for a code fetch. x86 uses the same index for code and
-///        data until the 11.1 frontend arrives.
-/// @return the MMU index for the current privilege level
+///        data.
+/// @return the MMU index of the current privilege level and code segment
 static inline int cpu_mmu_index(CPUState *cpu, bool ifetch) {
-    return x86_mmu_index(cpu_env(cpu));
+    CPUX86State *env = cpu_env(cpu);
+    return x86_mmu_index_pl(env, env->hflags & HF_CPL_MASK);
 }
 
 #endif

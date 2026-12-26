@@ -144,7 +144,7 @@ VCPU::VCPU(std::shared_ptr<S2EKVM> &kvm, std::shared_ptr<VM> &vm, kvm_run *buffe
     init_halt_fd();
 
     /* We want the default libcpu CPU, not the KVM one. */
-    m_env = g_cpu_env = env = cpu_x86_init(&m_kvm->getCpuid());
+    m_env = g_cpu_env = env = m_kvm->create_cpu();
 
     if (!m_env) {
         libcpu_log_mask(CPU_LOG_KVM, "Could not create cpu\n");
@@ -307,8 +307,8 @@ int VCPU::setCPUID2(kvm_cpuid2 *cpuid) {
             // We don't let control all CPUID features yet.
             uint32_t allowed_bits = CPUID_MMX | CPUID_SSE | CPUID_SSE2;
             uint32_t mask = e->edx & allowed_bits;
-            m_env->cpuid.cpuid_features &= ~allowed_bits;
-            m_env->cpuid.cpuid_features |= mask;
+            m_env->features[FEAT_1_EDX] &= ~allowed_bits;
+            m_env->features[FEAT_1_EDX] |= mask;
         }
     }
 
@@ -386,7 +386,7 @@ bool VCPU::ready_for_interrupt_injection() const {
         return false;
     }
 
-    if (!(m_env->mflags & IF_MASK) || (m_env->hflags & HF_INHIBIT_IRQ_MASK)) {
+    if (!(m_env->eflags & IF_MASK) || (m_env->hflags & HF_INHIBIT_IRQ_MASK)) {
         return false;
     }
 
@@ -416,7 +416,7 @@ int VCPU::run(int vcpu_fd) {
     }
 
     /* Return asap if interrupts can be injected */
-    m_cpuBuffer->if_flag = (m_env->mflags & IF_MASK) != 0;
+    m_cpuBuffer->if_flag = (m_env->eflags & IF_MASK) != 0;
     m_cpuBuffer->ready_for_interrupt_injection = ready_for_interrupt_injection();
 
     if (m_cpuBuffer->ready_for_interrupt_injection) {
@@ -466,7 +466,7 @@ int VCPU::run(int vcpu_fd) {
                             m_cpuBuffer->exit_reason == KVM_EXIT_CLONE_PROCESS ||
                             m_cpuBuffer->exit_reason == KVM_EXIT_IOAPIC_EOI;
 
-    m_cpuBuffer->if_flag = (m_env->mflags & IF_MASK) != 0;
+    m_cpuBuffer->if_flag = (m_env->eflags & IF_MASK) != 0;
     m_cpuBuffer->apic_base = get_apic_base();
     m_cpuBuffer->cr8 = get_tpr() >> 4;
 
@@ -571,12 +571,12 @@ void VCPU::wait_while_halted(int64_t delay) {
 }
 
 int VCPU::interrupt(kvm_interrupt *interrupt) {
-    libcpu_log_mask(CPU_LOG_KVM, "IRQ %d env->mflags=%lx hflags=%x hflags2=%x ptr=%#x\n", interrupt->irq,
-                    (uint64_t) env->mflags, env->hflags, env->hflags2, get_tpr());
+    libcpu_log_mask(CPU_LOG_KVM, "IRQ %d env->eflags=%lx hflags=%x hflags2=%x ptr=%#x\n", interrupt->irq,
+                    (uint64_t) env->eflags, env->hflags, env->hflags2, get_tpr());
 
     assert(!m_handlingKvmCallback);
     assert(!m_inKvmRun);
-    assert(m_env->mflags & IF_MASK);
+    assert(m_env->eflags & IF_MASK);
 
     // Only a previous injection that the cpu did not take yet prevents a new one.
     // An interrupt of the lapic may be pending at the same time, it has its own request.
@@ -884,6 +884,15 @@ int VCPU::sys_ioctl(int fd, int request, uint64_t arg1) {
             }
         } break;
 
+        case KVM_SET_XCRS: {
+            if (m_handlingDeviceState) {
+                check_xcrs((kvm_xcrs *) arg1);
+                ret = 0;
+            } else {
+                ret = setXCRS((kvm_xcrs *) arg1);
+            }
+        } break;
+
         /***********************************************/
         case KVM_GET_REGS: {
             if (m_handlingDeviceState) {
@@ -894,7 +903,7 @@ int VCPU::sys_ioctl(int fd, int request, uint64_t arg1) {
                 auto regs = (kvm_regs *) arg1;
                 memset(regs, 0xff, sizeof(*regs));
                 regs->rip = m_env->eip;
-                regs->rflags = m_env->mflags;
+                regs->rflags = m_env->eflags;
                 ret = 0;
             } else {
                 ret = getRegisters((kvm_regs *) arg1);
@@ -969,6 +978,10 @@ int VCPU::sys_ioctl(int fd, int request, uint64_t arg1) {
 
         case KVM_GET_DEBUGREGS: {
             ret = getDebugRegs((kvm_debugregs *) arg1);
+        } break;
+
+        case KVM_GET_XCRS: {
+            ret = getXCRS((kvm_xcrs *) arg1);
         } break;
 
         /***********************************************/

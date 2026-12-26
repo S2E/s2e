@@ -32,7 +32,7 @@
 #include "cpuid.h"
 #include "defs.h"
 
-#include <tcg/regs.h>
+#include <cpu/i386/regs.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -45,6 +45,38 @@ typedef struct SegmentCache {
     uint32_t flags;
 } SegmentCache;
 
+#ifdef HOST_WORDS_BIGENDIAN
+#define ZMM_B(n) _b_ZMMReg[63 - (n)]
+#define ZMM_W(n) _w_ZMMReg[31 - (n)]
+#define ZMM_L(n) _l_ZMMReg[15 - (n)]
+#define ZMM_H(n) _h_ZMMReg[31 - (n)]
+#define ZMM_S(n) _s_ZMMReg[15 - (n)]
+#define ZMM_Q(n) _q_ZMMReg[7 - (n)]
+#define ZMM_D(n) _d_ZMMReg[7 - (n)]
+#define ZMM_X(n) _x_ZMMReg[3 - (n)]
+#define ZMM_Y(n) _y_ZMMReg[1 - (n)]
+#else
+#define ZMM_B(n) _b_ZMMReg[n]
+#define ZMM_W(n) _w_ZMMReg[n]
+#define ZMM_L(n) _l_ZMMReg[n]
+#define ZMM_H(n) _h_ZMMReg[n]
+#define ZMM_S(n) _s_ZMMReg[n]
+#define ZMM_Q(n) _q_ZMMReg[n]
+#define ZMM_D(n) _d_ZMMReg[n]
+#define ZMM_X(n) _x_ZMMReg[n]
+#define ZMM_Y(n) _y_ZMMReg[n]
+#endif
+
+typedef struct BNDReg {
+    uint64_t lb;
+    uint64_t ub;
+} BNDReg;
+
+typedef struct BNDCSReg {
+    uint64_t cfgu;
+    uint64_t sts;
+} BNDCSReg;
+
 typedef union {
     floatx80 d __attribute__((aligned(16)));
     MMXReg mmx;
@@ -56,21 +88,24 @@ typedef struct {
 } MTRRVar;
 
 #ifdef TARGET_X86_64
-#define CPU_NB_REGS CPU_NB_REGS64
+#define CPU_NB_EREGS CPU_NB_EREGS64
+#define CPU_NB_REGS  CPU_NB_REGS64
 #else
-#define CPU_NB_REGS CPU_NB_REGS32
+#define CPU_NB_EREGS CPU_NB_REGS32
+#define CPU_NB_REGS  CPU_NB_REGS32
 #endif
+
+#define NB_OPMASK_REGS 8
 
 typedef struct CPUX86State {
     /* standard registers */
-    target_ulong regs[CPU_NB_REGS];
+    target_ulong regs[CPU_NB_EREGS];
 
     /* emulator internal eflags handling */
-    /* The order must match _M_CC_*** constants in helper.h */
-    target_ulong cc_op; /* target_ulong for uniform alignment */
+    uint32_t cc_op;
     target_ulong cc_src;
     target_ulong cc_dst;
-    target_ulong cc_tmp; /* temporary for rcr/rcl */
+    target_ulong cc_src2; /* temporary for rcr/rcl */
 
     /* FPU state */
     unsigned int fpstt; /* top of stack index */
@@ -86,16 +121,23 @@ typedef struct CPUX86State {
     float_status mmx_status; /* for 3DNow! float ops */
     float_status sse_status;
     uint32_t mxcsr;
-    XMMReg xmm_regs[CPU_NB_REGS];
-    XMMReg xmm_t0;
+    ZMMReg xmm_regs[CPU_NB_EREGS] QEMU_ALIGNED(16);
+    ZMMReg xmm_t0 QEMU_ALIGNED(16);
     MMXReg mmx_t0;
+
+    uint64_t opmask_regs[NB_OPMASK_REGS];
+
+    /* S2E: the MPX bound registers must be in the symbolic part. The upstream
+       decoder keeps them in TCG globals, which instructions such as bndmov
+       load from guest memory. */
+    BNDReg bnd_regs[4];
 
     /* symbex note: the contents of the structure from this point
        can never be symbolic. */
     target_ulong eip;
 
     int32_t df;          /* D flag : 1 if D = 0, -1 if D = 1 */
-    target_ulong mflags; /* Mode and control flags from eflags */
+    target_ulong eflags; /* EFLAGS without the bits of CFLAGS_MASK and DF */
 
     uint32_t hflags;  /* TB flags, see HF_xxx constants. These flags
                          are known at translation time. */
@@ -113,8 +155,13 @@ typedef struct CPUX86State {
     target_ulong cr[5]; /* NOTE: cr1 is unused */
     int32_t a20_mask;
 
+    BNDCSReg bndcs_regs;
+    uint64_t msr_bndcfgs;
+
     /* KVM-only so far */
     uint16_t fpop;
+    uint16_t fpcs;
+    uint16_t fpds;
     uint64_t fpip;
     uint64_t fpdp;
 
@@ -134,6 +181,9 @@ typedef struct CPUX86State {
     uint16_t intercept_dr_read;
     uint16_t intercept_dr_write;
     uint32_t intercept_exceptions;
+    uint64_t nested_cr3;
+    uint32_t nested_pg_mode;
+    uint32_t int_ctl;
 
 #ifdef TARGET_X86_64
     target_ulong lstar;
@@ -161,6 +211,10 @@ typedef struct CPUX86State {
         CPUWatchpoint *cpu_watchpoint[4];
     }; /* break/watchpoints for dr[0..3] */
     uint32_t smbase;
+    uint64_t msr_smi_count;
+
+    uint32_t pkru;
+    uint32_t pkrs;
     int old_exception; /* exception in flight */
     /* S2E: the DR6 bits B0-B3 of a #DB that waits for the next instruction to
        complete, because mov ss or pop ss hit a data breakpoint and set
@@ -179,7 +233,21 @@ typedef struct CPUX86State {
     uint64_t pat;
 
     /* processor features (e.g. for CPUID insn) */
-    struct cpuid_t cpuid;
+    /* Actual level/xlevel/xlevel2 value: */
+    uint32_t cpuid_level, cpuid_xlevel, cpuid_xlevel2;
+    uint32_t cpuid_vendor1;
+    uint32_t cpuid_vendor2;
+    uint32_t cpuid_vendor3;
+    uint32_t cpuid_version;
+    FeatureWordArray features;
+    uint32_t cpuid_model[12];
+
+    /* S2E: the APIC ID and the topology that cpu_x86_cpuid() reports. The
+       CPUID code of cpuid.c reads them from here. cpu_x86_init() and
+       qemu_init_vcpu() set them. */
+    uint32_t cpuid_apic_id;
+    int nr_cores;   /* number of cores within this CPU package */
+    int nr_threads; /* number of threads within this CPU */
 
     /* MTRRs */
     uint64_t mtrr_fixed[11];
@@ -189,6 +257,7 @@ typedef struct CPUX86State {
     /* For KVM */
     int kvm_request_interrupt_window;
     int kvm_irq;
+    int64_t tsc_khz;
 
     uint64_t mcg_cap;
     uint64_t mcg_ctl;
@@ -211,13 +280,48 @@ typedef struct CPUX86State {
 /* Requires the complete CPUX86State: defines ArchCPU and the CPU caches. */
 #include <cpu/state.h>
 
+static inline MemTxAttrs cpu_get_mem_attrs(CPUX86State *env) {
+    /* S2E: no compound literal, which C++ does not have. */
+    MemTxAttrs attrs = {};
+    attrs.secure = (env->hflags & HF_SMM_MASK) != 0;
+    return attrs;
+}
+
+static inline int32_t x86_get_a20_mask(CPUX86State *env) {
+    if (env->hflags & HF_SMM_MASK) {
+        return -1;
+    } else {
+        return env->a20_mask;
+    }
+}
+
+void x86_stq_phys(CPUState *cs, hwaddr addr, uint64_t val);
+
 void do_cpu_init(CPUX86State *env);
 
-CPUX86State *cpu_x86_init(const cpuid_t *cpuid);
+/// Creates the CPU and loads a CPU model into it.
+/// @param cpu_model the name of a built-in model of cpuid.c
+/// @param is64 nonzero to keep the SYSCALL and LM features of the model
+/// @return the CPU, or NULL if @p cpu_model is unknown
+CPUX86State *cpu_x86_init(const char *cpu_model, int is64);
+
+/// Loads the CPUID fields of a CPU model into @p env. These fields must be
+/// zero before the call, because the function ORs the model name into
+/// cpuid_model and keeps the bits of cpuid_version outside the family, model
+/// and stepping.
+/// @param env the CPU, or a zero-initialized CPUX86State that only holds a model
+/// @param cpu_model the name of a built-in model of cpuid.c
+/// @param is64 nonzero to keep the SYSCALL and LM features of the model
+/// @return 0, or -1 if @p cpu_model is unknown
+int cpu_x86_register(CPUX86State *env, const char *cpu_model, int is64);
+
+void cpu_x86_cpuid(CPUX86State *env, uint32_t index, uint32_t count, uint32_t *eax, uint32_t *ebx, uint32_t *ecx,
+                   uint32_t *edx);
+void cpu_clear_apic_feature(CPUX86State *env);
 int cpu_x86_exec(CPUX86State *s);
 
 static inline bool cpu_has_work(CPUX86State *env) {
-    return ((env_cpu(env)->interrupt_request & CPU_INTERRUPT_HARD) && (env->mflags & IF_MASK)) ||
+    return ((env_cpu(env)->interrupt_request & CPU_INTERRUPT_HARD) && (env->eflags & IF_MASK)) ||
            (env_cpu(env)->interrupt_request &
             (CPU_INTERRUPT_NMI | CPU_INTERRUPT_INIT | CPU_INTERRUPT_SIPI | CPU_INTERRUPT_MCE));
 }
@@ -225,10 +329,40 @@ static inline bool cpu_has_work(CPUX86State *env) {
 target_ulong cpu_get_eflags(CPUX86State *env);
 void cpu_restore_eflags(CPUX86State *env);
 
-/* MMU index of the current privilege level. cpu_mmu_index() in
-   cpu/accel/cpu-mmu-index.h is the CPUState version. */
-static inline int x86_mmu_index(CPUX86State *env) {
-    return (env->hflags & HF_CPL_MASK) == 3 ? 1 : 0;
+/* MMU modes definitions */
+#define MMU_KSMAP64_IDX   0
+#define MMU_KSMAP32_IDX   1
+#define MMU_USER64_IDX    2
+#define MMU_USER32_IDX    3
+#define MMU_KNOSMAP64_IDX 4
+#define MMU_KNOSMAP32_IDX 5
+#define MMU_PHYS_IDX      6
+#define MMU_NESTED_IDX    7
+
+static inline bool is_mmu_index_smap(int mmu_index) {
+    return (mmu_index & ~1) == MMU_KSMAP64_IDX;
+}
+
+static inline bool is_mmu_index_user(int mmu_index) {
+    return (mmu_index & ~1) == MMU_USER64_IDX;
+}
+
+static inline bool is_mmu_index_32(int mmu_index) {
+    assert(mmu_index < MMU_PHYS_IDX);
+    return mmu_index & 1;
+}
+
+/* S2E: defined here rather than in tcg-cpu.c, which is not part of the
+   bitcode that KLEE runs. The helpers in that bitcode compute the index with
+   cpu_mmu_index(), which calls this function. */
+static inline int x86_mmu_index_pl(CPUX86State *env, unsigned pl) {
+    int mmu_index_32 = (env->hflags & HF_CS64_MASK) ? 0 : 1;
+    int mmu_index_base = pl == 3                         ? MMU_USER64_IDX
+                         : !(env->hflags & HF_SMAP_MASK) ? MMU_KNOSMAP64_IDX
+                         : (env->eflags & AC_MASK)       ? MMU_KNOSMAP64_IDX
+                                                         : MMU_KSMAP64_IDX;
+
+    return mmu_index_base + mmu_index_32;
 }
 
 int check_hw_breakpoints(CPUX86State *env, int force_dr6_update);
@@ -243,9 +377,18 @@ void cpu_x86_update_cr0(CPUX86State *env, uint32_t new_cr0);
 void cpu_x86_update_cr3(CPUX86State *env, target_ulong new_cr3);
 void cpu_x86_update_cr4(CPUX86State *env, uint32_t new_cr4);
 
-int cpu_x86_handle_mmu_fault(CPUX86State *env, target_ulong addr, int is_write, int mmu_idx);
+int se_x86_tlb_fill(CPUX86State *env, vaddr addr, MMUAccessType access_type, int mmu_idx, bool probe,
+                    uintptr_t retaddr);
 
 void cpu_set_eflags(CPUX86State *env, target_ulong eflags);
+
+/// Sets the rounding mode and the rounding precision of @p fp_status from the
+/// FPU control word, as FLDCW does.
+void cpu_x86_fpuc_to_float_status(uint32_t fpuc, float_status *fp_status);
+
+/// Sets the rounding mode and the denormal settings that @p mxcsr selects, as
+/// LDMXCSR does. The flush-to-zero bit goes to @p fp_status.
+void cpu_x86_mxcsr_to_float_status(uint32_t mxcsr, float_status *sse_status, float_status *fp_status);
 
 uint32_t cpu_compute_hflags(const CPUX86State *env);
 

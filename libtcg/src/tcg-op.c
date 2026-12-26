@@ -27,8 +27,6 @@
 // clang-format off
 #include <tcg/tcg-mo.h>
 #include <tcg/tcg-op.h>
-#include <tcg/exec/helper-proto.h>
-#include <tcg/exec/helper-gen.h>
 #include <tcg/tcg.h>
 #include <tcg/tcg-internal.h>
 #include <tcg/tcg-temp-internal.h>

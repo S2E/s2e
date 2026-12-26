@@ -261,7 +261,7 @@ void generate_crashdump(void) {
     context.Esp = env->regs[R_ESP];
     context.Ebp = env->regs[R_EBP];
     context.Eip = env->eip;
-    context.EFlags = env->mflags;
+    context.EFlags = env->eflags;
 
     BugCheckDescription bugDesc;
     vp->read(&bugDesc.code, sizeof(uint32_t), env->regs[R_ESP] + 4);

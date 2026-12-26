@@ -29,8 +29,7 @@
 
 // clang-format off
 #include <tcg/tcg.h>
-#include <tcg/exec/helper-proto.h>
-#include <tcg/exec/helper-gen.h>
+#include <tcg/exec/helper-proto-common.h>
 // clang-format on
 
 /* 32-bit helpers */

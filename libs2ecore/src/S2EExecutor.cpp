@@ -300,7 +300,7 @@ S2EExecutor::S2EExecutor(S2E *s2e, TCGLLVMTranslator *translator)
     __DEFINE_EXT_FUNCTION(floatx80_compare_quiet)
     __DEFINE_EXT_FUNCTION(set_float_rounding_mode)
 
-    __DEFINE_EXT_FUNCTION(cpu_x86_handle_mmu_fault)
+    __DEFINE_EXT_FUNCTION(se_x86_tlb_fill)
     __DEFINE_EXT_FUNCTION(cpu_x86_update_cr0)
     __DEFINE_EXT_FUNCTION(cpu_x86_update_cr3)
     __DEFINE_EXT_FUNCTION(cpu_x86_update_cr4)
@@ -806,6 +806,12 @@ void S2EExecutor::doStateSwitch(S2EExecutionStatePtr oldState, S2EExecutionState
         // XXX: assigning g_s2e_state here is ugly but is required for restoreDeviceState...
         g_s2e_state = newState;
         g_se_dirty_mask_addend = g_s2e_state->mem()->getDirtyMaskStoreAddend();
+
+        // While the flag is set, RR_cpu reads the native copy of the registers,
+        // which still holds the previous state's values. The new state does not
+        // run concretely, so the flag stays clear until updateConcreteFastPath()
+        // runs for it.
+        g_s2e_fast_concrete_invocation = false;
 
         // XXX: specify which state should be used
         s2e_kvm_restore_device_state();
@@ -1644,7 +1650,7 @@ void S2EExecutor::terminateState(ExecutionStatePtr s) {
 inline void S2EExecutor::setCCOpEflags(S2EExecutionState *state) {
     uint32_t cc_op = 0;
 
-    // Check wether any of cc_op, cc_src, cc_dst or cc_tmp are symbolic
+    // Check wether any of cc_op, cc_src, cc_dst or cc_src2 are symbolic
     if (state->m_registers.flagsRegistersAreSymbolic() || m_executeAlwaysKlee) {
         // call set_cc_op_eflags only if cc_op is symbolic or cc_op != CC_OP_EFLAGS
         bool ok = state->regs()->read(CPU_OFFSET(cc_op), &cc_op, sizeof(cc_op), false);

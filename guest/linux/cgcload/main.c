@@ -42,12 +42,15 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <memory.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/mman.h>
+#include <sys/personality.h>
 #include <sys/prctl.h>
 #include <sys/ucontext.h>
 #include <ucontext.h>
@@ -321,12 +324,51 @@ static void sigsys_handler(int num, siginfo_t *info, void *ucontext) {
     s_intercept = SYSCALL_DISPATCH_FILTER_BLOCK;
 }
 
+/// @brief Restarts cgcload with address space randomization disabled.
+///
+/// The kernel maps the vDSO below a randomly chosen base address. With the
+/// i386 guest kernel config (CONFIG_ARCH_MMAP_RND_BITS=16), that base varies
+/// over 256 MB and can fall in the CGC stack range, where init_stack() then
+/// cannot map the stack. Without randomization, the base does not change
+/// between runs.
+///
+/// The new image is executed by its real path because the kernel reports
+/// that path to LinuxMonitor, and the S2E configuration tracks the process by
+/// its file name. The function returns only if the restart is not needed or
+/// fails.
+///
+/// @param argv the arguments of main()
+static void disable_randomization(const char **argv) {
+    int persona = personality(0xffffffff);
+    if (persona < 0 || (persona & ADDR_NO_RANDOMIZE)) {
+        return;
+    }
+
+    char path[PATH_MAX];
+    ssize_t len = readlink("/proc/self/exe", path, sizeof(path) - 1);
+    if (len < 0) {
+        fprintf(stderr, "could not read /proc/self/exe: %s\n", strerror(errno));
+        return;
+    }
+    path[len] = 0;
+
+    if (personality(persona | ADDR_NO_RANDOMIZE) < 0) {
+        fprintf(stderr, "could not disable address randomization: %s\n", strerror(errno));
+        return;
+    }
+
+    execv(path, (char *const *) argv);
+    fprintf(stderr, "could not restart %s: %s\n", path, strerror(errno));
+}
+
 int main(int argc, const char **argv) {
     int fd = 0;
     int ret = -1;
     uint32_t entry = 0;
 
     const char *cmd = NULL;
+
+    disable_randomization(argv);
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--enable-seeds") == 0) {

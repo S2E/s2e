@@ -176,8 +176,12 @@ public:
         // TODO: remove ids on close event, they could be not unique
         opened_windows.insert(hwnd);
 
-        if (!app->getTopLevelWindow()) {
-            if (app->isTopLevelWindow((HWND)hwnd)) {
+        // The main window may already be registered by polling, possibly by a
+        // call to setTopLevelWindow() that has not stored the handle yet. Its
+        // open event must not be handled like a dialog.
+        if (app->isTopLevelWindow((HWND)hwnd)) {
+            HWND topLevelWindow = app->getTopLevelWindow();
+            if (!topLevelWindow || topLevelWindow == (HWND)hwnd) {
                 app->setTopLevelWindow((HWND)hwnd);
                 return;
             }
@@ -374,7 +378,13 @@ int main(int argc, char *argv[])
     /* Wait until main window is found */
     TICKLERMSG("waiting for top level window...\n");
     while (!targetApp->getTopLevelWindow()) {
-        Sleep(1000);
+        // The window open event of the main window sometimes never arrives.
+        // Without this check, the tickler would then never start scrolling.
+        if (targetApp->findTopLevelWindow()) {
+            break;
+        }
+
+        Sleep(200);
     }
 
     /* NOTE!

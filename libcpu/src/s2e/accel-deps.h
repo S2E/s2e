@@ -116,6 +116,12 @@
 #define trace_memory_notdirty_write_access(a, b, c) ((void) 0)
 #define trace_memory_notdirty_set_dirty(a)          ((void) 0)
 
+struct DisasContextBase;
+
+/* Empty, because qemu_loglevel_mask() never enables CPU_LOG_TB_IN_ASM (tcg.h). */
+static inline void target_disas(FILE *out, CPUState *cpu, const struct DisasContextBase *db) {
+}
+
 /*
  * One vCPU, one thread. Work that upstream queues on a CPU runs immediately on
  * the calling one.

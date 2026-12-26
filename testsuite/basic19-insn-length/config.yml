@@ -1,0 +1,9 @@
+test:
+    description: "Checks that an instruction longer than 15 bytes raises #GP, natively and in KLEE"
+
+    targets:
+        - linux32-basic19-insn-length
+        - linux64-basic19-insn-length
+
+    build-options:
+        post-project-generation-script: fix-config.sh

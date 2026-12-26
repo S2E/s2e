@@ -45,28 +45,28 @@ void s2e_tcg_emit_custom_instruction(uint64_t arg);
 /** Called by the translator when an int xxx instruction is detected */
 void s2e_on_translate_soft_interrupt_start(void *context, struct TranslationBlock *tb, uint64_t pc, unsigned vector);
 
-/** Called by cpu_gen_code() at the beginning of translation process */
+/** Called by the translator at the beginning of translation process */
 void s2e_on_translate_block_start(void *context, struct TranslationBlock *tb, uint64_t pc);
 
-/** Called by cpu_gen_code() before the execution would leave the tb.
+/** Called by the translator before the execution would leave the tb.
     staticTarget is 1 when the target pc at the end of the tb is known */
 void s2e_on_translate_block_end(struct TranslationBlock *tb, uint64_t insPc, int staticTarget, uint64_t targetPc);
 
-/** Called when gen_intermediate_code_internal() returns */
+/** Called when the translator has translated the whole TB */
 void s2e_on_translate_block_complete(struct TranslationBlock *tb, uint64_t pc);
 
-/** Called by cpu_gen_code() before translation of each instruction */
+/** Called by the translator before translation of each instruction */
 void s2e_on_translate_instruction_start(void *context, struct TranslationBlock *tb, uint64_t pc);
 
-/** Called by cpu_gen_code() after translation of certain special types of instructions */
+/** Called by the translator after translation of certain special types of instructions */
 void s2e_on_translate_special_instruction_end(void *context, struct TranslationBlock *tb, uint64_t pc,
                                               enum special_instruction_t type, const special_instruction_data_t *data,
                                               int update_pc);
 
-/** Called by cpu_gen_code() after translation of each instruction */
+/** Called by the translator after translation of each instruction */
 void s2e_on_translate_instruction_end(void *context, struct TranslationBlock *tb, uint64_t pc, uint64_t nextpc);
 
-/** Called by cpu_gen_code() before translation of each jump instruction */
+/** Called by the translator before translation of each jump instruction */
 void s2e_on_translate_jump_start(void *context, struct TranslationBlock *tb, uint64_t pc, int jump_type);
 
 void s2e_on_translate_indirect_cti_start(void *context, struct TranslationBlock *tb, uint64_t pc, int rm, int op,

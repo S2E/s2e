@@ -55,8 +55,8 @@ uint32_t cpu_compute_hflags(const CPUX86State *env) {
     /* Update CPL */
     hflags |= (env->segs[R_CS].flags >> DESC_DPL_SHIFT) & HF_CPL_MASK;
 
-    /* Update from mflags */
-    hflags |= env->mflags & (HF_TF_MASK | HF_IOPL_MASK | HF_VM_MASK);
+    /* Update from eflags */
+    hflags |= env->eflags & (HF_TF_MASK | HF_IOPL_MASK | HF_VM_MASK);
 
     if (env->efer & MSR_EFER_LMA) {
         hflags |= HF_LMA_MASK;
@@ -79,7 +79,7 @@ uint32_t cpu_compute_hflags(const CPUX86State *env) {
 
     if (hflags & HF_CS64_MASK) {
         /* zero base assumed for DS, ES and SS in long mode */
-    } else if (!(env->cr[0] & CR0_PE_MASK) || (env->mflags & VM_MASK) || !(hflags & HF_CS32_MASK)) {
+    } else if (!(env->cr[0] & CR0_PE_MASK) || (env->eflags & VM_MASK) || !(hflags & HF_CS32_MASK)) {
         /* XXX: try to avoid this test. The problem comes from the
                    fact that is real mode or vm86 mode we only modify the
                    'base' and 'selector' fields of the segment cache to go
@@ -200,11 +200,11 @@ void cpu_state_reset(CPUX86State *env) {
 
     env->eip = 0xfff0;
     WR_se_eip(env, 0xfff0);
-    env->regs[R_EDX] = env->cpuid.cpuid_version;
+    env->regs[R_EDX] = env->cpuid_version;
 
     WR_cpu(env, cc_op, CC_OP_EFLAGS);
     WR_cpu(env, cc_src, 0);
-    env->mflags = 0;
+    env->eflags = 0;
     env->df = 1;
     // WR_cpu(env, eflags, 0x2);
 
@@ -232,7 +232,7 @@ void cpu_x86_close(CPUX86State *env) {
 }
 
 static void cpu_x86_version(CPUX86State *env, int *family, int *model) {
-    int cpuver = env->cpuid.cpuid_version;
+    int cpuver = env->cpuid_version;
 
     if (family == NULL || model == NULL) {
         return;
@@ -334,10 +334,20 @@ void cpu_dump_state(CPUState *cpu, FILE *f, int flags) {
     char cc_op_name[32];
     static const char *seg_name[6] = {"ES", "CS", "SS", "DS", "FS", "GS"};
 
-    eflags = cpu_get_eflags_dirty(env);
-    assert(!(eflags & 0xffc08028));
+#ifdef CONFIG_SYMBEX
+    // S2E: the flag guarantees that the registers before eip are concrete and
+    // that env holds their values. Without it, RR_cpu would concretize the
+    // symbolic ones, and the direct reads below could return stale values.
+    if (!*g_sqi.mode.fast_concrete_invocation) {
+        cpu_fprintf(f, "General-purpose, flag, FPU and SSE registers not shown: they may be symbolic\n");
+        flags &= ~(X86_DUMP_GPREGS | X86_DUMP_CCOP | X86_DUMP_FPU);
+    }
+#endif
 
     if (flags & X86_DUMP_GPREGS) {
+        eflags = cpu_get_eflags_dirty(env);
+        assert(!(eflags & 0xffc08028));
+
 #ifdef TARGET_X86_64
         if (env->hflags & HF_CS64_MASK) {
             cpu_fprintf(f,
@@ -446,8 +456,8 @@ void cpu_dump_state(CPUState *cpu, FILE *f, int flags) {
         else
             nb = 8;
         for (i = 0; i < nb; i++) {
-            cpu_fprintf(f, "XMM%02d=%08x%08x%08x%08x", i, env->xmm_regs[i].XMM_L(3), env->xmm_regs[i].XMM_L(2),
-                        env->xmm_regs[i].XMM_L(1), env->xmm_regs[i].XMM_L(0));
+            cpu_fprintf(f, "XMM%02d=%08x%08x%08x%08x", i, env->xmm_regs[i].ZMM_L(3), env->xmm_regs[i].ZMM_L(2),
+                        env->xmm_regs[i].ZMM_L(1), env->xmm_regs[i].ZMM_L(0));
             if ((i & 1) == 1)
                 cpu_fprintf(f, "\n");
             else
@@ -561,7 +571,7 @@ void cpu_x86_update_cr4(CPUX86State *env, uint32_t new_cr4) {
         tlb_flush(env_cpu(env));
     }
     /* SSE handling */
-    if (!(env->cpuid.cpuid_features & CPUID_SSE))
+    if (!(env->features[FEAT_1_EDX] & CPUID_SSE))
         new_cr4 &= ~CR4_OSFXSR_MASK;
     if (new_cr4 & CR4_OSFXSR_MASK)
         env->hflags |= HF_OSFXSR_MASK;
@@ -571,289 +581,9 @@ void cpu_x86_update_cr4(CPUX86State *env, uint32_t new_cr4) {
     env->cr[4] = new_cr4;
 }
 
-/* XXX: This value should match the one returned by CPUID
- * and in exec.c */
-#if defined(TARGET_X86_64)
-#define PHYS_ADDR_MASK 0xfffffff000LL
-#else
-#define PHYS_ADDR_MASK 0xffffff000LL
-#endif
-
-/* return value:
-   -1 = cannot handle fault
-   0  = nothing more to do
-   1  = generate PF fault
-*/
-int cpu_x86_handle_mmu_fault(CPUX86State *env, target_ulong addr, int is_write1, int mmu_idx) {
-    uint64_t ptep, pte;
-    target_ulong pde_addr, pte_addr;
-    int error_code, is_dirty, prot, page_size, is_write, is_user;
-    target_phys_addr_t paddr;
-    uint32_t page_offset;
-    target_ulong vaddr, virt_addr;
-
-    is_user = mmu_idx == MMU_USER_IDX;
-#if defined(DEBUG_MMU)
-    printf("MMU fault: addr=" TARGET_FMT_lx " w=%d u=%d eip=" TARGET_FMT_lx "\n", addr, is_write1, is_user, env->eip);
-#endif
-    is_write = is_write1 & 1;
-
-    if (!(env->cr[0] & CR0_PG_MASK)) {
-        pte = addr;
-        virt_addr = addr & TARGET_PAGE_MASK;
-        prot = PAGE_READ | PAGE_WRITE | PAGE_EXEC;
-        page_size = 4096;
-        goto do_mapping;
-    }
-
-    if (env->cr[4] & CR4_PAE_MASK) {
-        uint64_t pde, pdpe;
-        target_ulong pdpe_addr;
-
-#ifdef TARGET_X86_64
-        if (env->hflags & HF_LMA_MASK) {
-            uint64_t pml4e_addr, pml4e;
-            int32_t sext;
-
-            /* test virtual address sign extension */
-            sext = (int64_t) addr >> 47;
-            if (sext != 0 && sext != -1) {
-                env->error_code = 0;
-                env_cpu(env)->exception_index = EXCP0D_GPF;
-                return 1;
-            }
-
-            pml4e_addr = ((env->cr[3] & ~0xfff) + (((addr >> 39) & 0x1ff) << 3)) & env->a20_mask;
-            pml4e = ldq_phys(pml4e_addr);
-            if (!(pml4e & PG_PRESENT_MASK)) {
-                error_code = 0;
-                goto do_fault;
-            }
-            if (!(env->efer & MSR_EFER_NXE) && (pml4e & PG_NX_MASK)) {
-                error_code = PG_ERROR_RSVD_MASK;
-                goto do_fault;
-            }
-            if (!(pml4e & PG_ACCESSED_MASK)) {
-                pml4e |= PG_ACCESSED_MASK;
-                stl_phys_notdirty(pml4e_addr, pml4e);
-            }
-            ptep = pml4e ^ PG_NX_MASK;
-            pdpe_addr = ((pml4e & PHYS_ADDR_MASK) + (((addr >> 30) & 0x1ff) << 3)) & env->a20_mask;
-            pdpe = ldq_phys(pdpe_addr);
-            if (!(pdpe & PG_PRESENT_MASK)) {
-                error_code = 0;
-                goto do_fault;
-            }
-            if (!(env->efer & MSR_EFER_NXE) && (pdpe & PG_NX_MASK)) {
-                error_code = PG_ERROR_RSVD_MASK;
-                goto do_fault;
-            }
-            ptep &= pdpe ^ PG_NX_MASK;
-            if (!(pdpe & PG_ACCESSED_MASK)) {
-                pdpe |= PG_ACCESSED_MASK;
-                stl_phys_notdirty(pdpe_addr, pdpe);
-            }
-        } else
-#endif
-        {
-            /* XXX: load them when cr3 is loaded ? */
-            pdpe_addr = ((env->cr[3] & ~0x1f) + ((addr >> 27) & 0x18)) & env->a20_mask;
-            pdpe = ldq_phys(pdpe_addr);
-            if (!(pdpe & PG_PRESENT_MASK)) {
-                error_code = 0;
-                goto do_fault;
-            }
-            ptep = PG_NX_MASK | PG_USER_MASK | PG_RW_MASK;
-        }
-
-        pde_addr = ((pdpe & PHYS_ADDR_MASK) + (((addr >> 21) & 0x1ff) << 3)) & env->a20_mask;
-        pde = ldq_phys(pde_addr);
-        if (!(pde & PG_PRESENT_MASK)) {
-            error_code = 0;
-            goto do_fault;
-        }
-        if (!(env->efer & MSR_EFER_NXE) && (pde & PG_NX_MASK)) {
-            error_code = PG_ERROR_RSVD_MASK;
-            goto do_fault;
-        }
-        ptep &= pde ^ PG_NX_MASK;
-        if (pde & PG_PSE_MASK) {
-            /* 2 MB page */
-            page_size = 2048 * 1024;
-            ptep ^= PG_NX_MASK;
-            if ((ptep & PG_NX_MASK) && is_write1 == 2)
-                goto do_fault_protect;
-            if (is_user) {
-                if (!(ptep & PG_USER_MASK))
-                    goto do_fault_protect;
-                if (is_write && !(ptep & PG_RW_MASK))
-                    goto do_fault_protect;
-            } else {
-                if ((env->cr[0] & CR0_WP_MASK) && is_write && !(ptep & PG_RW_MASK))
-                    goto do_fault_protect;
-            }
-            is_dirty = is_write && !(pde & PG_DIRTY_MASK);
-            if (!(pde & PG_ACCESSED_MASK) || is_dirty) {
-                pde |= PG_ACCESSED_MASK;
-                if (is_dirty)
-                    pde |= PG_DIRTY_MASK;
-                stl_phys_notdirty(pde_addr, pde);
-            }
-            /* align to page_size */
-            pte = pde & ((PHYS_ADDR_MASK & ~(page_size - 1)) | 0xfff);
-            virt_addr = addr & ~(page_size - 1);
-        } else {
-            /* 4 KB page */
-            if (!(pde & PG_ACCESSED_MASK)) {
-                pde |= PG_ACCESSED_MASK;
-                stl_phys_notdirty(pde_addr, pde);
-            }
-            pte_addr = ((pde & PHYS_ADDR_MASK) + (((addr >> 12) & 0x1ff) << 3)) & env->a20_mask;
-            pte = ldq_phys(pte_addr);
-            if (!(pte & PG_PRESENT_MASK)) {
-                error_code = 0;
-                goto do_fault;
-            }
-            if (!(env->efer & MSR_EFER_NXE) && (pte & PG_NX_MASK)) {
-                error_code = PG_ERROR_RSVD_MASK;
-                goto do_fault;
-            }
-            /* combine pde and pte nx, user and rw protections */
-            ptep &= pte ^ PG_NX_MASK;
-            ptep ^= PG_NX_MASK;
-            if ((ptep & PG_NX_MASK) && is_write1 == 2)
-                goto do_fault_protect;
-            if (is_user) {
-                if (!(ptep & PG_USER_MASK))
-                    goto do_fault_protect;
-                if (is_write && !(ptep & PG_RW_MASK))
-                    goto do_fault_protect;
-            } else {
-                if ((env->cr[0] & CR0_WP_MASK) && is_write && !(ptep & PG_RW_MASK))
-                    goto do_fault_protect;
-            }
-            is_dirty = is_write && !(pte & PG_DIRTY_MASK);
-            if (!(pte & PG_ACCESSED_MASK) || is_dirty) {
-                pte |= PG_ACCESSED_MASK;
-                if (is_dirty)
-                    pte |= PG_DIRTY_MASK;
-                stl_phys_notdirty(pte_addr, pte);
-            }
-            page_size = 4096;
-            virt_addr = addr & ~0xfff;
-            pte = pte & (PHYS_ADDR_MASK | 0xfff);
-        }
-    } else {
-        uint32_t pde;
-
-        /* page directory entry */
-        pde_addr = ((env->cr[3] & ~0xfff) + ((addr >> 20) & 0xffc)) & env->a20_mask;
-        pde = ldl_phys(pde_addr);
-        if (!(pde & PG_PRESENT_MASK)) {
-            error_code = 0;
-            goto do_fault;
-        }
-        /* if PSE bit is set, then we use a 4MB page */
-        if ((pde & PG_PSE_MASK) && (env->cr[4] & CR4_PSE_MASK)) {
-            page_size = 4096 * 1024;
-            if (is_user) {
-                if (!(pde & PG_USER_MASK))
-                    goto do_fault_protect;
-                if (is_write && !(pde & PG_RW_MASK))
-                    goto do_fault_protect;
-            } else {
-                if ((env->cr[0] & CR0_WP_MASK) && is_write && !(pde & PG_RW_MASK))
-                    goto do_fault_protect;
-            }
-            is_dirty = is_write && !(pde & PG_DIRTY_MASK);
-            if (!(pde & PG_ACCESSED_MASK) || is_dirty) {
-                pde |= PG_ACCESSED_MASK;
-                if (is_dirty)
-                    pde |= PG_DIRTY_MASK;
-                stl_phys_notdirty(pde_addr, pde);
-            }
-
-            pte = pde & ~((page_size - 1) & ~0xfff); /* align to page_size */
-            ptep = pte;
-            virt_addr = addr & ~(page_size - 1);
-        } else {
-            if (!(pde & PG_ACCESSED_MASK)) {
-                pde |= PG_ACCESSED_MASK;
-                stl_phys_notdirty(pde_addr, pde);
-            }
-
-            /* page directory entry */
-            pte_addr = ((pde & ~0xfff) + ((addr >> 10) & 0xffc)) & env->a20_mask;
-            pte = ldl_phys(pte_addr);
-            if (!(pte & PG_PRESENT_MASK)) {
-                error_code = 0;
-                goto do_fault;
-            }
-            /* combine pde and pte user and rw protections */
-            ptep = pte & pde;
-            if (is_user) {
-                if (!(ptep & PG_USER_MASK))
-                    goto do_fault_protect;
-                if (is_write && !(ptep & PG_RW_MASK))
-                    goto do_fault_protect;
-            } else {
-                if ((env->cr[0] & CR0_WP_MASK) && is_write && !(ptep & PG_RW_MASK))
-                    goto do_fault_protect;
-            }
-            is_dirty = is_write && !(pte & PG_DIRTY_MASK);
-            if (!(pte & PG_ACCESSED_MASK) || is_dirty) {
-                pte |= PG_ACCESSED_MASK;
-                if (is_dirty)
-                    pte |= PG_DIRTY_MASK;
-                stl_phys_notdirty(pte_addr, pte);
-            }
-            page_size = 4096;
-            virt_addr = addr & ~0xfff;
-        }
-    }
-    /* the page can be put in the TLB */
-    prot = PAGE_READ;
-    if (!(ptep & PG_NX_MASK))
-        prot |= PAGE_EXEC;
-    if (pte & PG_DIRTY_MASK) {
-        /* only set write access if already dirty... otherwise wait
-           for dirty access */
-        if (is_user) {
-            if (ptep & PG_RW_MASK)
-                prot |= PAGE_WRITE;
-        } else {
-            if (!(env->cr[0] & CR0_WP_MASK) || (ptep & PG_RW_MASK))
-                prot |= PAGE_WRITE;
-        }
-    }
-do_mapping:
-    pte = pte & env->a20_mask;
-
-    /* Even if 4MB pages, we map only one 4KB page in the cache to
-       avoid filling it too fast */
-    page_offset = (addr & TARGET_PAGE_MASK) & (page_size - 1);
-    paddr = (pte & TARGET_PAGE_MASK) + page_offset;
-    vaddr = virt_addr + page_offset;
-
-    tlb_set_page(env_cpu(env), vaddr, paddr, prot, mmu_idx, page_size);
-    return 0;
-do_fault_protect:
-    error_code = PG_ERROR_P_MASK;
-do_fault:
-    error_code |= (is_write << PG_ERROR_W_BIT);
-    if (is_user)
-        error_code |= PG_ERROR_U_MASK;
-    if (is_write1 == 2 && (env->efer & MSR_EFER_NXE) && (env->cr[4] & CR4_PAE_MASK))
-        error_code |= PG_ERROR_I_D_MASK;
-    if (env->intercept_exceptions & (1 << EXCP0E_PAGE)) {
-        /* cr2 is not modified in case of exceptions */
-        stq_phys(env->vm_vmcb + offsetof(struct vmcb, control.exit_info_2), addr);
-    } else {
-        env->cr[2] = addr;
-    }
-    env->error_code = error_code;
-    env_cpu(env)->exception_index = EXCP0E_PAGE;
-    return 1;
+/* S2E: libcpu has one physical address space, which stq_phys() writes. */
+void x86_stq_phys(CPUState *cs, hwaddr addr, uint64_t val) {
+    stq_phys(addr, val);
 }
 
 target_phys_addr_t cpu_get_phys_page_debug(CPUX86State *env, target_ulong addr) {
@@ -1124,8 +854,8 @@ void breakpoint_handler(CPUState *cs) {
 static void mce_init(CPUX86State *cenv) {
     unsigned int bank;
 
-    if (((cenv->cpuid.cpuid_version >> 8) & 0xf) >= 6 &&
-        (cenv->cpuid.cpuid_features & (CPUID_MCE | CPUID_MCA)) == (CPUID_MCE | CPUID_MCA)) {
+    if (((cenv->cpuid_version >> 8) & 0xf) >= 6 &&
+        (cenv->features[FEAT_1_EDX] & (CPUID_MCE | CPUID_MCA)) == (CPUID_MCE | CPUID_MCA)) {
         cenv->mcg_cap = MCE_CAP_DEF | MCE_BANKS_DEF;
         cenv->mcg_ctl = ~(uint64_t) 0;
         for (bank = 0; bank < MCE_BANKS_DEF; bank++) {
@@ -1160,20 +890,31 @@ int cpu_x86_get_descr_debug(CPUX86State *env, unsigned int selector, target_ulon
     return 1;
 }
 
-CPUX86State *cpu_x86_init(const cpuid_t *cpuid) {
+CPUX86State *cpu_x86_init(const char *cpu_model, int is64) {
     CPUX86State *env;
 
     /* The env must be embedded in an ArchCPU so that the caches in CPUState
        are reachable at negative offsets from it; see cpu/state.h. */
     ArchCPU *cpu = g_malloc0(sizeof(ArchCPU));
     env = &cpu->env;
+    if (cpu_x86_register(env, cpu_model, is64) < 0) {
+        g_free(cpu);
+        return NULL;
+    }
+
+    if (env->features[FEAT_8000_0001_EDX] & CPUID_EXT2_LM) {
+        cpu->phys_bits = TCG_PHYS_ADDR_BITS;
+    } else if (env->features[FEAT_1_EDX] & (CPUID_PSE36 | CPUID_PAE)) {
+        cpu->phys_bits = 36;
+    } else {
+        cpu->phys_bits = 32;
+    }
+
     cpu_exec_init(env);
 
     tcg_exec_cpu_init(env_cpu(env));
 
-    env->cpuid = *cpuid;
-
-    env->cpuid.cpuid_apic_id = env_cpu(env)->cpu_index;
+    env->cpuid_apic_id = env_cpu(env)->cpu_index;
     mce_init(env);
 
     qemu_init_vcpu(env);

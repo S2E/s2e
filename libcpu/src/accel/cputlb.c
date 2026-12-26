@@ -1288,6 +1288,18 @@ static int probe_access_internal(CPUState *cpu, vaddr addr, int fault_size, MMUA
     }
 
     /* Everything else is RAM. */
+#if defined(CONFIG_SYMBEX_MP) && !defined(SYMBEX_LLVM_LIB)
+    /*
+     * S2E: natively executed code accesses the concrete buffer of the KLEE
+     * object that backs the page in the current state (see mmu_lookup1()).
+     * Code fetches keep the QEMU mapping of guest RAM, from which
+     * get_page_addr_code_hostp() computes the RAM address.
+     */
+    if (access_type != MMU_INST_FETCH) {
+        *phost = (void *) ((uintptr_t) addr + entry->se_addend);
+        return flags;
+    }
+#endif
     *phost = (void *) ((uintptr_t) addr + entry->addend);
     return flags;
 }

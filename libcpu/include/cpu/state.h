@@ -328,7 +328,9 @@ typedef struct ArchCPU {
     /* Must immediately follow parent_obj: cpu_env() and env_cpu() depend on it. */
     CPUArchState env;
 
-    /* Target fields (phys_bits, cache info, ...) land here in phase 3 (PORTING.md 3.5). */
+    uint32_t phys_bits;
+
+    /* Other target fields (cache info, ...) land here in phase 3 (PORTING.md 3.5). */
 } ArchCPU;
 
 QEMU_BUILD_BUG_ON(offsetof(ArchCPU, parent_obj) != 0);

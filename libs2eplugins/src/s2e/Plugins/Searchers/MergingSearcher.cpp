@@ -186,10 +186,10 @@ bool MergingSearcher::mergeEnd(S2EExecutionState *state, bool skipOpcode, bool c
     // implying that the flags can be clobbered.
     // XXX: is it possible that these can be symbolic?
     if (clearTmpFlags) {
-        state->regs()->write(CPU_OFFSET(cc_op), 0);
-        state->regs()->write(CPU_OFFSET(cc_src), 0);
-        state->regs()->write(CPU_OFFSET(cc_dst), 0);
-        state->regs()->write(CPU_OFFSET(cc_tmp), 0);
+        state->regs()->write<uint32_t>(CPU_OFFSET(cc_op), 0);
+        state->regs()->write<target_ulong>(CPU_OFFSET(cc_src), 0);
+        state->regs()->write<target_ulong>(CPU_OFFSET(cc_dst), 0);
+        state->regs()->write<target_ulong>(CPU_OFFSET(cc_src2), 0);
     }
 
     if (!mergePool.firstState) {

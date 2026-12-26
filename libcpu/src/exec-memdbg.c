@@ -195,10 +195,12 @@ void cpu_host_memory_rw(uintptr_t source, uintptr_t dest, int length, int is_wri
 
         uint64_t access_len = length;
         while (access_len) {
-            unsigned l;
-            l = TARGET_PAGE_SIZE;
-            if (l > access_len)
+            // Each chunk ends at a page boundary, because the dirty flags below
+            // describe only the page that contains addr1.
+            unsigned l = TARGET_PAGE_SIZE - (addr1 & ~TARGET_PAGE_MASK);
+            if (l > access_len) {
                 l = access_len;
+            }
             if (!cpu_physical_memory_is_dirty(addr1)) {
                 /* invalidate code */
                 tb_invalidate_phys_range(NULL, addr1, addr1 + l - 1);

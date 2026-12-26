@@ -24,8 +24,7 @@
 
 // clang-format off
 #include <tcg/tcg.h>
-#include <tcg/exec/helper-proto.h>
-#include <tcg/exec/helper-gen.h>
+#include <tcg/exec/helper-proto-common.h>
 #include <tcg/tcg-gvec-desc.h>
 // clang-format on
 

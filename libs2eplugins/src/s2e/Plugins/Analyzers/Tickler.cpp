@@ -21,6 +21,7 @@
 /// SOFTWARE.
 ///
 
+#include <chrono>
 #include <qapi/qmp/qstring.h>
 #include <s2e/ConfigFile.h>
 #include <s2e/Plugins/Analyzers/CFIChecker.h>
@@ -54,6 +55,7 @@ public:
     S2E_TICKLER_CPU_USAGE m_averageCpuUsage;
     unsigned m_cpuUsageIterations;
     unsigned m_autoscrollDoneCount;
+    std::chrono::steady_clock::time_point m_autoscroll_done_time;
     int m_mainWindowOpen;
     bool m_ticklerStarted;
 
@@ -110,6 +112,15 @@ void Tickler::initialize() {
     // When enabled, waits for the autoscroll done signal to monitor for idle CPU.
     // When disabled, wait for idle CPU after the tickler is loaded.
     m_monitorIdleAfterAutoscroll = cfg->getBool(getConfigKey() + ".monitorIdleAfterAutoscroll", false);
+
+    // Some programs keep the CPU busy long after autoscroll. This option bounds how long the analysis
+    // waits for them to become idle, in host wall-clock seconds.
+    int64_t maxBusyTime = cfg->getInt(getConfigKey() + ".maxBusyTimeAfterAutoscroll", 0);
+    if (maxBusyTime < 0) {
+        getWarningsStream() << "Invalid maxBusyTimeAfterAutoscroll\n";
+        exit(-1);
+    }
+    m_max_busy_time_after_autoscroll = maxBusyTime;
 
     m_terminateOnJITIdle = cfg->getBool(getConfigKey() + ".terminateOnJITIdle");
     m_timerCount = 0;
@@ -323,6 +334,17 @@ void Tickler::stopIfIdle(S2EExecutionState *state) {
     }
 
     if (plgState->m_averageCpuUsage.ProgramCpuUsage > m_cpuUsageThreshold) {
+        if (m_max_busy_time_after_autoscroll && plgState->m_autoscrollDoneCount) {
+            auto elapsed = std::chrono::steady_clock::now() - plgState->m_autoscroll_done_time;
+            uint64_t seconds = std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
+            if (seconds >= m_max_busy_time_after_autoscroll) {
+                getDebugStream(state) << "Finishing because the program is still busy " << seconds
+                                      << " seconds after the last autoscroll\n";
+                stopAnalysis(state);
+                return;
+            }
+        }
+
         // Cpu usage too high, keep waiting
         count = 0;
         getDebugStream(state) << "Program has too high CPU usage (" << plgState->m_averageCpuUsage.ProgramCpuUsage
@@ -414,6 +436,7 @@ void Tickler::handleOpcodeInvocation(S2EExecutionState *state, uint64_t guestDat
         case AUTOSCROLL_DONE: {
             DECLARE_PLUGINSTATE(TicklerState, state);
             getDebugStream(state) << "Autoscroll done\n";
+            plgState->m_autoscroll_done_time = std::chrono::steady_clock::now();
             ++plgState->m_autoscrollDoneCount;
         } break;
 

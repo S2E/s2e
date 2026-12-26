@@ -21,8 +21,9 @@
 /// do_{ld,st}{1,2,4,8,16}_mmu() and before the entry points that call them
 /// (ldst_common.c.inc and the code fetch functions). The functions below wrap
 /// them, and the macros at the end make the entry points call the wrappers.
-/// The wrappers of the accesses of 1 to 8 bytes report the access. The
-/// upstream functions are not edited.
+/// The wrappers of the accesses of 1 to 8 bytes report the data accesses
+/// that use virtual addresses (se_mmu_idx_traced()). The upstream functions
+/// are not edited.
 ///
 /// The slow path only runs for the accesses that plugins want to see: when a
 /// plugin subscribes to memory accesses, tlb_set_page_full() marks every page
@@ -143,13 +144,22 @@ static inline void se_trace_after(vaddr addr, uint64_t value, unsigned size, uns
 
 #endif
 
+/*
+ * The page table walk (excp_helper.c) accesses the page tables through the
+ * MMU indexes of physical addresses. Plugins expect the virtual addresses of
+ * guest instructions, so these accesses are not reported.
+ */
+static inline bool se_mmu_idx_traced(MemOpIdx oi) {
+    return get_mmuidx(oi) < MMU_PHYS_IDX;
+}
+
 /* Code fetches are not reported. ld_he and st_he access the host bytes in
    host byte order, which is the order of the accesses of the fast path. */
 #define SE_GEN_LD(n, type, ld_he)                                                                               \
     static type se_do_ld##n##_mmu(CPUState *cpu, vaddr addr, MemOpIdx oi, uintptr_t ra, MMUAccessType access) { \
         type ret;                                                                                               \
         void *haddr;                                                                                            \
-        if (access == MMU_INST_FETCH) {                                                                         \
+        if (access == MMU_INST_FETCH || !se_mmu_idx_traced(oi)) {                                               \
             return do_ld##n##_mmu(cpu, se_concrete_addr(addr), oi, ra, access);                                 \
         }                                                                                                       \
         se_trace_before(addr, 0, n, 0);                                                                         \
@@ -166,6 +176,10 @@ static inline void se_trace_after(vaddr addr, uint64_t value, unsigned size, uns
 #define SE_GEN_ST(n, type, st_he)                                                                   \
     static void se_do_st##n##_mmu(CPUState *cpu, vaddr addr, type val, MemOpIdx oi, uintptr_t ra) { \
         void *haddr;                                                                                \
+        if (!se_mmu_idx_traced(oi)) {                                                               \
+            do_st##n##_mmu(cpu, se_concrete_addr(addr), val, oi, ra);                               \
+            return;                                                                                 \
+        }                                                                                           \
         se_trace_before(addr, val, n, MEM_TRACE_FLAG_WRITE);                                        \
         addr = se_concrete_addr(addr);                                                              \
         if (se_tlb_hit_haddr(cpu, addr, oi, MMU_DATA_STORE, &haddr)) {                              \

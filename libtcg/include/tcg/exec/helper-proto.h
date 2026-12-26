@@ -9,7 +9,7 @@
 
 #include "helper-proto-common.h"
 
-#define HELPER_H "tcg/helper.h"
+#define HELPER_H "helper.h"
 #include "helper-proto.h.inc"
 #undef HELPER_H
 

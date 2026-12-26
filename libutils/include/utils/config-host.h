@@ -67,8 +67,8 @@
 #define HAVE_GLIB_WITH_SLICE_ALLOCATOR 1
 
 // CONFIG_CPUID_H is deliberately left undefined. With it, cpuinfo-i386.c
-// detects BMI/POPCNT/LZCNT/AVX and the TCG backend then advertises andc, ctz,
-// clz, ctpop and vector ops, which tcg-llvm.cpp does not translate. The TCG op
-// set has to stay at the baseline until the LLVM translator covers them.
+// detects the optional host instructions, and TCG then generates vector ops,
+// which tcg-llvm.cpp does not translate, and memory accesses with MO_BSWAP
+// (MOVBE), which the handlers of MMUFunctionHandlers.cpp do not byte swap.
 
 #endif

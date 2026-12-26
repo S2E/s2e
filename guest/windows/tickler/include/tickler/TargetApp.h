@@ -34,6 +34,7 @@ protected:
     IUIAutomation *pAutomation;
     DWORD m_pid;
     HWND m_topLevelWindowHandle;
+    volatile LONG m_top_level_window_claimed;
     volatile bool m_startedHandlingOpenEvent;
 
     volatile UINT64 m_lastTimeWindowOpened;
@@ -57,7 +58,7 @@ public:
     bool ClickDialogButton(IUIAutomationElement *pWindow, const std::string &buttonText);
     bool ClickDialogButton(IUIAutomationElement *pParent, bool clickAny = false);
 
-    TargetApp() : pAutomation(NULL), m_pid(-1), m_topLevelWindowHandle(NULL),
+    TargetApp() : pAutomation(NULL), m_pid(-1), m_topLevelWindowHandle(NULL), m_top_level_window_claimed(0),
                   m_startedHandlingOpenEvent(false), m_lastTimeWindowOpened(0)
     {
     }
@@ -66,8 +67,16 @@ public:
 
     virtual std::string getTopLevelWindowClass() = 0;
     HWND getTopLevelWindow() { return m_topLevelWindowHandle; }
-    void setTopLevelWindow(HWND hWindow);
+    /// Registers the main window of the target app.
+    /// @return true if this call registered the window, false if a main
+    /// window was already registered.
+    bool setTopLevelWindow(HWND hWindow);
     bool isTopLevelWindow(HWND hWindow);
+
+    /// Registers a visible window of the main window class as the main window,
+    /// without waiting for a UI Automation event.
+    /// @return true if this call registered a window.
+    bool findTopLevelWindow();
 
     VOID WaitForCpuIdle(ULONG MaxWaitTimeMs);
     VOID DelayedScroll(HWND targetWindowHandle);

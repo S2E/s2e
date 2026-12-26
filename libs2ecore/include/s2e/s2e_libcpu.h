@@ -111,6 +111,7 @@ void s2e_read_ram_concrete(uint64_t host_address, void *buf, uint64_t size);
 void s2e_write_ram_concrete(uint64_t host_address, const uint8_t *buf, uint64_t size);
 
 void s2e_read_register_concrete(unsigned offset, uint8_t *buf, unsigned size);
+int s2e_read_register_if_concrete(unsigned offset, uint8_t *buf, unsigned size);
 
 void s2e_write_register_concrete(unsigned offset, uint8_t *buf, unsigned size);
 

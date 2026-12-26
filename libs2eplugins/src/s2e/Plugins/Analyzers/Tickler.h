@@ -71,6 +71,12 @@ private:
     bool m_generateDumpOnFirstViolation;
     uint64_t m_maxCfiViolations;
 
+    /// Host wall-clock seconds after the last autoscroll after which the
+    /// analysis stops even if the program is still busy. Zero means no limit.
+    /// The time includes periods when the state is not running, so the option
+    /// is meant for single-path runs.
+    uint64_t m_max_busy_time_after_autoscroll;
+
 public:
     Tickler(S2E *s2e) : Plugin(s2e) {
     }

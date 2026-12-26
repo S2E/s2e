@@ -55,4 +55,10 @@ jobs:
           mkdir build && cd build
           SYSTEM_CLANG_VERSION=${{ matrix.clang_version }} make -f ../s2e/Makefile all
 
+      - name: Run KLEE and libtcg tests
+        run: |
+          set -x
+          cd ../build
+          SYSTEM_CLANG_VERSION=${{ matrix.clang_version }} make -f ../s2e/Makefile check
+
       - run: echo "🍏 This job's status is ${{ job.status }}."

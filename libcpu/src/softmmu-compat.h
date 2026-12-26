@@ -18,13 +18,13 @@
 /// Maps the QEMU 1.0 guest memory accessors onto the accessors of
 /// cpu/accel/cpu-ldst.h.
 ///
-/// The QEMU 1.0 helpers (target-i386/op_helper.c) and translator
-/// (target-i386/translate.c) call per-mode functions such as
-/// cpu_ldl_kernel(), the ldl() shorthands, and cpu_ldub_code(). The softmmu
-/// behind them is now upstream's cputlb.c, which has one function per access
-/// size and takes the MMU index as an argument. This header keeps the old
-/// names so that the old callers do not have to be edited before the 11.1
-/// frontend replaces them. It goes away with them.
+/// The QEMU 1.0 helpers (target-i386/op_helper.c) call per-mode functions such
+/// as cpu_ldl_kernel() and the ldl() shorthands, and exec.c gives libs2ecore
+/// cpu_ldub_code() and cpu_ldl_code(). The softmmu behind them is now
+/// upstream's cputlb.c, which has one function per access size and takes the
+/// MMU index as an argument. This header keeps the old names so that the old
+/// callers do not have to be edited before the 11.1 frontend replaces them. It
+/// goes away with them.
 ///
 /// Every accessor passes a return address of 0. This tells the softmmu that
 /// the caller is not generated code: a fault does not restore the CPU state
@@ -36,47 +36,48 @@
 
 #include <cpu/accel/cpu-ldst.h>
 
-/* MMU index of kernel mode, see x86_mmu_index(). */
-#define SOFTMMU_COMPAT_KERNEL_IDX 0
+/* MMU index of the accesses that the CPU makes to system structures such as
+   the GDT and the TSS. Defined in target-i386/op_helper.c. */
+int cpu_mmu_index_kernel(CPUX86State *env);
 
 /*
  * Kernel-mode accessors.
  */
 
 static inline uint32_t cpu_ldub_kernel(CPUArchState *env, target_ulong ptr) {
-    return cpu_ldub_mmuidx_ra(env, ptr, SOFTMMU_COMPAT_KERNEL_IDX, 0);
+    return cpu_ldub_mmuidx_ra(env, ptr, cpu_mmu_index_kernel(env), 0);
 }
 
 static inline uint32_t cpu_lduw_kernel(CPUArchState *env, target_ulong ptr) {
-    return cpu_lduw_mmuidx_ra(env, ptr, SOFTMMU_COMPAT_KERNEL_IDX, 0);
+    return cpu_lduw_mmuidx_ra(env, ptr, cpu_mmu_index_kernel(env), 0);
 }
 
 static inline uint32_t cpu_ldl_kernel(CPUArchState *env, target_ulong ptr) {
-    return cpu_ldl_mmuidx_ra(env, ptr, SOFTMMU_COMPAT_KERNEL_IDX, 0);
+    return cpu_ldl_mmuidx_ra(env, ptr, cpu_mmu_index_kernel(env), 0);
 }
 
 static inline uint64_t cpu_ldq_kernel(CPUArchState *env, target_ulong ptr) {
-    return cpu_ldq_mmuidx_ra(env, ptr, SOFTMMU_COMPAT_KERNEL_IDX, 0);
+    return cpu_ldq_mmuidx_ra(env, ptr, cpu_mmu_index_kernel(env), 0);
 }
 
 static inline void cpu_stb_kernel(CPUArchState *env, target_ulong ptr, uint32_t v) {
-    cpu_stb_mmuidx_ra(env, ptr, v, SOFTMMU_COMPAT_KERNEL_IDX, 0);
+    cpu_stb_mmuidx_ra(env, ptr, v, cpu_mmu_index_kernel(env), 0);
 }
 
 static inline void cpu_stw_kernel(CPUArchState *env, target_ulong ptr, uint32_t v) {
-    cpu_stw_mmuidx_ra(env, ptr, v, SOFTMMU_COMPAT_KERNEL_IDX, 0);
+    cpu_stw_mmuidx_ra(env, ptr, v, cpu_mmu_index_kernel(env), 0);
 }
 
 static inline void cpu_stl_kernel(CPUArchState *env, target_ulong ptr, uint32_t v) {
-    cpu_stl_mmuidx_ra(env, ptr, v, SOFTMMU_COMPAT_KERNEL_IDX, 0);
+    cpu_stl_mmuidx_ra(env, ptr, v, cpu_mmu_index_kernel(env), 0);
 }
 
 static inline void cpu_stq_kernel(CPUArchState *env, target_ulong ptr, uint64_t v) {
-    cpu_stq_mmuidx_ra(env, ptr, v, SOFTMMU_COMPAT_KERNEL_IDX, 0);
+    cpu_stq_mmuidx_ra(env, ptr, v, cpu_mmu_index_kernel(env), 0);
 }
 
 /*
- * Code accessors, used by the translator.
+ * Code accessors.
  */
 
 static inline MemOpIdx softmmu_compat_code_oi(CPUArchState *env, MemOp op) {
@@ -87,20 +88,8 @@ static inline uint32_t cpu_ldub_code(CPUArchState *env, target_ulong ptr) {
     return cpu_ldb_code_mmu(env, ptr, softmmu_compat_code_oi(env, MO_UB), 0);
 }
 
-static inline uint32_t cpu_lduw_code(CPUArchState *env, target_ulong ptr) {
-    return cpu_ldw_code_mmu(env, ptr, softmmu_compat_code_oi(env, MO_TEUW), 0);
-}
-
-static inline int cpu_ldsw_code(CPUArchState *env, target_ulong ptr) {
-    return (int16_t) cpu_lduw_code(env, ptr);
-}
-
 static inline uint32_t cpu_ldl_code(CPUArchState *env, target_ulong ptr) {
     return cpu_ldl_code_mmu(env, ptr, softmmu_compat_code_oi(env, MO_TEUL), 0);
-}
-
-static inline uint64_t cpu_ldq_code(CPUArchState *env, target_ulong ptr) {
-    return cpu_ldq_code_mmu(env, ptr, softmmu_compat_code_oi(env, MO_TEUQ), 0);
 }
 
 /*

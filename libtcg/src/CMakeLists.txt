@@ -81,4 +81,38 @@ add_custom_target(
     clang-19 ${CMAKE_CURRENT_SOURCE_DIR}/fpu/softfloat.c -c ${CARGS_LIST} -I${LIBTCG_INCLUDE_DIR} ${BC_INC_DIRS} -Wno-unused-function -Oz -mllvm -inline-threshold=50 -DSYMBEX_LLVM_LIB -march=x86-64 -emit-llvm -o ${CMAKE_CURRENT_BINARY_DIR}/softfloat.bc ${BC_INC_DIRS} -fno-slp-vectorize -fno-tree-vectorize
     DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/fpu/softfloat.c
 )
+
+# The TCG runtime helpers, for the bitcode library (op_helper.bc in
+# libcpu/src/CMakeLists.txt). The LLVM translator calls the bitcode version of
+# a helper when the library has one. Otherwise, it declares the helper and KLEE
+# calls its native code. Same options as softfloat.bc, plus the definitions
+# that tcg.h needs.
+separate_arguments(TCG_RUNTIME_BC_FLAGS UNIX_COMMAND "${COMMON_FLAGS}")
+set(TCG_RUNTIME_BC_FLAGS ${TCG_RUNTIME_BC_FLAGS} ${BC_INC_DIRS} -Wno-unused-function -Oz
+    -mllvm -inline-threshold=50 -DSYMBEX_LLVM_LIB -march=x86-64 -emit-llvm -fno-slp-vectorize -fno-tree-vectorize)
+add_custom_target(
+    tcg_runtime_bc ALL
+    clang-19 ${CMAKE_CURRENT_SOURCE_DIR}/tcg-rt/tcg-runtime.c -c ${TCG_RUNTIME_BC_FLAGS} -o ${CMAKE_CURRENT_BINARY_DIR}/tcg-runtime.bc
+    COMMAND clang-19 ${CMAKE_CURRENT_SOURCE_DIR}/tcg-rt/tcg-runtime-gvec.c -c ${TCG_RUNTIME_BC_FLAGS} -o ${CMAKE_CURRENT_BINARY_DIR}/tcg-runtime-gvec.bc
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tcg-rt/tcg-runtime.c ${CMAKE_CURRENT_SOURCE_DIR}/tcg-rt/tcg-runtime-gvec.c
+)
+
+# check-tcg-llvm runs translation blocks as host code and through the LLVM
+# translator, and compares the results. The LLVM translator loads the helpers
+# from a bitcode version of check-tcg-llvm-helpers.c.
+set(TEST_HELPERS_BC ${CMAKE_CURRENT_BINARY_DIR}/check-tcg-llvm-helpers.bc)
+add_custom_command(
+    OUTPUT ${TEST_HELPERS_BC}
+    COMMAND clang-19 -c -emit-llvm -O1 -DTARGET_LONG_BITS=${TARGET_LONG_BITS}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/check-tcg-llvm-helpers.c -o ${TEST_HELPERS_BC}
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/check-tcg-llvm-helpers.c
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/check-tcg-llvm.h
+)
+add_custom_target(check_tcg_llvm_helpers_bc ALL DEPENDS ${TEST_HELPERS_BC})
+
+llvm_map_components_to_libnames(TEST_LLVM_LIBS core mcjit native bitreader passes transformutils)
+add_executable(check-tcg-llvm tests/check-tcg-llvm.cpp tests/check-tcg-llvm-helpers.c tests/check-tcg-llvm-stubs.c)
+add_dependencies(check-tcg-llvm check_tcg_llvm_helpers_bc)
+target_compile_definitions(check-tcg-llvm PRIVATE TEST_BITCODE_LIBRARY="${TEST_HELPERS_BC}")
+target_link_libraries(check-tcg-llvm tcg ${LIBUTILS_LIBRARY_DIR}/libutils.a ${TEST_LLVM_LIBS} glib-2.0 pthread)
 endif (WITH_SYMBEX)
