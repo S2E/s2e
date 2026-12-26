@@ -28,7 +28,6 @@
 #include <cpu/accel/cpu-ops.h>
 #include <cpu/exec/watchpoint.h>
 
-#if defined(TARGET_HAS_ICE)
 static void breakpoint_invalidate(CPUState *cpu, vaddr pc) {
     target_phys_addr_t addr;
     ram_addr_t ram_addr;
@@ -42,7 +41,6 @@ static void breakpoint_invalidate(CPUState *cpu, vaddr pc) {
     ram_addr = (sreg->ram_addr & TARGET_PAGE_MASK) + mem_desc_get_offset(sreg, addr);
     tb_invalidate_phys_range(NULL, ram_addr, ram_addr);
 }
-#endif /* TARGET_HAS_ICE */
 
 /* Add a watchpoint.  */
 int cpu_watchpoint_insert(CPUState *cpu, vaddr addr, vaddr len, int flags, CPUWatchpoint **watchpoint) {
@@ -126,7 +124,6 @@ bool cpu_breakpoint_test(CPUState *cpu, vaddr pc, int mask) {
 
 /* Add a breakpoint.  */
 int cpu_breakpoint_insert(CPUState *cpu, vaddr pc, int flags, CPUBreakpoint **breakpoint) {
-#if defined(TARGET_HAS_ICE)
     CPUBreakpoint *bp;
 
     bp = g_malloc(sizeof(*bp));
@@ -145,14 +142,10 @@ int cpu_breakpoint_insert(CPUState *cpu, vaddr pc, int flags, CPUBreakpoint **br
     if (breakpoint)
         *breakpoint = bp;
     return 0;
-#else
-    return -ENOSYS;
-#endif
 }
 
 /* Remove a specific breakpoint.  */
 int cpu_breakpoint_remove(CPUState *cpu, vaddr pc, int flags) {
-#if defined(TARGET_HAS_ICE)
     CPUBreakpoint *bp;
 
     QTAILQ_FOREACH (bp, &cpu->breakpoints, entry) {
@@ -162,38 +155,30 @@ int cpu_breakpoint_remove(CPUState *cpu, vaddr pc, int flags) {
         }
     }
     return -ENOENT;
-#else
-    return -ENOSYS;
-#endif
 }
 
 /* Remove a specific breakpoint by reference.  */
 void cpu_breakpoint_remove_by_ref(CPUState *cpu, CPUBreakpoint *breakpoint) {
-#if defined(TARGET_HAS_ICE)
     QTAILQ_REMOVE(&cpu->breakpoints, breakpoint, entry);
 
     breakpoint_invalidate(cpu, breakpoint->pc);
 
     g_free(breakpoint);
-#endif
 }
 
 /* Remove all matching breakpoints. */
 void cpu_breakpoint_remove_all(CPUState *cpu, int mask) {
-#if defined(TARGET_HAS_ICE)
     CPUBreakpoint *bp, *next;
 
     QTAILQ_FOREACH_SAFE(bp, &cpu->breakpoints, entry, next) {
         if (bp->flags & mask)
             cpu_breakpoint_remove_by_ref(cpu, bp);
     }
-#endif
 }
 
 /* enable or disable single step mode. EXCP_DEBUG is returned by the
    CPU loop after each instruction */
 void cpu_single_step(CPUState *cpu, int enabled) {
-#if defined(TARGET_HAS_ICE)
     if (cpu->singlestep_enabled != enabled) {
         cpu->singlestep_enabled = enabled;
         cpu->singlestep_flags = enabled;
@@ -202,5 +187,4 @@ void cpu_single_step(CPUState *cpu, int enabled) {
         /* XXX: only flush what is necessary */
         tb_flush(cpu);
     }
-#endif
 }
