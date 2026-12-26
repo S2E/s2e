@@ -533,9 +533,7 @@ uint64_t S2EExecutionStateRegisters::getPageDir() const {
 }
 
 uint64_t S2EExecutionStateRegisters::getFlags() {
-    /* restore flags in standard format */
-    cpu_restore_eflags(env);
-    return cpu_get_eflags(env);
+    return cpu_read_eflags(env);
 }
 
 /// \brief Print register values

@@ -1,0 +1,8 @@
+test:
+    description: "Checks that a plugin can read the flags in the middle of a translation block without changing them"
+
+    targets:
+        - linux64-basic24-read-flags
+
+    build-options:
+        post-project-generation-script: fix-config.sh

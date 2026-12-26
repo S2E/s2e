@@ -162,9 +162,8 @@ void cpu_sync_bndcs_hflags(CPUX86State *env) {
     env->hflags2 = hflags2;
 }
 
-void cpu_restore_eflags(CPUX86State *env) {
-    WR_cpu(env, cc_src, cpu_cc_compute_all(env));
-    WR_cpu(env, cc_op, CC_OP_EFLAGS);
+target_ulong cpu_read_eflags(CPUX86State *env) {
+    return cpu_compute_eflags(env);
 }
 
 target_ulong cpu_get_eflags(CPUX86State *env) {

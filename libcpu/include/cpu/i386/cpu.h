@@ -324,8 +324,13 @@ static inline bool cpu_has_work(CPUX86State *env) {
             (CPU_INTERRUPT_NMI | CPU_INTERRUPT_INIT | CPU_INTERRUPT_SIPI | CPU_INTERRUPT_MCE));
 }
 
+/// Returns EFLAGS. The arithmetic flags must already be in cc_src (CC_OP_EFLAGS).
 target_ulong cpu_get_eflags(CPUX86State *env);
-void cpu_restore_eflags(CPUX86State *env);
+
+/// Returns EFLAGS for any value of cc_op, and does not change cc_op, cc_src and
+/// cc_dst. This makes it safe in the middle of a translation block, whose
+/// remaining code may compute the flags from these fields.
+target_ulong cpu_read_eflags(CPUX86State *env);
 
 /* MMU modes definitions */
 #define MMU_KSMAP64_IDX   0

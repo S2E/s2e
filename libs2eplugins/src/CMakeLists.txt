@@ -120,6 +120,7 @@ add_library(
     s2e/Plugins/Example.cpp
 
     # Plugins for the testsuite
+    s2e/Plugins/Testing/FlagsReader.cpp
     s2e/Plugins/Testing/TranslationEventChecker.cpp
 
     # Analysis plugins
