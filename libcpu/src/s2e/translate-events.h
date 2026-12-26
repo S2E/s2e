@@ -44,6 +44,7 @@
 #include "cpu.h"
 
 #include <cpu/se_libcpu.h>
+#include <tcg/tb-s2e.h>
 
 /// The S2E part of the decoder's context. The decoder zero-initializes it,
 /// then calls se_tr_init().

@@ -135,7 +135,25 @@ typedef struct DisasContext {
     sigjmp_buf jmpbuf;
     TCGOp *prev_insn_start;
     TCGOp *prev_insn_end;
+
+    /* S2E: the 8-byte operand of the custom instruction (0f 3f). */
+    uint64_t se_operand;
+#ifdef CONFIG_SYMBEX
+    /* S2E: the value of cc_op_dirty before the instruction start event. */
+    bool prev_cc_op_dirty;
+    SEDisasContext se;
+#endif
 } DisasContext;
+
+/* S2E: SE_TR(event, ...) calls se_tr_event() of s2e/translate-events.h for the
+   decoder context s. It does nothing in builds without symbolic execution. */
+#ifdef CONFIG_SYMBEX
+#define SE_TR(event, ...) glue(se_tr_, event)(&s->se, ##__VA_ARGS__)
+#else
+#define SE_TR(event, ...) \
+    do {                  \
+    } while (0)
+#endif
 
 /*
  * Point EIP to next instruction before ending translation.
@@ -1411,6 +1429,7 @@ static void gen_helper_fp_arith_STN_ST0(int op, int opreg) {
 static void gen_exception(DisasContext *s, int trapno) {
     gen_update_cc_op(s);
     gen_update_eip_cur(s);
+    SE_TR(exception, trapno == EXCP06_ILLOP, s->pc);
     gen_helper_raise_exception(tcg_env, tcg_constant_i32(trapno));
     s->base.is_jmp = DISAS_NORETURN;
 }
@@ -1513,6 +1532,10 @@ static TCGv gen_shiftd_rm_T1(DisasContext *s, MemOp ot, bool is_right, TCGv coun
 /* Compute the address, with a minimum number of TCG ops.  */
 static TCGv gen_lea_modrm_1(DisasContext *s, AddressParts a, bool is_vsib) {
     TCGv ea = NULL;
+
+    if (a.base == -2) {
+        SE_TR(lea_rip_relative, a.disp);
+    }
 
     if (a.index >= 0 && !is_vsib) {
         if (a.scale == 0) {
@@ -1815,6 +1838,7 @@ static void gen_leave(DisasContext *s) {
 static void gen_interrupt(DisasContext *s, uint8_t intno) {
     gen_update_cc_op(s);
     gen_update_eip_cur(s);
+    SE_TR(interrupt, s->pc);
     gen_helper_raise_interrupt(tcg_env, tcg_constant_i32(intno), cur_insn_len_i32(s));
     s->base.is_jmp = DISAS_NORETURN;
 }
@@ -1836,6 +1860,9 @@ static void gen_bnd_jmp(DisasContext *s) {
  */
 static void gen_eob(DisasContext *s, int mode) {
     bool inhibit_reset;
+
+    /* S2E: the exits that did not send the block end event yet. */
+    SE_TR(block_end_default, s->pc);
 
     gen_update_cc_op(s);
 
@@ -1906,16 +1933,25 @@ static void gen_jmp_rel(DisasContext *s, MemOp ot, int diff, int tb_num) {
 
     if (use_goto_tb && translator_use_goto_tb(&s->base, new_pc)) {
         /* jump to same page: we can use a direct jump */
+#ifdef CONFIG_SYMBEX
+        /* S2E: a chained jump skips the ops after goto_tb, and the instrumentation
+           of the block end reads eip. S2E does not use CF_PCREL. */
+        tcg_gen_movi_tl(cpu_eip, new_eip);
+        SE_TR(block_end, 1, new_eip, s->pc);
+        tcg_gen_goto_tb(tb_num);
+#else
         tcg_gen_goto_tb(tb_num);
         if (!(tb_cflags(s->base.tb) & CF_PCREL)) {
             tcg_gen_movi_tl(cpu_eip, new_eip);
         }
+#endif
         tcg_gen_exit_tb(s->base.tb, tb_num);
         s->base.is_jmp = DISAS_NORETURN;
     } else {
         if (!(tb_cflags(s->base.tb) & CF_PCREL)) {
             tcg_gen_movi_tl(cpu_eip, new_eip);
         }
+        SE_TR(block_end, 1, new_eip, s->pc);
         if (s->jmp_opt) {
             gen_eob(s, DISAS_JUMP); /* jump to another page */
         } else {
@@ -2662,6 +2698,7 @@ static void gen_multi0F(DisasContext *s, X86DecodedInsn *decode) {
                     }
                     gen_update_cc_op(s);
                     gen_update_eip_cur(s);
+                    SE_TR(block_end_default, s->pc);
                     gen_helper_mwait(tcg_env, cur_insn_len_i32(s));
                     s->base.is_jmp = DISAS_NORETURN;
                     break;
@@ -2744,6 +2781,7 @@ static void gen_multi0F(DisasContext *s, X86DecodedInsn *decode) {
                      * The usual gen_eob() handling is performed on vmexit after
                      * host state is reloaded.
                      */
+                    SE_TR(block_end_default, s->pc);
                     gen_helper_vmrun(tcg_env, tcg_constant_i32(s->aflag - 1), cur_insn_len_i32(s));
                     tcg_gen_exit_tb(NULL, 0);
                     s->base.is_jmp = DISAS_NORETURN;
@@ -3180,6 +3218,18 @@ void tcg_x86_init(void) {
     }
 }
 
+#ifdef CONFIG_SYMBEX
+/* S2E: libs2ecore calls the two functions below, see s2e/translate-events.h. */
+void instr_gen_flags_update(void *context) {
+    gen_update_cc_op((DisasContext *) context);
+}
+
+void instr_gen_pc_update(void *context, target_ulong pc, target_ulong cs_base) {
+    tcg_gen_movi_tl(cpu_eip, pc - cs_base);
+    instr_gen_flags_update(context);
+}
+#endif
+
 static void i386_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cpu) {
     DisasContext *dc = container_of(dcbase, DisasContext, base);
     CPUX86State *env = cpu_env(cpu);
@@ -3228,9 +3278,18 @@ static void i386_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cpu) 
     dc->A0 = tcg_temp_new();
 
     dc->cc_srcT = tcg_temp_new();
+
+#ifdef CONFIG_SYMBEX
+    se_tr_init(&dc->se, dc, dc->base.tb);
+#endif
 }
 
 static void i386_tr_tb_start(DisasContextBase *db, CPUState *cpu) {
+#ifdef CONFIG_SYMBEX
+    DisasContext *dc = container_of(db, DisasContext, base);
+
+    se_tr_tb_start(&dc->se, dc->base.pc_first);
+#endif
 }
 
 static void i386_tr_insn_start(DisasContextBase *dcbase, CPUState *cpu) {
@@ -3239,6 +3298,12 @@ static void i386_tr_insn_start(DisasContextBase *dcbase, CPUState *cpu) {
 
     dc->prev_insn_start = dc->base.insn_start;
     dc->prev_insn_end = tcg_last_op();
+#ifdef CONFIG_SYMBEX
+    /* The instrumentation can store cc_op, see instr_gen_flags_update(). It comes
+       after prev_insn_end, so a rewind removes it. */
+    dc->prev_cc_op_dirty = dc->cc_op_dirty;
+    se_tr_insn_start(&dc->se, dc->base.pc_next);
+#endif
     if (tb_cflags(dcbase->tb) & CF_PCREL) {
         pc_arg &= ~TARGET_PAGE_MASK;
     }
@@ -3267,6 +3332,9 @@ static void i386_tr_translate_insn(DisasContextBase *dcbase, CPUState *cpu) {
             disas_insn(dc, cpu);
             break;
         case 1:
+#ifdef CONFIG_SYMBEX
+            se_tr_insn_undo(&dc->se);
+#endif
             gen_exception_gpf(dc);
             break;
         case 2:
@@ -3277,6 +3345,10 @@ static void i386_tr_translate_insn(DisasContextBase *dcbase, CPUState *cpu) {
             assert(dc->pc_save == orig_pc_save);
             dc->base.num_insns--;
             tcg_remove_ops_after(dc->prev_insn_end);
+#ifdef CONFIG_SYMBEX
+            dc->cc_op_dirty = dc->prev_cc_op_dirty;
+            se_tr_insn_rewind(&dc->se);
+#endif
             dc->base.insn_start = dc->prev_insn_start;
             dc->base.is_jmp = DISAS_TOO_MANY;
             return;
@@ -3284,10 +3356,13 @@ static void i386_tr_translate_insn(DisasContextBase *dcbase, CPUState *cpu) {
             g_assert_not_reached();
     }
 
-    /*
-     * Instruction decoding completed (possibly with #GP if the
-     * 15-byte boundary was exceeded).
-     */
+        /*
+         * Instruction decoding completed (possibly with #GP if the
+         * 15-byte boundary was exceeded).
+         */
+#ifdef CONFIG_SYMBEX
+    se_tr_insn_end(&dc->se, dc->base.is_jmp != DISAS_NEXT, dc->pc - dc->cs_base);
+#endif
     dc->base.pc_next = dc->pc;
     if (dc->base.is_jmp == DISAS_NEXT) {
         if (dc->flags & (HF_TF_MASK | HF_INHIBIT_IRQ_MASK)) {
@@ -3352,5 +3427,33 @@ static const TranslatorOps i386_tr_ops = {
 void x86_translate_code(CPUState *cpu, TranslationBlock *tb, int *max_insns, vaddr pc, void *host_pc) {
     DisasContext dc;
 
-    translator_loop(cpu, tb, max_insns, pc, host_pc, &i386_tr_ops, &dc.base, TCG_TYPE_VA);
+    /* S2E: the S2E fields of DisasContext must start at 0. */
+    memset(&dc, 0, sizeof(dc));
+
+    /* S2E: the guest address type that the backend and the LLVM translator
+       expect (see cpu_gen_init()). */
+    translator_loop(cpu, tb, max_insns, pc, host_pc, &i386_tr_ops, &dc.base,
+                    TARGET_LONG_BITS == 32 ? TCG_TYPE_I32 : TCG_TYPE_I64);
+
+#ifdef DEBUG_DISAS
+    /* S2E: translator_loop() does not print the instructions, because
+       qemu_loglevel_mask() never enables CPU_LOG_TB_IN_ASM. */
+    if (libcpu_loglevel_mask(CPU_LOG_TB_IN_ASM)) {
+        int disas_flags = CODE64(&dc) ? 2 : !CODE32(&dc);
+        libcpu_log("----------------\n");
+        libcpu_log("IN %#" PRIx64 " - cs:eip=%#" PRIx64 ":%#" PRIx64 "\n", (uint64_t) pc, (uint64_t) tb->cs_base,
+                   (uint64_t) cpu_env(cpu)->eip);
+        log_target_disas(cpu_env(cpu), pc, tb->size, disas_flags);
+        libcpu_log("\n");
+    }
+
+    if (libcpu_loglevel_mask(CPU_LOG_TB_OP)) {
+        tcg_dump_ops(tcg_ctx, logfile, 0);
+        libcpu_log("\n");
+    }
+#endif
+
+#ifdef CONFIG_SYMBEX
+    se_tr_tb_complete(&dc.se);
+#endif
 }

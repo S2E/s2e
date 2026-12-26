@@ -1417,23 +1417,46 @@ static void gen_BZHI(DisasContext *s, X86DecodedInsn *decode) {
     prepare_update2_cc(decode, s, CC_OP_BMILGB + ot);
 }
 
+/* S2E: stores the return address where plugins can read it when the call runs. */
+static void gen_se_return_address(DisasContext *s) {
+#ifdef CONFIG_SYMBEX
+    tcg_gen_st_tl(eip_next_tl(s), tcg_env, offsetof(CPUX86State, return_address));
+#endif
+}
+
 static void gen_CALL(DisasContext *s, X86DecodedInsn *decode) {
+#ifdef CONFIG_SYMBEX
+    target_ulong target = s->pc + decode->immediate - s->cs_base;
+
+    if (!CODE64(s)) {
+        target &= s->dflag == MO_16 ? 0xffff : 0xffffffff;
+    }
+    se_tr_set_tb_type(&s->se, TB_CALL);
+    se_tr_set_call_target(&s->se, target);
+#endif
+    gen_se_return_address(s);
     gen_push_v(s, eip_next_tl(s));
-    gen_JMP(s, decode);
+    /* S2E: the body of gen_JMP(), which sets another TB type. */
+    gen_update_cc_op(s);
+    gen_jmp_rel(s, s->dflag, decode->immediate, 0);
 }
 
 static void gen_CALL_m(DisasContext *s, X86DecodedInsn *decode) {
+    gen_se_return_address(s);
     gen_push_v(s, eip_next_tl(s));
     gen_JMP_m(s, decode);
+    SE_TR(set_tb_type, TB_CALL_IND); /* overrides the type that gen_JMP_m() sets */
 }
 
 static void gen_CALLF(DisasContext *s, X86DecodedInsn *decode) {
+    SE_TR(set_tb_type, TB_CALL);
     gen_far_call(s);
 }
 
 static void gen_CALLF_m(DisasContext *s, X86DecodedInsn *decode) {
     MemOp ot = decode->op[1].ot;
 
+    SE_TR(set_tb_type, TB_CALL_IND);
     gen_op_ld_v(s, ot, s->T0, s->A0);
     gen_add_A0_im(s, 1 << ot);
     gen_op_ld_v(s, MO_16, s->T1, s->A0);
@@ -1851,6 +1874,7 @@ static void gen_HLT(DisasContext *s, X86DecodedInsn *decode) {
 #ifdef CONFIG_SYSTEM_ONLY
     gen_update_cc_op(s);
     gen_update_eip_next(s);
+    SE_TR(block_end_default, s->pc);
     gen_helper_hlt(tcg_env);
     s->base.is_jmp = DISAS_NORETURN;
 #endif
@@ -2032,17 +2056,20 @@ static void gen_INSERTQ_r(DisasContext *s, X86DecodedInsn *decode) {
 }
 
 static void gen_INT(DisasContext *s, X86DecodedInsn *decode) {
+    SE_TR(soft_interrupt, s->base.pc_next, (uint8_t) decode->immediate);
     gen_interrupt(s, decode->immediate);
 }
 
 static void gen_INT1(DisasContext *s, X86DecodedInsn *decode) {
     gen_update_cc_op(s);
     gen_update_eip_next(s);
+    SE_TR(block_end_default, s->pc);
     gen_helper_icebp(tcg_env);
     s->base.is_jmp = DISAS_NORETURN;
 }
 
 static void gen_INT3(DisasContext *s, X86DecodedInsn *decode) {
+    SE_TR(soft_interrupt, s->base.pc_next, 3);
     gen_interrupt(s, EXCP03_INT3);
 }
 
@@ -2053,6 +2080,7 @@ static void gen_INTO(DisasContext *s, X86DecodedInsn *decode) {
 }
 
 static void gen_IRET(DisasContext *s, X86DecodedInsn *decode) {
+    SE_TR(set_tb_type, TB_IRET);
     if (!PE(s) || VM86(s)) {
         gen_helper_iret_real(tcg_env, tcg_constant_i32(s->dflag - 1));
     } else {
@@ -2065,6 +2093,7 @@ static void gen_IRET(DisasContext *s, X86DecodedInsn *decode) {
 static void gen_Jcc(DisasContext *s, X86DecodedInsn *decode) {
     TCGLabel *taken = gen_new_label();
 
+    SE_TR(set_tb_type, TB_COND_JMP);
     gen_bnd_jmp(s);
     gen_jcc(s, decode->b & 0xf, taken);
     gen_conditional_jump_labels(s, decode->immediate, NULL, taken);
@@ -2073,29 +2102,34 @@ static void gen_Jcc(DisasContext *s, X86DecodedInsn *decode) {
 static void gen_JCXZ(DisasContext *s, X86DecodedInsn *decode) {
     TCGLabel *taken = gen_new_label();
 
+    SE_TR(set_tb_type, TB_COND_JMP);
     gen_update_cc_op(s);
     gen_op_jz_ecx(s, taken);
     gen_conditional_jump_labels(s, decode->immediate, NULL, taken);
 }
 
 static void gen_JMP(DisasContext *s, X86DecodedInsn *decode) {
+    SE_TR(set_tb_type, TB_JMP);
     gen_update_cc_op(s);
     gen_jmp_rel(s, s->dflag, decode->immediate, 0);
 }
 
 static void gen_JMP_m(DisasContext *s, X86DecodedInsn *decode) {
+    SE_TR(set_tb_type, TB_JMP_IND);
     gen_op_jmp_v(s, s->T0);
     gen_bnd_jmp(s);
     s->base.is_jmp = DISAS_JUMP;
 }
 
 static void gen_JMPF(DisasContext *s, X86DecodedInsn *decode) {
+    SE_TR(set_tb_type, TB_JMP);
     gen_far_jmp(s);
 }
 
 static void gen_JMPF_m(DisasContext *s, X86DecodedInsn *decode) {
     MemOp ot = decode->op[1].ot;
 
+    SE_TR(set_tb_type, TB_JMP_IND);
     gen_op_ld_v(s, ot, s->T0, s->A0);
     gen_add_A0_im(s, 1 << ot);
     gen_op_ld_v(s, MO_16, s->T1, s->A0);
@@ -2182,6 +2216,7 @@ static void gen_LODS(DisasContext *s, X86DecodedInsn *decode) {
 static void gen_LOOP(DisasContext *s, X86DecodedInsn *decode) {
     TCGLabel *taken = gen_new_label();
 
+    SE_TR(set_tb_type, TB_COND_JMP);
     gen_update_cc_op(s);
     gen_op_add_reg_im(s, s->aflag, R_ECX, -1);
     gen_op_jnz_ecx(s, taken);
@@ -2192,6 +2227,7 @@ static void gen_LOOPE(DisasContext *s, X86DecodedInsn *decode) {
     TCGLabel *taken = gen_new_label();
     TCGLabel *not_taken = gen_new_label();
 
+    SE_TR(set_tb_type, TB_COND_JMP);
     gen_update_cc_op(s);
     gen_op_add_reg_im(s, s->aflag, R_ECX, -1);
     gen_op_jz_ecx(s, not_taken);
@@ -2203,6 +2239,7 @@ static void gen_LOOPNE(DisasContext *s, X86DecodedInsn *decode) {
     TCGLabel *taken = gen_new_label();
     TCGLabel *not_taken = gen_new_label();
 
+    SE_TR(set_tb_type, TB_COND_JMP);
     gen_update_cc_op(s);
     gen_op_add_reg_im(s, s->aflag, R_ECX, -1);
     gen_op_jz_ecx(s, not_taken);
@@ -2539,6 +2576,7 @@ static void gen_PANDN(DisasContext *s, X86DecodedInsn *decode) {
 static void gen_PAUSE(DisasContext *s, X86DecodedInsn *decode) {
     gen_update_cc_op(s);
     gen_update_eip_next(s);
+    SE_TR(block_end_default, s->pc);
     gen_helper_pause(tcg_env);
     s->base.is_jmp = DISAS_NORETURN;
 }
@@ -2899,6 +2937,14 @@ static void gen_PSLLDQ_i(DisasContext *s, X86DecodedInsn *decode) {
 
 static void gen_PUSH(DisasContext *s, X86DecodedInsn *decode) {
     gen_push_v(s, s->T0);
+#ifdef CONFIG_SYMBEX
+    if (decode->b == 0x68 || decode->b == 0x6a) {
+        struct special_instruction_data_t data;
+
+        data.immediate_value = decode->immediate;
+        se_tr_special_instruction_end(&s->se, s->base.pc_next, PUSHIM, &data);
+    }
+#endif
 }
 
 static void gen_PUSHA(DisasContext *s, X86DecodedInsn *decode) {
@@ -3235,6 +3281,7 @@ static void gen_RDTSC(DisasContext *s, X86DecodedInsn *decode) {
     gen_update_eip_cur(s);
     translator_io_start(&s->base);
     gen_helper_rdtsc(tcg_env);
+    SE_TR(special_instruction_end, s->base.pc_next, RDTSC, NULL);
 }
 
 static void gen_RDxxBASE(DisasContext *s, X86DecodedInsn *decode) {
@@ -3248,6 +3295,8 @@ static void gen_RDxxBASE(DisasContext *s, X86DecodedInsn *decode) {
 static void gen_RET(DisasContext *s, X86DecodedInsn *decode) {
     int16_t adjust = decode->e.op1 == X86_TYPE_I ? decode->immediate : 0;
 
+    SE_TR(jump_start, s->base.pc_next, JT_RET);
+    SE_TR(set_ret_imm, adjust);
     MemOp ot = gen_pop_T0(s);
     gen_stack_update(s, adjust + (1 << ot));
     gen_op_jmp_v(s, s->T0);
@@ -3258,6 +3307,7 @@ static void gen_RET(DisasContext *s, X86DecodedInsn *decode) {
 static void gen_RETF(DisasContext *s, X86DecodedInsn *decode) {
     int16_t adjust = decode->e.op1 == X86_TYPE_I ? decode->immediate : 0;
 
+    SE_TR(jump_start, s->base.pc_next, JT_LRET);
     if (!PE(s) || VM86(s)) {
         gen_lea_ss_ofs(s, s->A0, cpu_regs[R_ESP], 0);
         /* pop offset */
@@ -3738,6 +3788,7 @@ static void gen_SYSCALL(DisasContext *s, X86DecodedInsn *decode) {
     if (LMA(s)) {
         assume_cc_op(s, CC_OP_EFLAGS);
     }
+    SE_TR(special_instruction_end, s->base.pc_next, SYSCALL, NULL);
 
     /*
      * TF handling for the syscall insn is different. The TF bit is checked
@@ -3748,7 +3799,9 @@ static void gen_SYSCALL(DisasContext *s, X86DecodedInsn *decode) {
 }
 
 static void gen_SYSENTER(DisasContext *s, X86DecodedInsn *decode) {
+    SE_TR(set_tb_type, TB_SYSENTER);
     gen_helper_sysenter(tcg_env);
+    SE_TR(special_instruction_end, s->base.pc_next, SYSENTER, NULL);
     s->base.is_jmp = DISAS_EOB_ONLY;
 }
 

@@ -2981,6 +2981,12 @@ next_byte_rex:
     if (decode.e.special != X86_SPECIAL_NoLoadEA &&
         (decode.op[0].has_ea || decode.op[1].has_ea || decode.op[2].has_ea)) {
         gen_lea_modrm(s, &decode);
+#ifdef CONFIG_SYMBEX
+        /* S2E: call, jmp and push through a memory operand (group 5) */
+        if (decode.b == 0xff && (decode.e.gen == gen_CALL_m || decode.e.gen == gen_JMP_m || decode.e.gen == gen_PUSH)) {
+            se_tr_indirect_cti_start(&s->se, (s->modrm & 7) | REX_B(s), (s->modrm >> 3) & 7, decode.mem.disp);
+        }
+#endif
     }
     if (s->prefix & PREFIX_LOCK) {
         assert(decode.op[0].has_ea && !decode.op[2].has_ea);
