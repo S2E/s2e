@@ -253,9 +253,6 @@ S2EExecutor::S2EExecutor(S2E *s2e, TCGLLVMTranslator *translator)
 
 #define __DEFINE_EXT_VARIABLE(name) llvm::sys::DynamicLibrary::AddSymbol(#name, (void *) &name);
 
-    //__DEFINE_EXT_FUNCTION(raise_exception)
-    //__DEFINE_EXT_FUNCTION(raise_exception_err)
-
     helper_register_symbols();
 
     __DEFINE_EXT_VARIABLE(g_s2e_concretize_io_addresses)
@@ -304,6 +301,9 @@ S2EExecutor::S2EExecutor(S2E *s2e, TCGLLVMTranslator *translator)
     __DEFINE_EXT_FUNCTION(cpu_x86_update_cr0)
     __DEFINE_EXT_FUNCTION(cpu_x86_update_cr3)
     __DEFINE_EXT_FUNCTION(cpu_x86_update_cr4)
+    __DEFINE_EXT_FUNCTION(cpu_load_efer)
+    __DEFINE_EXT_FUNCTION(cpu_sync_avx_hflag)
+    __DEFINE_EXT_FUNCTION(cpu_sync_bndcs_hflags)
     __DEFINE_EXT_FUNCTION(cpu_x86_cpuid)
     __DEFINE_EXT_FUNCTION(cpu_outb)
     __DEFINE_EXT_FUNCTION(cpu_outw)
@@ -322,6 +322,10 @@ S2EExecutor::S2EExecutor(S2E *s2e, TCGLLVMTranslator *translator)
     __DEFINE_EXT_FUNCTION(cpu_loop_exit_atomic)
     __DEFINE_EXT_FUNCTION(cpu_get_tsc)
     __DEFINE_EXT_FUNCTION(cpu_exit)
+    __DEFINE_EXT_FUNCTION(cpu_interrupt)
+    __DEFINE_EXT_FUNCTION(cpu_reset_interrupt)
+
+    __DEFINE_EXT_FUNCTION(se_guest_random)
 
     __DEFINE_EXT_FUNCTION(hw_breakpoint_insert)
     __DEFINE_EXT_FUNCTION(hw_breakpoint_remove)
@@ -329,6 +333,7 @@ S2EExecutor::S2EExecutor(S2E *s2e, TCGLLVMTranslator *translator)
 
     __DEFINE_EXT_FUNCTION(tlb_flush_page)
     __DEFINE_EXT_FUNCTION(tlb_flush)
+    __DEFINE_EXT_FUNCTION(tlb_flush_by_mmuidx)
 
     // The native half of the softmmu, which its bitcode half calls
     // (libcpu/src/accel/cputlb.c).
@@ -352,17 +357,17 @@ S2EExecutor::S2EExecutor(S2E *s2e, TCGLLVMTranslator *translator)
     __DEFINE_EXT_FUNCTION(s2e_on_privilege_change);
     __DEFINE_EXT_FUNCTION(s2e_on_page_fault);
 
-    __DEFINE_EXT_FUNCTION(ldub_phys)
-    __DEFINE_EXT_FUNCTION(stb_phys)
+    __DEFINE_EXT_FUNCTION(x86_ldub_phys)
+    __DEFINE_EXT_FUNCTION(x86_stb_phys)
 
-    __DEFINE_EXT_FUNCTION(lduw_phys)
-    __DEFINE_EXT_FUNCTION(stw_phys)
+    __DEFINE_EXT_FUNCTION(x86_lduw_phys)
+    __DEFINE_EXT_FUNCTION(x86_stw_phys)
 
-    __DEFINE_EXT_FUNCTION(ldl_phys)
-    __DEFINE_EXT_FUNCTION(stl_phys)
+    __DEFINE_EXT_FUNCTION(x86_ldl_phys)
+    __DEFINE_EXT_FUNCTION(x86_stl_phys)
 
-    __DEFINE_EXT_FUNCTION(ldq_phys)
-    __DEFINE_EXT_FUNCTION(stq_phys)
+    __DEFINE_EXT_FUNCTION(x86_ldq_phys)
+    __DEFINE_EXT_FUNCTION(x86_stq_phys)
 
     /* This catches obvious LLVM misconfigurations */
     Module *M = m_llvmTranslator->getModule();
@@ -475,13 +480,6 @@ S2EExecutionState *S2EExecutor::createInitialState() {
         op->setName(#name);                                                           \
     }
 
-#define __DEFINE_EXT_OBJECT_RO_SYMB(name)                                              \
-    {                                                                                  \
-        m_predefinedSymbols.insert(std::make_pair(#name, (void *) &name));             \
-        auto op = state->addExternalObject((void *) &name, sizeof(name), true, false); \
-        op->setName(#name);                                                            \
-    }
-
     if (g_sqi.size != sizeof(g_sqi)) {
         abort();
     }
@@ -493,9 +491,6 @@ S2EExecutionState *S2EExecutor::createInitialState() {
 
     __DEFINE_EXT_OBJECT_RO(loglevel)
     __DEFINE_EXT_OBJECT_RO(logfile)
-    __DEFINE_EXT_OBJECT_RO_SYMB(parity_table)
-    __DEFINE_EXT_OBJECT_RO_SYMB(rclw_table)
-    __DEFINE_EXT_OBJECT_RO_SYMB(rclb_table)
 
     m_s2e->getInfoStream(state) << "Created initial state" << '\n';
 
@@ -547,6 +542,13 @@ void S2EExecutor::registerCpu(S2EExecutionState *initialState, CPUX86State *cpuE
     auto cpuCaches = initialState->addExternalObject(&cpu->neg, offsetof(ArchCPU, env) - offsetof(CPUState, neg),
                                                      /* isReadOnly = */ false,
                                                      /* isSharedConcrete = */ true);
+
+    /* The fields of ArchCPU that follow the env do not change while the guest
+       runs. The helpers read them, e.g., to find the APIC. */
+    ArchCPU *archCpu = env_archcpu(cpuEnv);
+    initialState->addExternalObject(&archCpu->phys_bits, sizeof(ArchCPU) - offsetof(ArchCPU, phys_bits),
+                                    /* isReadOnly = */ true,
+                                    /* isSharedConcrete = */ true);
 
     initialState->m_registers.initialize(initialState->addressSpace(), symbolicRegs, concreteRegs, cpuExecState,
                                          cpuCaches);
