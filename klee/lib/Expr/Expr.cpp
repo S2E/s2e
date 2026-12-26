@@ -216,23 +216,52 @@ static ref<Expr> SimplifyExtractAndZext(const ref<Expr> &e) {
 
 // returns 0 if b is structurally equal to *this
 int Expr::compare(const Expr &b) const {
-    if (this == &b)
+    if (this == &b) {
         return 0;
+    }
+
+    EqualExprs equal;
+    return compare(b, equal);
+}
+
+/// An expression is a DAG. Without \p equal, comparing two equal expressions
+/// that share no nodes with each other would visit a shared node once per path
+/// that leads to it, and the number of paths can grow exponentially with depth.
+int Expr::compare(const Expr &b, EqualExprs &equal) const {
+    if (this == &b) {
+        return 0;
+    }
 
     Kind ak = getKind(), bk = b.getKind();
-    if (ak != bk)
+    if (ak != bk) {
         return (ak < bk) ? -1 : 1;
+    }
 
-    if (hashValue != b.hashValue)
+    if (hashValue != b.hashValue) {
         return (hashValue < b.hashValue) ? -1 : 1;
+    }
 
-    if (int res = compareContents(b))
-        return res;
-
+    // The same pair can only come up again if both nodes have several parents.
+    // One reference is from a parent and one from the caller, see getKid().
     unsigned aN = getNumKids();
-    for (unsigned i = 0; i < aN; i++)
-        if (int res = getKid(i).compare(b.getKid(i)))
+    bool shared = aN && refCount > 2 && b.refCount > 2;
+    if (shared && equal.contains({this, &b})) {
+        return 0;
+    }
+
+    if (int res = compareContents(b)) {
+        return res;
+    }
+
+    for (unsigned i = 0; i < aN; i++) {
+        if (int res = getKid(i)->compare(*b.getKid(i), equal)) {
             return res;
+        }
+    }
+
+    if (shared) {
+        equal.insert({this, &b});
+    }
 
     return 0;
 }

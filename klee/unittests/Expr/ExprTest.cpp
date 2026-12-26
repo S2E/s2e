@@ -34,6 +34,30 @@ TEST(ExprTest, BasicConstruction) {
               SubExpr::create(ConstantExpr::alloc(10, 32), ConstantExpr::alloc(10, 32)));
 }
 
+/// Builds an expression in which each level uses the previous one twice.
+static ref<Expr> getSharedChain(const ArrayPtr &array, unsigned depth, uint64_t last) {
+    ref<Expr> e = ReadExpr::createTempRead(array, Expr::Int32);
+    for (unsigned i = 0; i < depth; ++i) {
+        ref<Expr> rotated = OrExpr::alloc(ShlExpr::alloc(e, ConstantExpr::create(7, Expr::Int32)),
+                                          LShrExpr::alloc(e, ConstantExpr::create(25, Expr::Int32)));
+        e = AddExpr::alloc(rotated, ConstantExpr::create(i == depth - 1 ? last : i, Expr::Int32));
+    }
+    return e;
+}
+
+/// This does not finish if the comparison visits shared nodes more than once.
+TEST(ExprTest, CompareSharedNodes) {
+    auto array = Array::create("arr", 4);
+    auto a = getSharedChain(array, 200, 1);
+    auto b = getSharedChain(array, 200, 1);
+    auto c = getSharedChain(array, 200, 2);
+    EXPECT_NE(a.get(), b.get());
+    EXPECT_EQ(a->compare(*b), 0);
+    EXPECT_EQ(b->compare(*a), 0);
+    EXPECT_NE(a->compare(*c), 0);
+    EXPECT_EQ(a->compare(*c), -c->compare(*a));
+}
+
 /// \brief create an array read expressions for the given variable names
 static std::vector<ref<Expr>> GenerateLoads(const std::vector<std::string> &varNames, Expr::Width width = Expr::Int8) {
     std::vector<ref<Expr>> ret;
