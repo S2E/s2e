@@ -22,6 +22,7 @@
 
 #include <cpu/accel/cpu-ops.h>
 #include <cpu/memdbg.h>
+#include <utils/guest-random.h>
 
 ///
 /// \brief cpu_compute_hflags gathers info scattered across different
@@ -650,6 +651,12 @@ void cpu_x86_update_cr4(CPUX86State *env, uint32_t new_cr4) {
 
     cpu_sync_bndcs_hflags(env);
     cpu_sync_avx_hflag(env);
+}
+
+uint64_t se_guest_random(void) {
+    uint64_t value;
+    qemu_guest_getrandom_nofail(&value, sizeof(value));
+    return value;
 }
 
 void cpu_load_efer(CPUX86State *env, uint64_t val) {
