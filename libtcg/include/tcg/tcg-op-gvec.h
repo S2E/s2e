@@ -8,7 +8,7 @@
 #ifndef TCG_TCG_OP_GVEC_H
 #define TCG_TCG_OP_GVEC_H
 
-#include "tcg-op-gvec-common.h"
+#include <tcg/tcg-op-gvec-common.h>
 
 #ifndef TARGET_LONG_BITS
 #error must include QEMU headers
