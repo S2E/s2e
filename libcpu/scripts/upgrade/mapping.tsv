@@ -56,6 +56,8 @@ include/cpu/standard-headers/asm-x86/kvm_para.h	include/standard-headers/asm-x86
 # --- x86 decoder and helpers ----------------------------------------------
 # target-i386/helper.c and tcg-cpu.c take single functions from several upstream
 # files, so they have no row.
+src/target-i386/cpu.c	target/i386/cpu.c
+src/target-i386/cpu-internal.h	target/i386/cpu-internal.h
 src/target-i386/helper.h	target/i386/helper.h
 src/target-i386/ops_sse.h	target/i386/ops_sse.h
 src/target-i386/svm.h	target/i386/svm.h
