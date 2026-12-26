@@ -174,53 +174,6 @@ target_ulong cpu_get_eflags(CPUX86State *env) {
 // #define DEBUG_MMU
 
 /* NOTE: must be called outside the CPU execute loop */
-/*
- * Set up the float_status fields that describe baked-in hardware behaviour
- * rather than guest-visible control register state. Since QEMU 11.1 softfloat
- * asserts when it has to pick between NaNs and no rule was selected, so these
- * must be reapplied every time cpu_state_reset() zeroes the CPU state.
- *
- * This mirrors cpu_init_fp_statuses() in QEMU's target/i386/tcg/fpu_helper.c.
- */
-static void cpu_init_fp_statuses(CPUX86State *env) {
-    /*
-     * Use x87 NaN propagation rules:
-     * SNaN + QNaN => return the QNaN
-     * two SNaNs => return the one with the larger significand, silenced
-     * two QNaNs => return the one with the larger significand
-     * SNaN and a non-NaN => return the SNaN, silenced
-     * QNaN and a non-NaN => return the QNaN
-     *
-     * If we get down to comparing significands and they are the same,
-     * return the NaN with the positive sign bit (if any).
-     */
-    set_float_2nan_prop_rule(float_2nan_prop_x87, &env->fp_status);
-    set_float_2nan_prop_rule(float_2nan_prop_x87, &env->mmx_status);
-    set_float_2nan_prop_rule(float_2nan_prop_x87, &env->sse_status);
-
-    /*
-     * Only SSE has multiply-add instructions. For 0 * inf + NaN the input NaN
-     * is selected, and multiple input NaNs are selected in the order a, b, c.
-     * Invalid is not raised for the 0 * inf + (Q)NaN case.
-     */
-    set_float_infzeronan_rule(float_infzeronan_dnan_never | float_infzeronan_suppress_invalid, &env->sse_status);
-    set_float_3nan_prop_rule(float_3nan_prop_abc, &env->sse_status);
-
-    /* Default NaN: sign bit set, most significant frac bit set */
-    set_float_default_nan_pattern(0b11000000, &env->fp_status);
-    set_float_default_nan_pattern(0b11000000, &env->mmx_status);
-    set_float_default_nan_pattern(0b11000000, &env->sse_status);
-
-    /*
-     * x86 does flush-to-zero detection after rounding: the SDM section 10.2.3.3
-     * on the FTZ bit of MXCSR says that we flush when we detect underflow,
-     * which x86 does after rounding.
-     */
-    set_float_ftz_detection(float_ftz_after_rounding, &env->fp_status);
-    set_float_ftz_detection(float_ftz_after_rounding, &env->mmx_status);
-    set_float_ftz_detection(float_ftz_after_rounding, &env->sse_status);
-}
-
 void cpu_state_reset(CPUX86State *env) {
     int i;
 
@@ -271,11 +224,13 @@ void cpu_state_reset(CPUX86State *env) {
     env->df = 1;
 
     /* FPU init */
-    for (i = 0; i < 8; i++)
-        FPTAGS_W(i, 1);
-    FPUC_W(0x37f);
+    for (i = 0; i < 8; i++) {
+        env->fptags[i] = 1;
+    }
+    cpu_set_fpuc(env, 0x37f);
 
-    MXCSR_W(0x1f80);
+    env->xcr0 = XSTATE_FP_MASK;
+    cpu_set_mxcsr(env, 0x1f80);
 
     env->pat = 0x0007040600070406ULL;
     env->msr_ia32_misc_enable = MSR_IA32_MISC_ENABLE_DEFAULT;
@@ -508,13 +463,13 @@ void cpu_dump_state(CPUState *cpu, FILE *f, int flags) {
         int fptag;
         fptag = 0;
         for (i = 0; i < 8; i++) {
-            fptag |= ((!FPTAGS(i)) << i);
+            fptag |= ((!env->fptags[i]) << i);
         }
-        cpu_fprintf(f, "FCW=%04x FSW=%04x [ST=%d] FTW=%02x MXCSR=%08x\n", FPUC, (FPUS & ~0x3800) | (FPSTT & 0x7) << 11,
-                    FPSTT, fptag, MXCSR);
+        cpu_fprintf(f, "FCW=%04x FSW=%04x [ST=%d] FTW=%02x MXCSR=%08x\n", env->fpuc,
+                    (env->fpus & ~0x3800) | (env->fpstt & 0x7) << 11, env->fpstt, fptag, env->mxcsr);
         for (i = 0; i < 8; i++) {
             CPU_LDoubleU u;
-            u.d = RR_cpu_fp80(env, fpregs[i].d);
+            u.d = env->fpregs[i].d;
             cpu_fprintf(f, "FPR%d=%016" PRIx64 " %04x", i, u.l.lower, u.l.upper);
             if ((i & 1) == 1)
                 cpu_fprintf(f, "\n");

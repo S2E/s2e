@@ -690,15 +690,16 @@ static void set_x86_rounding_mode(unsigned mode, float_status *status) {
     set_float_rounding_mode(x86_round_mode[mode], status);
 }
 
-void update_fp_status(CPUX86State *env) {
+/* S2E: libs2e also needs this computation, for state that is not in env. */
+void cpu_x86_fpuc_to_float_status(uint32_t fpuc, float_status *fp_status) {
     int rnd_mode;
     FloatX80RoundPrec rnd_prec;
 
     /* set rounding mode */
-    rnd_mode = (env->fpuc & FPU_RC_MASK) >> FPU_RC_SHIFT;
-    set_x86_rounding_mode(rnd_mode, &env->fp_status);
+    rnd_mode = (fpuc & FPU_RC_MASK) >> FPU_RC_SHIFT;
+    set_x86_rounding_mode(rnd_mode, fp_status);
 
-    switch ((env->fpuc >> 8) & 3) {
+    switch ((fpuc >> 8) & 3) {
         case 0:
             rnd_prec = floatx80_precision_s;
             break;
@@ -710,7 +711,11 @@ void update_fp_status(CPUX86State *env) {
             rnd_prec = floatx80_precision_x;
             break;
     }
-    set_floatx80_rounding_precision(rnd_prec, &env->fp_status);
+    set_floatx80_rounding_precision(rnd_prec, fp_status);
+}
+
+void update_fp_status(CPUX86State *env) {
+    cpu_x86_fpuc_to_float_status(env->fpuc, &env->fp_status);
 }
 
 void helper_fldcw(CPUX86State *env, uint32_t val) {
@@ -2649,6 +2654,13 @@ void helper_fxrstor(CPUX86State *env, target_ulong ptr) {
         raise_exception_ra(env, EXCP0D_GPF, ra);
     }
 
+#if defined(CONFIG_SYMBEX) && !defined(SYMBEX_LLVM_LIB)
+    /* S2E: the FPU registers can hold symbolic data, which only KLEE can load. */
+    if (g_sqi.mem.is_vmem_symbolic(ptr, sizeof(X86LegacyXSaveArea))) {
+        g_sqi.exec.switch_to_symbolic((void *) ra);
+    }
+#endif
+
     access_prepare(&ac, env, ptr, sizeof(X86LegacyXSaveArea), MMU_DATA_LOAD, ra);
     do_fxrstor(&ac, ptr);
 }
@@ -2911,26 +2923,30 @@ do_gpf:
 #define SSE_RC_MASK  (3 << SSE_RC_SHIFT)
 #define SSE_FZ       0x8000
 
-void update_mxcsr_status(CPUX86State *env) {
-    uint32_t mxcsr = env->mxcsr;
+/* S2E: see cpu_x86_fpuc_to_float_status(). */
+void cpu_x86_mxcsr_to_float_status(uint32_t mxcsr, float_status *sse_status) {
     int rnd_type;
 
     /* set rounding mode */
     rnd_type = (mxcsr & SSE_RC_MASK) >> SSE_RC_SHIFT;
-    set_x86_rounding_mode(rnd_type, &env->sse_status);
+    set_x86_rounding_mode(rnd_type, sse_status);
 
     /* Set exception flags.  */
     set_float_exception_flags(
         (mxcsr & FPUS_IE ? float_flag_invalid : 0) | (mxcsr & FPUS_DE ? float_flag_input_denormal_used : 0) |
             (mxcsr & FPUS_ZE ? float_flag_divbyzero : 0) | (mxcsr & FPUS_OE ? float_flag_overflow : 0) |
             (mxcsr & FPUS_UE ? float_flag_underflow : 0) | (mxcsr & FPUS_PE ? float_flag_inexact : 0),
-        &env->sse_status);
+        sse_status);
 
     /* set denormals are zero */
-    set_flush_inputs_to_zero((mxcsr & SSE_DAZ) ? 1 : 0, &env->sse_status);
+    set_flush_inputs_to_zero((mxcsr & SSE_DAZ) ? 1 : 0, sse_status);
 
     /* set flush to zero */
-    set_flush_to_zero((mxcsr & SSE_FZ) ? 1 : 0, &env->sse_status);
+    set_flush_to_zero((mxcsr & SSE_FZ) ? 1 : 0, sse_status);
+}
+
+void update_mxcsr_status(CPUX86State *env) {
+    cpu_x86_mxcsr_to_float_status(env->mxcsr, &env->sse_status);
 }
 
 void update_mxcsr_from_sse_status(CPUX86State *env) {

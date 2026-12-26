@@ -205,7 +205,7 @@ void VCPU::updateFloatStatus(uint32_t fpuc, uint32_t mxcsr) {
     RR_cpu(m_env, fp_status, fp_status);
     RR_cpu(m_env, sse_status, sse_status);
     cpu_x86_fpuc_to_float_status(fpuc, &fp_status);
-    cpu_x86_mxcsr_to_float_status(mxcsr, &sse_status, &fp_status);
+    cpu_x86_mxcsr_to_float_status(mxcsr, &sse_status);
     WR_cpu(m_env, fp_status, fp_status);
     WR_cpu(m_env, sse_status, sse_status);
 }
