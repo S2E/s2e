@@ -1894,6 +1894,42 @@ static inline void validate_seg(CPUX86State *env, X86Seg seg_reg, int cpl) {
     }
 }
 
+#if defined(CONFIG_SYMBEX_MP) && !defined(SYMBEX_LLVM_LIB)
+/*
+ * S2E: the flags that iret loads from the stack can be symbolic. When this file
+ * runs natively, the helper reads them as an expression and writes the
+ * arithmetic flags to cc_src without making them concrete.
+ */
+#define SE_SYMBOLIC_IRET
+
+static void *se_pop_symbolic(StackAccess *sa, void *mgr, int shift) {
+    void *ret;
+
+#ifdef TARGET_X86_64
+    if (shift == 2) {
+        ret = g_sqi.expr.read_mem_q(mgr, sa->sp);
+        sa->sp += 8;
+        return ret;
+    }
+#endif
+    ret = g_sqi.expr.read_mem_l(mgr, (uint32_t) (sa->ss_base + (sa->sp & sa->sp_mask)));
+    sa->sp += 4;
+    return ret;
+}
+
+/* The equivalent of cpu_load_eflags() for an expression. */
+static void se_load_symbolic_eflags(CPUX86State *env, void *mgr, void *eflags, int update_mask) {
+    void *flags = g_sqi.expr.andc(mgr, eflags, CFLAGS_MASK);
+
+    g_sqi.expr.write_cpu(flags, offsetof(CPUX86State, cc_src), sizeof(env->cc_src));
+    WR_cpu(env, cc_op, CC_OP_EFLAGS);
+    env->df = g_sqi.expr.to_constant(g_sqi.expr.andc(mgr, eflags, DF_MASK)) ? -1 : 1;
+    env->eflags = (env->eflags & ~update_mask) |
+                  g_sqi.expr.to_constant(g_sqi.expr.andc(mgr, eflags, MFLAGS_MASK & update_mask)) | 0x2;
+    g_sqi.expr.clear(mgr);
+}
+#endif
+
 /* protected mode iret */
 static inline void helper_ret_protected(CPUX86State *env, int shift, int is_iret, int addend, uintptr_t retaddr) {
     uint32_t new_cs, new_eflags, new_ss;
@@ -1902,6 +1938,10 @@ static inline void helper_ret_protected(CPUX86State *env, int shift, int is_iret
     int cpl, dpl, rpl, eflags_mask, iopl;
     target_ulong new_eip, new_esp;
     StackAccess sa;
+#ifdef SE_SYMBOLIC_IRET
+    void *mgr = NULL;
+    void *symb_eflags = NULL;
+#endif
 
     cpl = env->hflags & HF_CPL_MASK;
 
@@ -1925,7 +1965,12 @@ static inline void helper_ret_protected(CPUX86State *env, int shift, int is_iret
         new_eip = popq(&sa);
         new_cs = popq(&sa) & 0xffff;
         if (is_iret) {
+#ifdef SE_SYMBOLIC_IRET
+            mgr = g_sqi.expr.mgr();
+            symb_eflags = se_pop_symbolic(&sa, mgr, shift);
+#else
             new_eflags = popq(&sa);
+#endif
         }
     } else
 #endif
@@ -1935,7 +1980,13 @@ static inline void helper_ret_protected(CPUX86State *env, int shift, int is_iret
             new_eip = popl(&sa);
             new_cs = popl(&sa) & 0xffff;
             if (is_iret) {
+#ifdef SE_SYMBOLIC_IRET
+                mgr = g_sqi.expr.mgr();
+                symb_eflags = se_pop_symbolic(&sa, mgr, shift);
+                new_eflags = g_sqi.expr.to_constant(g_sqi.expr.andc(mgr, symb_eflags, VM_MASK));
+#else
                 new_eflags = popl(&sa);
+#endif
                 if (new_eflags & VM_MASK) {
                     goto return_to_vm86;
                 }
@@ -2070,7 +2121,19 @@ static inline void helper_ret_protected(CPUX86State *env, int shift, int is_iret
         if (shift == 0) {
             eflags_mask &= 0xffff;
         }
-        cpu_load_eflags(env, new_eflags, eflags_mask);
+#ifdef SE_SYMBOLIC_IRET
+        if (symb_eflags) {
+            se_load_symbolic_eflags(env, mgr, symb_eflags, eflags_mask);
+        } else
+#endif
+        {
+            cpu_load_eflags(env, new_eflags, eflags_mask);
+        }
+    }
+
+    /* S2E */
+    if (cpl != rpl) {
+        se_privilege_change(cpl, rpl);
     }
     return;
 
@@ -2083,8 +2146,12 @@ return_to_vm86:
     new_gs = popl(&sa);
 
     /* modify processor state */
-    cpu_load_eflags(env, new_eflags,
-                    TF_MASK | AC_MASK | ID_MASK | IF_MASK | IOPL_MASK | VM_MASK | NT_MASK | VIF_MASK | VIP_MASK);
+    eflags_mask = TF_MASK | AC_MASK | ID_MASK | IF_MASK | IOPL_MASK | VM_MASK | NT_MASK | VIF_MASK | VIP_MASK;
+#ifdef SE_SYMBOLIC_IRET
+    se_load_symbolic_eflags(env, mgr, symb_eflags, eflags_mask);
+#else
+    cpu_load_eflags(env, new_eflags, eflags_mask);
+#endif
     load_seg_vm(env, R_CS, new_cs & 0xffff);
     load_seg_vm(env, R_SS, new_ss & 0xffff);
     load_seg_vm(env, R_ES, new_es & 0xffff);
