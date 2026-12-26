@@ -218,8 +218,8 @@ void cpu_state_reset(CPUX86State *env) {
     memset(env->dr, 0, sizeof(env->dr));
     env->dr[6] = DR6_FIXED_1;
     env->dr[7] = DR7_FIXED_1;
-    cpu_breakpoint_remove_all(env, BP_CPU);
-    cpu_watchpoint_remove_all(env, BP_CPU);
+    cpu_breakpoint_remove_all(env_cpu(env), BP_CPU);
+    cpu_watchpoint_remove_all(env_cpu(env), BP_CPU);
 
     env->kvm_irq = -1;
 }
@@ -586,7 +586,36 @@ void cpu_x86_update_cr4(CPUX86State *env, uint32_t new_cr4) {
     env->cr[4] = new_cr4;
 }
 
-/* S2E: libcpu has one physical address space, which stq_phys() writes. */
+/* S2E: libcpu has one physical address space, which ldl_phys() and the similar
+   functions of exec.c access. */
+uint8_t x86_ldub_phys(CPUState *cs, hwaddr addr) {
+    return ldub_phys(addr);
+}
+
+uint32_t x86_lduw_phys(CPUState *cs, hwaddr addr) {
+    return lduw_phys(addr);
+}
+
+uint32_t x86_ldl_phys(CPUState *cs, hwaddr addr) {
+    return ldl_phys(addr);
+}
+
+uint64_t x86_ldq_phys(CPUState *cs, hwaddr addr) {
+    return ldq_phys(addr);
+}
+
+void x86_stb_phys(CPUState *cs, hwaddr addr, uint8_t val) {
+    stb_phys(addr, val);
+}
+
+void x86_stw_phys(CPUState *cs, hwaddr addr, uint32_t val) {
+    stw_phys(addr, val);
+}
+
+void x86_stl_phys(CPUState *cs, hwaddr addr, uint32_t val) {
+    stl_phys(addr, val);
+}
+
 void x86_stq_phys(CPUState *cs, hwaddr addr, uint64_t val) {
     stq_phys(addr, val);
 }
@@ -688,7 +717,7 @@ void hw_breakpoint_insert(CPUX86State *env, int index) {
     switch (hw_breakpoint_type(env->dr[7], index)) {
         case 0:
             if (hw_breakpoint_enabled(env->dr[7], index))
-                err = cpu_breakpoint_insert(env, env->dr[index], BP_CPU, &env->cpu_breakpoint[index]);
+                err = cpu_breakpoint_insert(env_cpu(env), env->dr[index], BP_CPU, &env->cpu_breakpoint[index]);
             break;
         case 1:
             type = BP_CPU | BP_MEM_WRITE;
@@ -700,7 +729,7 @@ void hw_breakpoint_insert(CPUX86State *env, int index) {
             type = BP_CPU | BP_MEM_ACCESS;
         insert_wp:
             if (hw_breakpoint_enabled(env->dr[7], index)) {
-                err = cpu_watchpoint_insert(env, env->dr[index], hw_breakpoint_len(env->dr[7], index), type,
+                err = cpu_watchpoint_insert(env_cpu(env), env->dr[index], hw_breakpoint_len(env->dr[7], index), type,
                                             &env->cpu_watchpoint[index]);
             }
             break;
@@ -714,11 +743,11 @@ void hw_breakpoint_remove(CPUX86State *env, int index) {
         return;
     switch (hw_breakpoint_type(env->dr[7], index)) {
         case 0:
-            cpu_breakpoint_remove_by_ref(env, env->cpu_breakpoint[index]);
+            cpu_breakpoint_remove_by_ref(env_cpu(env), env->cpu_breakpoint[index]);
             break;
         case 1:
         case 3:
-            cpu_watchpoint_remove_by_ref(env, env->cpu_watchpoint[index]);
+            cpu_watchpoint_remove_by_ref(env_cpu(env), env->cpu_watchpoint[index]);
             break;
         case 2:
             /* No support for I/O watchpoints yet */
@@ -733,8 +762,8 @@ void hw_breakpoint_remove(CPUX86State *env, int index) {
  * cpu_x86_arm_hw_breakpoints() compares but does not dereference.
  */
 void cpu_x86_free_hw_breakpoints(CPUX86State *env) {
-    cpu_breakpoint_remove_all(env, BP_CPU);
-    cpu_watchpoint_remove_all(env, BP_CPU);
+    cpu_breakpoint_remove_all(env_cpu(env), BP_CPU);
+    cpu_watchpoint_remove_all(env_cpu(env), BP_CPU);
 }
 
 /*
