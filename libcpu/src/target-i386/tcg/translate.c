@@ -1255,6 +1255,22 @@ static void do_gen_rep(DisasContext *s, MemOp ot, TCGv dshift, void (*fn)(DisasC
                      !(s->flags & (HF_TF_MASK | HF_INHIBIT_IRQ_MASK)));
     bool had_rf = s->flags & HF_RF_MASK;
 
+    SE_TR(set_tb_type, TB_REP);
+#ifdef CONFIG_SYMBEX
+    /*
+     * S2E: each iteration is a separate execution of the TB, so that plugins see
+     * every iteration and KLEE returns to the CPU loop between two of them.
+     */
+    can_loop = false;
+
+    /*
+     * S2E: the iterations after the first one run in a TB that has RF in its flags,
+     * for which jmp_opt is not set because gen_eob() must reset RF. This function
+     * resets RF itself, so its jumps can be chained.
+     */
+    s->jmp_opt = !(tb_cflags(s->base.tb) & CF_NO_GOTO_TB) && !(s->flags & (HF_TF_MASK | HF_INHIBIT_IRQ_MASK));
+#endif
+
     /*
      * Even if EFLAGS.RF was set on entry (such as if we're on the second or
      * later iteration and an exception or interrupt happened), force gen_eob()
