@@ -145,6 +145,10 @@ static void sm_state_init_32(X86CPU *cpu) {
 }
 
 void do_smm_enter(X86CPU *cpu) {
+    /* S2E: libcpu has no SMRAM. Without it, the state would be saved to normal guest
+       memory, and the CPU would run whatever is there. */
+    cpu_abort(CPU(cpu), "System management mode is not supported");
+
     CPUX86State *env = &cpu->env;
 
     qemu_log_mask(CPU_LOG_INT, "SMM: enter\n");
