@@ -30,7 +30,7 @@
 #include <cpu/types.h>
 #include <fpu/softfloat.h>
 #include <stdbool.h>
-#include "cpuid.h"
+#include <utils/bitmap.h>
 #include "defs.h"
 
 #include <cpu/i386/regs.h>
@@ -283,6 +283,12 @@ typedef struct CPUX86State {
     uint64_t pat;
 
     /* processor features (e.g. for CPUID insn) */
+    /* Minimum cpuid leaf 7 value */
+    uint32_t cpuid_level_func7;
+    /* Actual cpuid leaf 7 value */
+    uint32_t cpuid_min_level_func7;
+    /* Minimum level/xlevel/xlevel2, based on CPU model + features */
+    uint32_t cpuid_min_level, cpuid_min_xlevel, cpuid_min_xlevel2;
     /* Actual level/xlevel/xlevel2 value: */
     uint32_t cpuid_level, cpuid_xlevel, cpuid_xlevel2;
     uint32_t cpuid_vendor1;
@@ -292,12 +298,14 @@ typedef struct CPUX86State {
     FeatureWordArray features;
     uint32_t cpuid_model[12];
 
-    /* S2E: the APIC ID and the topology that cpu_x86_cpuid() reports. The
-       CPUID code of cpuid.c reads them from here. cpu_x86_init() and
-       qemu_init_vcpu() set them. */
-    uint32_t cpuid_apic_id;
-    int nr_cores;   /* number of cores within this CPU package */
-    int nr_threads; /* number of threads within this CPU */
+    /*
+     * Cache information for CPUID.  When legacy-cache=on, the cache data
+     * on each CPUID leaf will be different, because we keep compatibility
+     * with old QEMU versions.
+     */
+    CPUCaches cache_info;
+    bool enable_legacy_cpuid2_cache;
+    bool enable_legacy_vendor_cache;
 
     /* MTRRs */
     uint64_t mtrr_fixed[11];
@@ -323,6 +331,11 @@ typedef struct CPUX86State {
     uint64_t xcr0;
 
     TPRAccess tpr_access_type;
+
+    X86CPUTopoInfo topo_info;
+
+    /* Bitmap of available CPU topology levels for this CPU. */
+    DECLARE_BITMAP(avail_cpu_topo, CPU_TOPOLOGY_LEVEL__MAX);
 } CPUX86State;
 
 /* Requires the complete CPUX86State: defines ArchCPU and the CPU caches. */
@@ -361,24 +374,19 @@ void x86_stq_phys(CPUState *cs, hwaddr addr, uint64_t val);
 void do_cpu_init(CPUX86State *env);
 
 /// Creates the CPU and loads a CPU model into it.
-/// @param cpu_model the name of a built-in model of cpuid.c
-/// @param is64 nonzero to keep the SYSCALL and LM features of the model
+/// @param cpu_model the name of a built-in model of target-i386/cpu.c
 /// @return the CPU, or NULL if @p cpu_model is unknown
-CPUX86State *cpu_x86_init(const char *cpu_model, int is64);
+CPUX86State *cpu_x86_init(const char *cpu_model);
 
-/// Loads the CPUID fields of a CPU model into @p env. These fields must be
-/// zero before the call, because the function ORs the model name into
-/// cpuid_model and keeps the bits of cpuid_version outside the family, model
-/// and stepping.
-/// @param env the CPU, or a zero-initialized CPUX86State that only holds a model
-/// @param cpu_model the name of a built-in model of cpuid.c
-/// @param is64 nonzero to keep the SYSCALL and LM features of the model
+/// Loads the CPUID data of a CPU model into @p cpu.
+/// @param cpu a zero-initialized CPU
+/// @param cpu_model the name of a built-in model of target-i386/cpu.c
 /// @return 0, or -1 if @p cpu_model is unknown
-int cpu_x86_register(CPUX86State *env, const char *cpu_model, int is64);
+int cpu_x86_register(X86CPU *cpu, const char *cpu_model);
 
 void cpu_x86_cpuid(CPUX86State *env, uint32_t index, uint32_t count, uint32_t *eax, uint32_t *ebx, uint32_t *ecx,
                    uint32_t *edx);
-void cpu_clear_apic_feature(CPUX86State *env);
+
 int cpu_x86_exec(CPUX86State *s);
 
 static inline bool cpu_has_work(CPUX86State *env) {

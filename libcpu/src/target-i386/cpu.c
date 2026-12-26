@@ -17,45 +17,23 @@
  * License along with this library; if not, see <http://www.gnu.org/licenses/>.
  */
 
-#include "cpu.h"
-#include "exec/translation-block.h"
-#include "exec/watchpoint.h"
-#include "hvf/hvf-i386.h"
-#include "hw/core/qdev-properties.h"
-#include "hw/i386/topology.h"
-#include "kvm/kvm_i386.h"
-#include "kvm/tdx.h"
-#include "qapi/error.h"
-#include "qapi/qapi-visit-machine.h"
-#include "qemu/cutils.h"
-#include "qemu/error-report.h"
-#include "qemu/hw-version.h"
-#include "qemu/osdep.h"
-#include "qemu/qemu-print.h"
-#include "qemu/units.h"
-#include "sev.h"
-#include "standard-headers/asm-x86/kvm_para.h"
-#include "system/hvf.h"
-#include "system/mshv.h"
-#include "system/whpx.h"
-#include "tcg/helper-tcg.h"
-#include "whpx/whpx-i386.h"
-#ifndef CONFIG_USER_ONLY
-#include "confidential-guest.h"
-#include "hw/core/boards.h"
-#include "hw/i386/sgx-epc.h"
-#include "monitor/hmp.h"
-#include "qapi/qapi-commands-machine.h"
-#include "system/address-spaces.h"
-#include "system/reset.h"
-#endif
-#include "system/qtest.h"
-#include "tcg/tcg-cpu.h"
+#include <cpu/config-host.h>
+#include <cpu/config.h>
+#include <cpu/hw/i386/topology.h>
+#include <cpu/i386/cpu.h>
+#include <cpu/standard-headers/asm-x86/kvm_para.h>
+#include <stdio.h>
+#include <utils/bitops.h>
+#include <utils/osdep.h>
+#include <utils/units.h>
 
 #include "cpu-internal.h"
-#include "disas/capstone.h"
+#include "cpu.h"
 
-static void x86_cpu_realizefn(DeviceState *dev, Error **errp);
+/* S2E: the version in the names of upstream's own CPU models, see
+   include/qemu/hw-version.h. */
+#define QEMU_HW_VERSION "2.5+"
+
 static void x86_cpu_get_supported_cpuid(uint32_t func, uint32_t index, uint32_t *eax, uint32_t *ebx, uint32_t *ecx,
                                         uint32_t *edx);
 
@@ -1177,11 +1155,20 @@ CPUID_VME, CPUID_DTS, CPUID_SS, CPUID_TM, CPUID_PBE */
 #else
 #define CPUID_EXT_KERNEL_FEATURES 0
 #endif
-#define TCG_EXT_FEATURES                                                                                             \
-    (CPUID_EXT_SSE3 | CPUID_EXT_PCLMULQDQ | CPUID_EXT_MONITOR | CPUID_EXT_SSSE3 | CPUID_EXT_CX16 | CPUID_EXT_SSE41 | \
-     CPUID_EXT_SSE42 | CPUID_EXT_POPCNT | CPUID_EXT_XSAVE | /* CPUID_EXT_OSXSAVE is dynamic */                       \
-     CPUID_EXT_MOVBE | CPUID_EXT_AES | CPUID_EXT_HYPERVISOR | CPUID_EXT_RDRAND | CPUID_EXT_AVX | CPUID_EXT_F16C |    \
-     CPUID_EXT_FMA | CPUID_EXT_X2APIC | CPUID_EXT_KERNEL_FEATURES)
+/* S2E: the TCG_*_FEATURES masks are the ceiling for all CPU models. They leave
+   out the upstream features that libs2e cannot save and restore, or that libcpu
+   does not implement:
+   - XSAVE and the features that need it: AVX, F16C, FMA, AVX2, VAES, MPX, PKU
+     and PKS. libs2e only transfers the legacy area of the XSAVE state.
+   - X2APIC: the local APIC of libcpu has no x2APIC mode, see apic_msr_read().
+   - SMEP, SMAP and LA57, which are not tested in S2E.
+   - The optional SVM features. libs2e does not transfer the state of a nested
+     guest.
+   CPUID_EXT_S2E tells the guest that it runs in S2E. */
+#define TCG_EXT_FEATURES                                                                                              \
+    (CPUID_EXT_SSE3 | CPUID_EXT_PCLMULQDQ | CPUID_EXT_MONITOR | CPUID_EXT_SSSE3 | CPUID_EXT_CX16 | CPUID_EXT_SSE41 |  \
+     CPUID_EXT_SSE42 | CPUID_EXT_POPCNT | CPUID_EXT_MOVBE | CPUID_EXT_AES | CPUID_EXT_HYPERVISOR | CPUID_EXT_RDRAND | \
+     CPUID_EXT_S2E | CPUID_EXT_KERNEL_FEATURES)
 /* missing:
 CPUID_EXT_DTES64, CPUID_EXT_DSCPL, CPUID_EXT_VMX, CPUID_EXT_SMX,
 CPUID_EXT_EST, CPUID_EXT_TM2, CPUID_EXT_CID,
@@ -1238,7 +1225,7 @@ CPUID_EXT_TSC_DEADLINE_TIMER
 #else
 #define CPUID_SVM_KERNEL_FEATURES 0
 #endif
-#define TCG_SVM_FEATURES (CPUID_SVM_NPT | CPUID_SVM_VGIF | CPUID_SVM_SVME_ADDR_CHK | CPUID_SVM_KERNEL_FEATURES)
+#define TCG_SVM_FEATURES 0 /* S2E: see TCG_EXT_FEATURES */
 
 #define TCG_KVM_FEATURES 0
 
@@ -1247,10 +1234,11 @@ CPUID_EXT_TSC_DEADLINE_TIMER
 #else
 #define CPUID_7_0_EBX_KERNEL_FEATURES 0
 #endif
-#define TCG_7_0_EBX_FEATURES                                                                                           \
-    (CPUID_7_0_EBX_SMEP | CPUID_7_0_EBX_SMAP | CPUID_7_0_EBX_BMI1 | CPUID_7_0_EBX_BMI2 | CPUID_7_0_EBX_ADX |           \
-     CPUID_7_0_EBX_CLFLUSHOPT | CPUID_7_0_EBX_CLWB | CPUID_7_0_EBX_MPX | CPUID_7_0_EBX_FSGSBASE | CPUID_7_0_EBX_ERMS | \
-     CPUID_7_0_EBX_AVX2 | CPUID_7_0_EBX_RDSEED | CPUID_7_0_EBX_SHA_NI | CPUID_7_0_EBX_KERNEL_FEATURES)
+/* S2E: see TCG_EXT_FEATURES for the features that are left out */
+#define TCG_7_0_EBX_FEATURES                                                                                       \
+    (CPUID_7_0_EBX_BMI1 | CPUID_7_0_EBX_BMI2 | CPUID_7_0_EBX_ADX | CPUID_7_0_EBX_CLFLUSHOPT | CPUID_7_0_EBX_CLWB | \
+     CPUID_7_0_EBX_FSGSBASE | CPUID_7_0_EBX_ERMS | CPUID_7_0_EBX_RDSEED | CPUID_7_0_EBX_SHA_NI |                   \
+     CPUID_7_0_EBX_KERNEL_FEATURES)
 /* missing:
 CPUID_7_0_EBX_HLE
 CPUID_7_0_EBX_INVPCID, CPUID_7_0_EBX_RTM */
@@ -1260,9 +1248,8 @@ CPUID_7_0_EBX_INVPCID, CPUID_7_0_EBX_RTM */
 #else
 #define TCG_7_0_ECX_RDPID 0
 #endif
-#define TCG_7_0_ECX_FEATURES                                                       \
-    (CPUID_7_0_ECX_UMIP | CPUID_7_0_ECX_PKU | /* CPUID_7_0_ECX_OSPKE is dynamic */ \
-     CPUID_7_0_ECX_LA57 | CPUID_7_0_ECX_PKS | CPUID_7_0_ECX_VAES | TCG_7_0_ECX_RDPID)
+/* S2E: see TCG_EXT_FEATURES for the features that are left out */
+#define TCG_7_0_ECX_FEATURES (CPUID_7_0_ECX_UMIP | TCG_7_0_ECX_RDPID)
 
 #if defined CONFIG_USER_ONLY
 #define CPUID_7_0_EDX_KERNEL_FEATURES \
@@ -1278,7 +1265,7 @@ CPUID_7_0_EBX_INVPCID, CPUID_7_0_EBX_RTM */
 #define TCG_7_2_EDX_FEATURES 0
 #define TCG_APM_FEATURES     0
 #define TCG_6_EAX_FEATURES   CPUID_6_EAX_ARAT
-#define TCG_XSAVE_FEATURES   (CPUID_XSAVE_XSAVEOPT | CPUID_XSAVE_XGETBV1)
+#define TCG_XSAVE_FEATURES   0 /* S2E: see TCG_EXT_FEATURES */
 /* missing:
 CPUID_XSAVE_XSAVEC, CPUID_XSAVE_XSAVES */
 #define TCG_14_0_ECX_FEATURES     0
@@ -2189,8 +2176,8 @@ FeatureWordInfo feature_word_info[FEATURE_WORDS] = {
                     .ecx = 0,
                     .reg = R_EAX,
                 },
-            .tcg_features = XSTATE_FP_MASK | XSTATE_SSE_MASK | XSTATE_YMM_MASK | XSTATE_BNDREGS_MASK |
-                            XSTATE_BNDCSR_MASK | XSTATE_PKRU_MASK,
+            /* S2E: see TCG_EXT_FEATURES */
+            .tcg_features = 0,
             .migratable_flags = XSTATE_FP_MASK | XSTATE_SSE_MASK | XSTATE_YMM_MASK | XSTATE_BNDREGS_MASK |
                                 XSTATE_BNDCSR_MASK | XSTATE_OPMASK_MASK | XSTATE_ZMM_Hi256_MASK | XSTATE_Hi16_ZMM_MASK |
                                 XSTATE_PKRU_MASK | XSTATE_XTILE_CFG_MASK | XSTATE_XTILE_DATA_MASK | XSTATE_APX_MASK,
@@ -2942,11 +2929,9 @@ static FeatureDep feature_dependencies[] = {
 typedef struct X86RegisterInfo32 {
     /* Name of register */
     const char *name;
-    /* QAPI enum value register */
-    X86CPURegister32 qapi_enum;
 } X86RegisterInfo32;
 
-#define REGISTER(reg) [R_##reg] = {.name = #reg, .qapi_enum = X86_CPU_REGISTER32_##reg}
+#define REGISTER(reg) [R_##reg] = {.name = #reg}
 static const X86RegisterInfo32 x86_reg_info_32[CPU_NB_REGS32] = {
     REGISTER(EAX), REGISTER(ECX), REGISTER(EDX), REGISTER(EBX),
     REGISTER(ESP), REGISTER(EBP), REGISTER(ESI), REGISTER(EDI),
@@ -4213,6 +4198,34 @@ static const CPUCaches yongfeng_cache_info = {
  */
 
 static const X86CPUDefinition builtin_x86_defs[] = {
+    /* S2E: the model of the 64-bit builds of libs2e */
+    {
+        .name = "qemu64-s2e",
+        .level = 4,
+        .vendor = CPUID_VENDOR_AMD,
+        .family = 6,
+        .model = 2,
+        .stepping = 3,
+        .features[FEAT_1_EDX] = PPRO_FEATURES | CPUID_MTRR | CPUID_CLFLUSH | CPUID_MCA | CPUID_PSE36,
+        .features[FEAT_1_ECX] = CPUID_EXT_SSE3 | CPUID_EXT_CX16 | CPUID_EXT_POPCNT | CPUID_EXT_S2E,
+        .features[FEAT_8000_0001_EDX] = CPUID_EXT2_LM | CPUID_EXT2_SYSCALL | CPUID_EXT2_NX,
+        .features[FEAT_8000_0001_ECX] = CPUID_EXT3_LAHF_LM | CPUID_EXT3_SVM | CPUID_EXT3_ABM | CPUID_EXT3_SSE4A,
+        .xlevel = 0x8000000A,
+        .model_id = "QEMU Virtual CPU version " LIBCPU_VERSION,
+    },
+    /* S2E: the model of the 32-bit builds of libs2e */
+    {
+        .name = "qemu32-s2e",
+        .level = 4,
+        .vendor = CPUID_VENDOR_INTEL,
+        .family = 6,
+        .model = 3,
+        .stepping = 3,
+        .features[FEAT_1_EDX] = PPRO_FEATURES,
+        .features[FEAT_1_ECX] = CPUID_EXT_SSE3 | CPUID_EXT_POPCNT | CPUID_EXT_S2E,
+        .xlevel = 0x80000004,
+        .model_id = "QEMU Virtual CPU version " LIBCPU_VERSION,
+    },
     {
         .name = "qemu64",
         .level = 0xd,
@@ -6872,28 +6885,13 @@ static char *feature_word_description(FeatureWordInfo *f) {
     return NULL;
 }
 
-static bool x86_cpu_have_filtered_features(X86CPU *cpu) {
-    FeatureWord w;
-
-    for (w = 0; w < FEATURE_WORDS; w++) {
-        if (cpu->filtered_features[w]) {
-            return true;
-        }
-    }
-
-    return false;
-}
-
-void mark_unavailable_features(X86CPU *cpu, FeatureWord w, uint64_t mask, const char *verbose_prefix) {
+static void mark_unavailable_features(X86CPU *cpu, FeatureWord w, uint64_t mask, const char *verbose_prefix) {
     CPUX86State *env = &cpu->env;
     FeatureWordInfo *f = &feature_word_info[w];
     int i;
     g_autofree char *feat_word_str = feature_word_description(f);
 
-    if (!cpu->force_features) {
-        env->features[w] &= ~mask;
-    }
-    cpu->filtered_features[w] |= mask;
+    env->features[w] &= ~mask;
 
     if (!verbose_prefix) {
         return;
@@ -6901,25 +6899,14 @@ void mark_unavailable_features(X86CPU *cpu, FeatureWord w, uint64_t mask, const 
 
     for (i = 0; i < 64; ++i) {
         if ((1ULL << i) & mask) {
-            warn_report("%s: %s%s%s [bit %d]", verbose_prefix, feat_word_str, f->feat_names[i] ? "." : "",
-                        f->feat_names[i] ? f->feat_names[i] : "", i);
+            fprintf(stderr, "%s: %s%s%s [bit %d]\n", verbose_prefix, feat_word_str, f->feat_names[i] ? "." : "",
+                    f->feat_names[i] ? f->feat_names[i] : "", i);
         }
     }
 }
 
-static void x86_cpuid_version_set_family(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp) {
-    X86CPU *cpu = X86_CPU(obj);
+static void x86_cpuid_version_set_family(X86CPU *cpu, uint64_t value) {
     CPUX86State *env = &cpu->env;
-    const uint64_t max = 0xff + 0xf;
-    uint64_t value;
-
-    if (!visit_type_uint64(v, name, &value, errp)) {
-        return;
-    }
-    if (value > max) {
-        error_setg(errp, "parameter '%s' can be at most %" PRIu64, name ? name : "null", max);
-        return;
-    }
 
     env->cpuid_version &= ~0xff00f00;
     if (value > 0x0f) {
@@ -6929,52 +6916,25 @@ static void x86_cpuid_version_set_family(Object *obj, Visitor *v, const char *na
     }
 }
 
-static void x86_cpuid_version_set_model(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp) {
-    X86CPU *cpu = X86_CPU(obj);
+static void x86_cpuid_version_set_model(X86CPU *cpu, uint64_t value) {
     CPUX86State *env = &cpu->env;
-    const uint64_t max = 0xff;
-    uint64_t value;
-
-    if (!visit_type_uint64(v, name, &value, errp)) {
-        return;
-    }
-    if (value > max) {
-        error_setg(errp, "parameter '%s' can be at most %" PRIu64, name ? name : "null", max);
-        return;
-    }
 
     env->cpuid_version &= ~0xf00f0;
     env->cpuid_version |= ((value & 0xf) << 4) | ((value >> 4) << 16);
 }
 
-static void x86_cpuid_version_set_stepping(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp) {
-    X86CPU *cpu = X86_CPU(obj);
+static void x86_cpuid_version_set_stepping(X86CPU *cpu, uint64_t value) {
     CPUX86State *env = &cpu->env;
-    const uint64_t max = 0xf;
-    uint64_t value;
-
-    if (!visit_type_uint64(v, name, &value, errp)) {
-        return;
-    }
-    if (value > max) {
-        error_setg(errp, "parameter '%s' can be at most %" PRIu64, name ? name : "null", max);
-        return;
-    }
 
     env->cpuid_version &= ~0xf;
     env->cpuid_version |= value & 0xf;
 }
 
-static void x86_cpuid_set_vendor(Object *obj, const char *value, Error **errp) {
-    X86CPU *cpu = X86_CPU(obj);
+static void x86_cpuid_set_vendor(X86CPU *cpu, const char *value) {
     CPUX86State *env = &cpu->env;
     int i;
 
-    if (strlen(value) != CPUID_VENDOR_SZ) {
-        error_setg(errp, "value of property 'vendor' must consist of"
-                         " exactly " stringify(CPUID_VENDOR_SZ) " characters");
-        return;
-    }
+    assert(strlen(value) == CPUID_VENDOR_SZ);
 
     env->cpuid_vendor1 = 0;
     env->cpuid_vendor2 = 0;
@@ -6986,8 +6946,7 @@ static void x86_cpuid_set_vendor(Object *obj, const char *value, Error **errp) {
     }
 }
 
-static void x86_cpuid_set_model_id(Object *obj, const char *model_id, Error **errp) {
-    X86CPU *cpu = X86_CPU(obj);
+static void x86_cpuid_set_model_id(X86CPU *cpu, const char *model_id) {
     CPUX86State *env = &cpu->env;
     int c, len, i;
 
@@ -7006,44 +6965,10 @@ static void x86_cpuid_set_model_id(Object *obj, const char *model_id, Error **er
     }
 }
 
-uint64_t x86_cpu_get_supported_feature_word(X86CPU *cpu, FeatureWord w) {
+static uint64_t x86_cpu_get_supported_feature_word(X86CPU *cpu, FeatureWord w) {
     FeatureWordInfo *wi = &feature_word_info[w];
-    uint64_t r = 0;
+    uint64_t r = wi->tcg_features;
     uint64_t unavail = 0;
-
-    if (kvm_enabled()) {
-        switch (wi->type) {
-            case CPUID_FEATURE_WORD:
-                r = kvm_arch_get_supported_cpuid(kvm_state, wi->cpuid.eax, wi->cpuid.ecx, wi->cpuid.reg);
-                break;
-            case MSR_FEATURE_WORD:
-                r = kvm_arch_get_supported_msr_feature(kvm_state, wi->msr.index);
-                break;
-        }
-    } else if (hvf_enabled()) {
-        if (wi->type != CPUID_FEATURE_WORD) {
-            return 0;
-        }
-        r = hvf_get_supported_cpuid(wi->cpuid.eax, wi->cpuid.ecx, wi->cpuid.reg);
-    } else if (mshv_enabled()) {
-        if (wi->type != CPUID_FEATURE_WORD) {
-            return 0;
-        }
-        r = mshv_get_supported_cpuid(wi->cpuid.eax, wi->cpuid.ecx, wi->cpuid.reg);
-    } else if (whpx_enabled()) {
-        switch (wi->type) {
-            case CPUID_FEATURE_WORD:
-                r = whpx_get_supported_cpuid(wi->cpuid.eax, wi->cpuid.ecx, wi->cpuid.reg);
-                break;
-            case MSR_FEATURE_WORD:
-                r = whpx_get_supported_msr_feature(wi->msr.index);
-                break;
-        }
-    } else if (tcg_enabled() || qtest_enabled()) {
-        r = wi->tcg_features;
-    } else {
-        return ~0;
-    }
 
     switch (w) {
 #ifndef TARGET_X86_64
@@ -7053,7 +6978,7 @@ uint64_t x86_cpu_get_supported_feature_word(X86CPU *cpu, FeatureWord w) {
              * way for userspace to get out of its 32-bit jail, we can leave
              * the LM bit set.
              */
-            unavail = tcg_enabled() ? CPUID_EXT2_LM & ~CPUID_EXT2_KERNEL_FEATURES : CPUID_EXT2_LM;
+            unavail = CPUID_EXT2_LM & ~CPUID_EXT2_KERNEL_FEATURES;
             break;
 #endif
 
@@ -7064,99 +6989,46 @@ uint64_t x86_cpu_get_supported_feature_word(X86CPU *cpu, FeatureWord w) {
             }
             break;
 
-        case FEAT_7_0_EBX:
-#ifndef CONFIG_USER_ONLY
-            if (!check_sgx_support()) {
-                unavail = CPUID_7_0_EBX_SGX;
-            }
-#endif
-            break;
-        case FEAT_7_0_ECX:
-#ifndef CONFIG_USER_ONLY
-            if (!check_sgx_support()) {
-                unavail = CPUID_7_0_ECX_SGX_LC;
-            }
-#endif
-            break;
-
-        case FEAT_7_0_EDX:
-            /*
-             * Windows does not like ARCH_CAPABILITIES on AMD machines at all.
-             * Do not show the fake ARCH_CAPABILITIES MSR that KVM sets up,
-             * except if needed for migration.
-             *
-             * When arch_cap_always_on is removed, this tweak can move to
-             * kvm_arch_get_supported_cpuid.
-             */
-            if (cpu && IS_AMD_CPU(&cpu->env) && !cpu->arch_cap_always_on) {
-                unavail = CPUID_7_0_EDX_ARCH_CAPABILITIES;
-            }
-            break;
-
         default:
             break;
     }
 
     r &= ~unavail;
-    if (cpu && cpu->migratable) {
-        r &= x86_cpu_get_migratable_flags(cpu, w);
-    }
     return r;
 }
 
 static void x86_cpu_get_supported_cpuid(uint32_t func, uint32_t index, uint32_t *eax, uint32_t *ebx, uint32_t *ecx,
                                         uint32_t *edx) {
-    if (kvm_enabled()) {
-        *eax = kvm_arch_get_supported_cpuid(kvm_state, func, index, R_EAX);
-        *ebx = kvm_arch_get_supported_cpuid(kvm_state, func, index, R_EBX);
-        *ecx = kvm_arch_get_supported_cpuid(kvm_state, func, index, R_ECX);
-        *edx = kvm_arch_get_supported_cpuid(kvm_state, func, index, R_EDX);
-    } else if (hvf_enabled()) {
-        *eax = hvf_get_supported_cpuid(func, index, R_EAX);
-        *ebx = hvf_get_supported_cpuid(func, index, R_EBX);
-        *ecx = hvf_get_supported_cpuid(func, index, R_ECX);
-        *edx = hvf_get_supported_cpuid(func, index, R_EDX);
-    } else if (whpx_enabled()) {
-        *eax = whpx_get_supported_cpuid(func, index, R_EAX);
-        *ebx = whpx_get_supported_cpuid(func, index, R_EBX);
-        *ecx = whpx_get_supported_cpuid(func, index, R_ECX);
-        *edx = whpx_get_supported_cpuid(func, index, R_EDX);
-    } else {
-        *eax = 0;
-        *ebx = 0;
-        *ecx = 0;
-        *edx = 0;
-    }
+    *eax = 0;
+    *ebx = 0;
+    *ecx = 0;
+    *edx = 0;
 }
 
 /*
  * Load data from X86CPUDefinition into a X86CPU object.
+ * S2E: this loads version 1 of the model. The later versions need the QOM
+ * properties.
  * Only for builtin_x86_defs models initialized with x86_register_cpudef_types.
  */
-static void x86_cpu_load_model(X86CPU *cpu, const X86CPUModel *model) {
-    const X86CPUDefinition *def = model->cpudef;
+static void x86_cpu_load_model(X86CPU *cpu, const X86CPUDefinition *def) {
     CPUX86State *env = &cpu->env;
     FeatureWord w;
 
-    /*NOTE: any property set by this function should be returned by
-     * x86_cpu_static_props(), so static expansion of
-     * query-cpu-model-expansion is always complete.
-     */
-
     /* CPU models only set _minimum_ values for level/xlevel: */
-    object_property_set_uint(OBJECT(cpu), "min-level", def->level, &error_abort);
-    object_property_set_uint(OBJECT(cpu), "min-xlevel", def->xlevel, &error_abort);
+    env->cpuid_min_level = def->level;
+    env->cpuid_min_xlevel = def->xlevel;
 
-    object_property_set_int(OBJECT(cpu), "family", def->family, &error_abort);
-    object_property_set_int(OBJECT(cpu), "model", def->model, &error_abort);
-    object_property_set_int(OBJECT(cpu), "stepping", def->stepping, &error_abort);
-    object_property_set_str(OBJECT(cpu), "model-id", def->model_id, &error_abort);
+    x86_cpuid_version_set_family(cpu, def->family);
+    x86_cpuid_version_set_model(cpu, def->model);
+    x86_cpuid_version_set_stepping(cpu, def->stepping);
+    x86_cpuid_set_model_id(cpu, def->model_id);
     for (w = 0; w < FEATURE_WORDS; w++) {
         env->features[w] = def->features[w];
     }
 
     /* legacy-cache defaults to 'off' if CPU model provides cache info */
-    cpu->legacy_cache = !x86_cpu_get_versioned_cache_info(cpu, model);
+    cpu->legacy_cache = !def->cache_info;
 
     env->features[FEAT_1_ECX] |= CPUID_EXT_HYPERVISOR;
 
@@ -7168,33 +7040,14 @@ static void x86_cpu_load_model(X86CPU *cpu, const X86CPUModel *model) {
      * when doing cross vendor migration
      */
 
-    /*
-     * vendor property is set here but then overloaded with the
-     * host cpu vendor for KVM and HVF.
-     */
-    object_property_set_str(OBJECT(cpu), "vendor", def->vendor, &error_abort);
+    x86_cpuid_set_vendor(cpu, def->vendor);
 
-    if (def->avx10_version) {
-        object_property_set_uint(OBJECT(cpu), "avx10-version", def->avx10_version, &error_abort);
-    }
-
-    if (def->cpuid_0x1f) {
-        object_property_set_bool(OBJECT(cpu), "x-force-cpuid-0x1f", def->cpuid_0x1f, &error_abort);
-    }
-    x86_cpu_apply_version_props(cpu, model);
-
-    /*
-     * Properties in versioned CPU model are not user specified features.
-     * We can simply clear env->user_features here since it will be filled later
-     * in x86_cpu_expand_features() based on plus_features and minus_features.
-     */
-    memset(&env->user_features, 0, sizeof(env->user_features));
+    cpu->force_cpuid_0x1f = def->cpuid_0x1f;
 }
 
 void cpu_x86_cpuid(CPUX86State *env, uint32_t index, uint32_t count, uint32_t *eax, uint32_t *ebx, uint32_t *ecx,
                    uint32_t *edx) {
     X86CPU *cpu = env_archcpu(env);
-    CPUState *cs = env_cpu(env);
     uint32_t limit;
     uint32_t signature[3];
     X86CPUTopoInfo *topo_info = &env->topo_info;
@@ -7270,10 +7123,7 @@ void cpu_x86_cpuid(CPUX86State *env, uint32_t index, uint32_t count, uint32_t *e
                 caches = &env->cache_info;
             }
 
-            if (cpu->cache_info_passthrough) {
-                x86_cpu_get_cache_cpuid(index, 0, eax, ebx, ecx, edx);
-                break;
-            } else if (cpu->vendor_cpuid_only && IS_AMD_CPU(env)) {
+            if (cpu->vendor_cpuid_only && IS_AMD_CPU(env)) {
                 *eax = *ebx = *ecx = *edx = 0;
                 break;
             }
@@ -7290,25 +7140,7 @@ void cpu_x86_cpuid(CPUX86State *env, uint32_t index, uint32_t count, uint32_t *e
             }
 
             /* cache info: needed for Core compatibility */
-            if (cpu->cache_info_passthrough) {
-                x86_cpu_get_cache_cpuid(index, count, eax, ebx, ecx, edx);
-                /*
-                 * QEMU has its own number of cores/logical cpus,
-                 * set 24..14, 31..26 bit to configured values
-                 */
-                if (*eax & 31) {
-                    int host_vcpus_per_cache = 1 + ((*eax & 0x3FFC000) >> 14);
-
-                    *eax &= ~0xFC000000;
-                    *eax |= MIN(max_core_ids_in_package(topo_info), 63) << 26;
-                    if (host_vcpus_per_cache > threads_per_pkg) {
-                        *eax &= ~0x3FFC000;
-
-                        /* Share the cache at package level. */
-                        *eax |= MIN(max_thread_ids_for_cache(topo_info, CPU_TOPOLOGY_LEVEL_SOCKET), 4095) << 14;
-                    }
-                }
-            } else if (cpu->vendor_cpuid_only && IS_AMD_CPU(env)) {
+            if (cpu->vendor_cpuid_only && IS_AMD_CPU(env)) {
                 *eax = *ebx = *ecx = *edx = 0;
             } else {
                 *eax = 0;
@@ -7446,13 +7278,7 @@ void cpu_x86_cpuid(CPUX86State *env, uint32_t index, uint32_t count, uint32_t *e
                 *ecx = xsave_area_size(x86_cpu_xsave_xcr0_components(cpu), false);
                 *eax = env->features[FEAT_XSAVE_XCR0_LO];
                 *edx = env->features[FEAT_XSAVE_XCR0_HI];
-                /*
-                 * The initial value of xcr0 and ebx == 0, On host without kvm
-                 * commit 412a3c41(e.g., CentOS 6), the ebx's value always == 0
-                 * even through guest update xcr0, this will crash some legacy guest
-                 * (e.g., CentOS 6), So set ebx == ecx to workaround it.
-                 */
-                *ebx = kvm_enabled() ? *ecx : xsave_area_size(env->xcr0, false);
+                *ebx = xsave_area_size(env->xcr0, false);
             } else if (count == 1) {
                 uint64_t xstate = x86_cpu_xsave_xcr0_components(cpu) | x86_cpu_xsave_xss_components(cpu);
 
@@ -7470,87 +7296,14 @@ void cpu_x86_cpuid(CPUX86State *env, uint32_t index, uint32_t count, uint32_t *e
             break;
         }
         case 0x12:
-#ifndef CONFIG_USER_ONLY
-            if (!kvm_enabled() || !(env->features[FEAT_7_0_EBX] & CPUID_7_0_EBX_SGX)) {
-                *eax = *ebx = *ecx = *edx = 0;
-                break;
-            }
-
-            /*
-             * SGX sub-leafs CPUID.0x12.{0x2..N} enumerate EPC sections.  Retrieve
-             * the EPC properties, e.g. confidentiality and integrity, from the
-             * host's first EPC section, i.e. assume there is one EPC section or
-             * that all EPC sections have the same security properties.
-             */
-            if (count > 1) {
-                uint64_t epc_addr, epc_size;
-
-                if (sgx_epc_get_section(count - 2, &epc_addr, &epc_size)) {
-                    *eax = *ebx = *ecx = *edx = 0;
-                    break;
-                }
-                host_cpuid(index, 2, eax, ebx, ecx, edx);
-                *eax = (uint32_t) (epc_addr & 0xfffff000) | 0x1;
-                *ebx = (uint32_t) (epc_addr >> 32);
-                *ecx = (uint32_t) (epc_size & 0xfffff000) | (*ecx & 0xf);
-                *edx = (uint32_t) (epc_size >> 32);
-                break;
-            }
-
-            /*
-             * SGX sub-leafs CPUID.0x12.{0x0,0x1} are heavily dependent on hardware
-             * and KVM, i.e. QEMU cannot emulate features to override what KVM
-             * supports.  Features can be further restricted by userspace, but not
-             * made more permissive.
-             */
-            x86_cpu_get_supported_cpuid(0x12, count, eax, ebx, ecx, edx);
-
-            if (count == 0) {
-                *eax &= env->features[FEAT_SGX_12_0_EAX];
-                *ebx &= env->features[FEAT_SGX_12_0_EBX];
-            } else {
-                *eax &= env->features[FEAT_SGX_12_1_EAX];
-                *ebx &= 0; /* ebx reserve */
-                *ecx &= env->features[FEAT_XSAVE_XCR0_LO];
-                *edx &= env->features[FEAT_XSAVE_XCR0_HI];
-
-                /* FP and SSE are always allowed regardless of XSAVE/XCR0. */
-                *ecx |= XSTATE_FP_MASK | XSTATE_SSE_MASK;
-
-                /* Access to PROVISIONKEY requires additional credentials. */
-                if ((*eax & (1U << 4)) && !kvm_enable_sgx_provisioning(cs->kvm_state)) {
-                    *eax &= ~(1U << 4);
-                }
-            }
-#endif
+            /* S2E: no SGX */
+            *eax = *ebx = *ecx = *edx = 0;
             break;
-        case 0x14: {
+        case 0x14:
             /* Intel Processor Trace Enumeration */
-            *eax = 0;
-            *ebx = 0;
-            *ecx = 0;
-            *edx = 0;
-            if (!(env->features[FEAT_7_0_EBX] & CPUID_7_0_EBX_INTEL_PT) || !kvm_enabled()) {
-                break;
-            }
-
-            /*
-             * If these are changed, they should stay in sync with
-             * x86_cpu_filter_features().
-             */
-            if (count == 0) {
-                *eax = INTEL_PT_MAX_SUBLEAF;
-                *ebx = INTEL_PT_MINIMAL_EBX;
-                *ecx = INTEL_PT_MINIMAL_ECX;
-                if (env->features[FEAT_14_0_ECX] & CPUID_14_0_ECX_LIP) {
-                    *ecx |= CPUID_14_0_ECX_LIP;
-                }
-            } else if (count == 1) {
-                *eax = INTEL_PT_MTC_BITMAP | INTEL_PT_ADDR_RANGES_NUM;
-                *ebx = INTEL_PT_PSB_BITMAP | INTEL_PT_CYCLE_BITMAP;
-            }
+            /* S2E: no processor trace */
+            *eax = *ebx = *ecx = *edx = 0;
             break;
-        }
         case 0x1C: /* Last Branch Records Information Leaf */
             *eax = 0;
             *ebx = 0;
@@ -7612,23 +7365,10 @@ void cpu_x86_cpuid(CPUX86State *env, uint32_t index, uint32_t count, uint32_t *e
 
             encode_topo_cpuid1f(env, count, topo_info, eax, ebx, ecx, edx);
             break;
-        case 0x24: {
-            *eax = 0;
-            *ebx = 0;
-            *ecx = 0;
-            *edx = 0;
-
-            if (!(env->features[FEAT_7_1_EDX] & CPUID_7_1_EDX_AVX10)) {
-                break;
-            }
-            if (count == 0) {
-                *eax = env->avx10_max_subleaf;
-                *ebx = env->features[FEAT_24_0_EBX] | env->avx10_version;
-            } else if (count == 1) {
-                *ecx = env->features[FEAT_24_1_ECX];
-            }
+        case 0x24:
+            /* S2E: no AVX10 */
+            *eax = *ebx = *ecx = *edx = 0;
             break;
-        }
         case 0x29:
             *eax = 0;
             *ebx = 0;
@@ -7639,10 +7379,6 @@ void cpu_x86_cpuid(CPUX86State *env, uint32_t index, uint32_t count, uint32_t *e
             }
             break;
         case 0x40000000:
-            /*
-             * CPUID code in kvm_arch_init_vcpu() ignores stuff
-             * set here, but we restrict to TCG none the less.
-             */
             if (tcg_enabled() && cpu->expose_tcg) {
                 memcpy(signature, "TCGTCGTCGTCG", 12);
                 *eax = 0x40000001;
@@ -7701,11 +7437,6 @@ void cpu_x86_cpuid(CPUX86State *env, uint32_t index, uint32_t count, uint32_t *e
                 caches = &env->cache_info;
             }
 
-            if (cpu->cache_info_passthrough) {
-                x86_cpu_get_cache_cpuid(index, 0, eax, ebx, ecx, edx);
-                break;
-            }
-
             if (cpu->vendor_cpuid_only_v2 && IS_INTEL_CPU(env)) {
                 *eax = *ebx = *ecx = *edx = 0;
                 break;
@@ -7726,11 +7457,6 @@ void cpu_x86_cpuid(CPUX86State *env, uint32_t index, uint32_t count, uint32_t *e
                 caches = &legacy_amd_cache_info;
             } else {
                 caches = &env->cache_info;
-            }
-
-            if (cpu->cache_info_passthrough) {
-                x86_cpu_get_cache_cpuid(index, 0, eax, ebx, ecx, edx);
-                break;
             }
 
             if (cpu->vendor_cpuid_only_v2 && (IS_INTEL_CPU(env) || IS_ZHAOXIN_CPU(env))) {
@@ -7804,10 +7530,6 @@ void cpu_x86_cpuid(CPUX86State *env, uint32_t index, uint32_t count, uint32_t *e
             break;
         case 0x8000001D:
             *eax = 0;
-            if (cpu->cache_info_passthrough) {
-                x86_cpu_get_cache_cpuid(index, count, eax, ebx, ecx, edx);
-                break;
-            }
             switch (count) {
                 case 0: /* L1 dcache info */
                     encode_cache_cpuid8000001d(env->cache_info.l1d_cache, topo_info, eax, ebx, ecx, edx);
@@ -7841,13 +7563,7 @@ void cpu_x86_cpuid(CPUX86State *env, uint32_t index, uint32_t count, uint32_t *e
             break;
         case 0x8000001F:
             *eax = *ebx = *ecx = *edx = 0;
-            if (sev_enabled()) {
-                *eax = 0x2;
-                *eax |= sev_es_enabled() ? 0x8 : 0;
-                *eax |= sev_snp_enabled() ? 0x10 : 0;
-                *ebx = sev_get_cbit_position() & 0x3f;             /* EBX[5:0] */
-                *ebx |= (sev_get_reduced_phys_bits() & 0x3f) << 6; /* EBX[11:6] */
-            }
+            /* S2E: no SEV */
             break;
         case 0x80000021:
             *eax = *ebx = *ecx = *edx = 0;
@@ -7858,11 +7574,7 @@ void cpu_x86_cpuid(CPUX86State *env, uint32_t index, uint32_t count, uint32_t *e
         case 0x80000022:
             *eax = *ebx = *ecx = *edx = 0;
             /* AMD Extended Performance Monitoring and Debug */
-            if (kvm_enabled() && cpu->enable_pmu &&
-                (env->features[FEAT_8000_0022_EAX] & CPUID_8000_0022_EAX_PERFMON_V2)) {
-                *eax |= CPUID_8000_0022_EAX_PERFMON_V2;
-                *ebx |= kvm_arch_get_supported_cpuid(cs->kvm_state, index, count, R_EBX) & 0xf;
-            }
+            /* S2E: no PMU */
             break;
         case 0xC0000000:
             *eax = env->cpuid_xlevel2;
@@ -7931,89 +7643,10 @@ static void x86_cpu_adjust_feat_level(X86CPU *cpu, FeatureWord w) {
     }
 }
 
-/***** Steps involved on loading and filtering CPUID data
- *
- * When initializing and realizing a CPU object, the steps
- * involved in setting up CPUID data are:
- *
- * 1) Loading CPU model definition (X86CPUDefinition). This is
- *    implemented by x86_cpu_load_model() and should be completely
- *    transparent, as it is done automatically by instance_init.
- *    No code should need to look at X86CPUDefinition structs
- *    outside instance_init.
- *
- * 2) CPU expansion. This is done by realize before CPUID
- *    filtering, and will make sure host/accelerator data is
- *    loaded for CPU models that depend on host capabilities
- *    (e.g. "host"). Done by x86_cpu_expand_features().
- *
- * 3) CPUID filtering. This initializes extra data related to
- *    CPUID, and checks if the host supports all capabilities
- *    required by the CPU. Runnability of a CPU model is
- *    determined at this step. Done by x86_cpu_filter_features().
- *
- * Some operations don't require all steps to be performed.
- * More precisely:
- *
- * - CPU instance creation (instance_init) will run only CPU
- *   model loading. CPU expansion can't run at instance_init-time
- *   because host/accelerator data may be not available yet.
- * - CPU realization will perform both CPU model expansion and CPUID
- *   filtering, and return an error in case one of them fails.
- * - query-cpu-definitions needs to run all 3 steps. It needs
- *   to run CPUID filtering, as the 'unavailable-features'
- *   field is set based on the filtering results.
- * - The query-cpu-model-expansion QMP command only needs to run
- *   CPU model loading and CPU expansion. It should not filter
- *   any CPUID data based on host capabilities.
- */
-
-/* Expand CPU configuration data, based on configured features
- * and host/accelerator capabilities when appropriate.
- */
-void x86_cpu_expand_features(X86CPU *cpu, Error **errp) {
-    X86CPUClass *xcc = X86_CPU_GET_CLASS(cpu);
+/* Expand CPU configuration data, based on configured features */
+static void x86_cpu_expand_features(X86CPU *cpu) {
     CPUX86State *env = &cpu->env;
-    FeatureWord w;
     int i;
-    GList *l;
-
-    for (l = plus_features; l; l = l->next) {
-        const char *prop = l->data;
-        if (!object_property_set_bool(OBJECT(cpu), prop, true, errp)) {
-            return;
-        }
-    }
-
-    for (l = minus_features; l; l = l->next) {
-        const char *prop = l->data;
-        if (!object_property_set_bool(OBJECT(cpu), prop, false, errp)) {
-            return;
-        }
-    }
-
-    /* TODO: Now xcc->max_features doesn't overwrite features
-     * set using QOM properties, and we can convert
-     * plus_features & minus_features to global properties
-     * inside x86_cpu_parse_featurestr() too.
-     */
-    if (xcc->max_features) {
-        for (w = 0; w < FEATURE_WORDS; w++) {
-            /* Override only features that weren't set explicitly
-             * by the user.
-             */
-            env->features[w] |= x86_cpu_get_supported_feature_word(cpu, w) & ~env->user_features[w] &
-                                ~feature_word_info[w].no_autoenable_flags;
-        }
-
-        if ((env->features[FEAT_7_1_EDX] & CPUID_7_1_EDX_AVX10) && !env->avx10_version) {
-            uint8_t version = x86_cpu_get_host_avx10_version();
-
-            if (!object_property_set_uint(OBJECT(cpu), "avx10-version", version, errp)) {
-                return;
-            }
-        }
-    }
 
     if (x86_threads_per_pkg(&env->topo_info) > 1) {
         env->features[FEAT_1_EDX] |= CPUID_HT;
@@ -8030,8 +7663,7 @@ void x86_cpu_expand_features(X86CPU *cpu, Error **errp) {
     }
 
     if (!cpu->enable_pmu) {
-        /* PDCM is fixed1 bit for TDX */
-        if (!cpu->pdcm_on_even_without_pmu && !is_tdx_vm()) {
+        if (!cpu->pdcm_on_even_without_pmu) {
             env->features[FEAT_1_ECX] &= ~CPUID_EXT_PDCM;
         }
 
@@ -8043,17 +7675,11 @@ void x86_cpu_expand_features(X86CPU *cpu, Error **errp) {
         if (!(env->features[d->from.index] & d->from.mask)) {
             uint64_t unavailable_features = env->features[d->to.index] & d->to.mask;
 
-            /* Not an error unless the dependent feature was added explicitly.  */
-            mark_unavailable_features(cpu, d->to.index, unavailable_features & env->user_features[d->to.index],
-                                      "This feature depends on other features that were not requested");
-
             env->features[d->to.index] &= ~unavailable_features;
         }
     }
 
-    if (!kvm_enabled() || !cpu->expose_kvm) {
-        env->features[FEAT_KVM] = 0;
-    }
+    env->features[FEAT_KVM] = 0;
 
     /*
      * Since Intel MPX had been previously deprecated, APX re-purposes the
@@ -8071,7 +7697,8 @@ void x86_cpu_expand_features(X86CPU *cpu, Error **errp) {
         mark_unavailable_features(cpu, FEAT_7_1_EDX, CPUID_7_1_EDX_APXF, "this feature conflicts with MPX");
     }
 
-    x86_cpu_enable_xsave_components(cpu);
+    /* S2E: upstream computes the XSAVE components here. There are none, because
+       TCG_EXT_FEATURES has no XSAVE. */
 
     /* CPUID[EAX=7,ECX=0].EBX always increased level automatically: */
     x86_cpu_adjust_feat_level(cpu, FEAT_7_0_EBX);
@@ -8122,11 +7749,6 @@ void x86_cpu_expand_features(X86CPU *cpu, Error **errp) {
         x86_cpu_adjust_level(cpu, &env->cpuid_min_xlevel, 0x8000000A);
     }
 
-    /* SEV requires CPUID[0x8000001F] */
-    if (sev_enabled()) {
-        x86_cpu_adjust_level(cpu, &env->cpuid_min_xlevel, 0x8000001F);
-    }
-
     if (env->features[FEAT_8000_0021_EAX]) {
         x86_cpu_adjust_level(cpu, &env->cpuid_min_xlevel, 0x80000021);
     }
@@ -8149,181 +7771,76 @@ void x86_cpu_expand_features(X86CPU *cpu, Error **errp) {
     if (env->cpuid_xlevel2 == UINT32_MAX) {
         env->cpuid_xlevel2 = env->cpuid_min_xlevel2;
     }
-
-    if (kvm_enabled() && !kvm_hyperv_expand_features(cpu, errp)) {
-        return;
-    }
 }
 
 /*
  * Finishes initialization of CPUID data, filters CPU feature
- * words based on host availability of each feature.
- *
- * Returns: true if any flag is not supported by the host, false otherwise.
+ * words based on what TCG supports.
  */
-static bool x86_cpu_filter_features(X86CPU *cpu, bool verbose) {
+static void x86_cpu_filter_features(X86CPU *cpu) {
     CPUX86State *env = &cpu->env;
     FeatureWord w;
-    const char *prefix = NULL;
-    bool have_filtered_features;
-
-    uint32_t eax_0, ebx_0, ecx_0, edx_0;
-    uint32_t eax_1, ebx_1, ecx_1, edx_1;
-
-    if (verbose) {
-        prefix = accel_uses_host_cpuid() ? "host doesn't support requested feature"
-                                         : "TCG doesn't support requested feature";
-    }
 
     for (w = 0; w < FEATURE_WORDS; w++) {
         uint64_t host_feat = x86_cpu_get_supported_feature_word(NULL, w);
         uint64_t requested_features = env->features[w];
         uint64_t unavailable_features = requested_features & ~host_feat;
-        mark_unavailable_features(cpu, w, unavailable_features, prefix);
+        mark_unavailable_features(cpu, w, unavailable_features, "TCG doesn't support requested feature");
     }
-
-    /*
-     * Check that KVM actually allows the processor tracing features that
-     * are advertised by cpu_x86_cpuid().  Keep these two in sync.
-     */
-    if ((env->features[FEAT_7_0_EBX] & CPUID_7_0_EBX_INTEL_PT) && kvm_enabled()) {
-        x86_cpu_get_supported_cpuid(0x14, 0, &eax_0, &ebx_0, &ecx_0, &edx_0);
-        x86_cpu_get_supported_cpuid(0x14, 1, &eax_1, &ebx_1, &ecx_1, &edx_1);
-
-        if (!eax_0 || ((ebx_0 & INTEL_PT_MINIMAL_EBX) != INTEL_PT_MINIMAL_EBX) ||
-            ((ecx_0 & INTEL_PT_MINIMAL_ECX) != INTEL_PT_MINIMAL_ECX) ||
-            ((eax_1 & INTEL_PT_MTC_BITMAP) != INTEL_PT_MTC_BITMAP) ||
-            ((eax_1 & INTEL_PT_ADDR_RANGES_NUM_MASK) < INTEL_PT_ADDR_RANGES_NUM) ||
-            ((ebx_1 & (INTEL_PT_PSB_BITMAP | INTEL_PT_CYCLE_BITMAP)) !=
-             (INTEL_PT_PSB_BITMAP | INTEL_PT_CYCLE_BITMAP)) ||
-            ((ecx_0 & CPUID_14_0_ECX_LIP) != (env->features[FEAT_14_0_ECX] & CPUID_14_0_ECX_LIP))) {
-            /*
-             * Processor Trace capabilities aren't configurable, so if the
-             * host can't emulate the capabilities we report on
-             * cpu_x86_cpuid(), intel-pt can't be enabled on the current host.
-             */
-            mark_unavailable_features(cpu, FEAT_7_0_EBX, CPUID_7_0_EBX_INTEL_PT, prefix);
-        }
-    }
-
-    have_filtered_features = x86_cpu_have_filtered_features(cpu);
-
-    if (env->features[FEAT_7_1_EDX] & CPUID_7_1_EDX_AVX10) {
-        uint8_t version = x86_cpu_get_host_avx10_version();
-
-        if (version < env->avx10_version) {
-            /*
-             * With x-force-features=on, CPUID_7_1_EDX_AVX10 will not be masked
-             * off, so there's no need to zero avx10 version.
-             */
-            if (!cpu->force_features) {
-                if (prefix) {
-                    warn_report("%s: avx10.%d. Adjust to avx10.%d", prefix, env->avx10_version, version);
-                }
-                /*
-                 * Discrete feature bits have been checked and filtered based
-                 * on host support. So it's safe to change version without
-                 * reverting other feature bits.
-                 */
-                env->avx10_version = version;
-            } else {
-                if (prefix) {
-                    warn_report("%s: avx10.%d.", prefix, env->avx10_version);
-                }
-            }
-            have_filtered_features = true;
-        }
-    } else if (env->avx10_version) {
-        if (prefix) {
-            warn_report("%s: avx10.%d.", prefix, env->avx10_version);
-        }
-        have_filtered_features = true;
-    }
-
-    return have_filtered_features;
 }
 
-static void x86_cpu_realizefn(DeviceState *dev, Error **errp) {
-    CPUState *cs = CPU(dev);
-    X86CPU *cpu = X86_CPU(dev);
-    X86CPUClass *xcc = X86_CPU_GET_CLASS(dev);
+static void x86_cpu_init_default_topo(X86CPU *cpu) {
     CPUX86State *env = &cpu->env;
-    Error *local_err = NULL;
-    unsigned requested_lbr_fmt;
 
-#if defined(CONFIG_TCG) && !defined(CONFIG_USER_ONLY)
-    /* Use pc-relative instructions in system-mode */
-    tcg_cflags_set(cs, CF_PCREL);
-#endif
+    env->topo_info = (X86CPUTopoInfo) {1, 1, 1, 1};
 
-    /*
-     * x-vendor-cpuid-only and v2 should be initernal only. But
-     * QEMU doesn't support "internal" property.
-     */
-    if (!cpu->vendor_cpuid_only && cpu->vendor_cpuid_only_v2) {
-        error_setg(errp, "x-vendor-cpuid-only-v2 property "
-                         "depends on x-vendor-cpuid-only");
-        return;
-    }
+    /* thread, core and socket levels are set by default. */
+    set_bit(CPU_TOPOLOGY_LEVEL_THREAD, env->avail_cpu_topo);
+    set_bit(CPU_TOPOLOGY_LEVEL_CORE, env->avail_cpu_topo);
+    set_bit(CPU_TOPOLOGY_LEVEL_SOCKET, env->avail_cpu_topo);
+}
 
-    if (cpu->apic_id == UNASSIGNED_APIC_ID) {
-        error_setg(errp, "apic-id property was not initialized properly");
-        return;
-    }
+/* S2E: the default values of upstream's CPU properties, see
+   x86_cpu_properties[] in target/i386/cpu.c. The others are zero. */
+static void x86_cpu_init_properties(X86CPU *cpu) {
+    CPUX86State *env = &cpu->env;
 
-    /*
-     * Process Hyper-V enlightenments.
-     * Note: this currently has to happen before the expansion of CPU features.
-     */
-    x86_cpu_hyperv_realize(cpu);
+    env->cpuid_level_func7 = UINT32_MAX;
+    env->cpuid_level = UINT32_MAX;
+    env->cpuid_xlevel = UINT32_MAX;
+    env->cpuid_xlevel2 = UINT32_MAX;
+    cpu->expose_tcg = true;
+    cpu->enable_l3_cache = true;
+    cpu->l1_cache_per_core = true;
+    cpu->consistent_cache = true;
+    cpu->enable_cpuid_0xb = true;
+    cpu->vendor_cpuid_only = true;
+    cpu->vendor_cpuid_only_v2 = true;
+    cpu->amd_topoext_features_only = true;
+}
 
-    x86_cpu_expand_features(cpu, &local_err);
-    if (local_err) {
-        goto out;
-    }
+/* S2E: the parts of upstream's x86_cpu_initfn() and x86_cpu_realizefn() that
+   set the CPUID data. */
+int cpu_x86_register(X86CPU *cpu, const char *cpu_model) {
+    CPUX86State *env = &cpu->env;
+    const X86CPUDefinition *def = NULL;
 
-    /*
-     * Override env->features[FEAT_PERF_CAPABILITIES].LBR_FMT
-     * with user-provided setting.
-     */
-    if (cpu->lbr_fmt != ~PERF_CAP_LBR_FMT) {
-        if ((cpu->lbr_fmt & PERF_CAP_LBR_FMT) != cpu->lbr_fmt) {
-            error_setg(errp, "invalid lbr-fmt");
-            return;
-        }
-        env->features[FEAT_PERF_CAPABILITIES] &= ~PERF_CAP_LBR_FMT;
-        env->features[FEAT_PERF_CAPABILITIES] |= cpu->lbr_fmt;
-    }
-
-    /*
-     * vPMU LBR is supported when 1) KVM is enabled 2) Option pmu=on and
-     * 3)vPMU LBR format matches that of host setting.
-     */
-    requested_lbr_fmt = env->features[FEAT_PERF_CAPABILITIES] & PERF_CAP_LBR_FMT;
-    if (requested_lbr_fmt && kvm_enabled()) {
-        uint64_t host_perf_cap = x86_cpu_get_supported_feature_word(NULL, FEAT_PERF_CAPABILITIES);
-        unsigned host_lbr_fmt = host_perf_cap & PERF_CAP_LBR_FMT;
-
-        if (!cpu->enable_pmu) {
-            error_setg(errp, "vPMU: LBR is unsupported without pmu=on");
-            return;
-        }
-        if (requested_lbr_fmt != host_lbr_fmt) {
-            error_setg(errp,
-                       "vPMU: the lbr-fmt value (0x%x) does not match "
-                       "the host value (0x%x).",
-                       requested_lbr_fmt, host_lbr_fmt);
-            return;
+    for (int i = 0; i < ARRAY_SIZE(builtin_x86_defs); i++) {
+        if (!strcmp(builtin_x86_defs[i].name, cpu_model)) {
+            def = &builtin_x86_defs[i];
+            break;
         }
     }
 
-    if (x86_cpu_filter_features(cpu, cpu->check_cpuid || cpu->enforce_cpuid)) {
-        if (cpu->enforce_cpuid) {
-            error_setg(&local_err, accel_uses_host_cpuid() ? "Host doesn't support requested features"
-                                                           : "TCG doesn't support requested features");
-            goto out;
-        }
+    if (!def) {
+        return -1;
     }
+
+    x86_cpu_init_properties(cpu);
+    x86_cpu_init_default_topo(cpu);
+    x86_cpu_load_model(cpu, def);
+    x86_cpu_expand_features(cpu);
+    x86_cpu_filter_features(cpu);
 
     /* On AMD CPUs, some CPUID[8000_0001].EDX bits must match the bits on
      * CPUID[1].EDX.
@@ -8333,135 +7850,30 @@ static void x86_cpu_realizefn(DeviceState *dev, Error **errp) {
         env->features[FEAT_8000_0001_EDX] |= (env->features[FEAT_1_EDX] & CPUID_EXT2_AMD_ALIASES);
     }
 
-    x86_cpu_set_sgxlepubkeyhash(env);
-
-    /*
-     * note: the call to the framework needs to happen after feature expansion,
-     * but before the checks/modifications to ucode_rev, mwait, phys_bits.
-     * These may be set by the accel-specific code,
-     * and the results are subsequently checked / assumed in this function.
-     */
-    cpu_exec_realizefn(cs, &local_err);
-    if (local_err != NULL) {
-        error_propagate(errp, local_err);
-        return;
-    }
-
-    if (xcc->host_cpuid_required && !accel_uses_host_cpuid()) {
-        g_autofree char *name = x86_cpu_class_get_model_name(xcc);
-        error_setg(&local_err, "CPU model '%s' requires KVM or HVF", name);
-        goto out;
-    }
-
-    if (cpu->guest_phys_bits == -1) {
-        /*
-         * If it was not set by the user, or by the accelerator via
-         * cpu_exec_realizefn, clear.
-         */
-        cpu->guest_phys_bits = 0;
-    }
-
-    if (cpu->ucode_rev == 0) {
-        /*
-         * The default is the same as KVM's. Note that this check
-         * needs to happen after the evenual setting of ucode_rev in
-         * accel-specific code in cpu_exec_realizefn.
-         */
-        if (IS_AMD_CPU(env)) {
-            cpu->ucode_rev = 0x01000065;
-        } else {
-            cpu->ucode_rev = 0x100000000ULL;
-        }
+    /* The default is the same as KVM's. */
+    if (IS_AMD_CPU(env)) {
+        cpu->ucode_rev = 0x01000065;
+    } else {
+        cpu->ucode_rev = 0x100000000ULL;
     }
 
     /*
      * mwait extended info: needed for Core compatibility
      * We always wake on interrupt even if host does not have the capability.
-     *
-     * requires the accel-specific code in cpu_exec_realizefn to
-     * have already acquired the CPUID data into cpu->mwait.
      */
     cpu->mwait.ecx |= CPUID_MWAIT_EMX | CPUID_MWAIT_IBE;
 
-    /*
-     * Most Intel and certain AMD CPUs support hyperthreading. Even though QEMU
-     * fixes this issue by adjusting CPUID_0000_0001_EBX and CPUID_8000_0008_ECX
-     * based on inputs (sockets,cores,threads), it is still better to give
-     * users a warning.
-     */
-    if (IS_AMD_CPU(env) && !(env->features[FEAT_8000_0001_ECX] & CPUID_EXT3_TOPOEXT) &&
-        env->topo_info.threads_per_core > 1) {
-        warn_report_once("This family of AMD CPU doesn't support "
-                         "hyperthreading(%d). Please configure -smp "
-                         "options properly or try enabling topoext "
-                         "feature.",
-                         env->topo_info.threads_per_core);
-    }
-
-    /* For 64bit systems think about the number of physical bits to present.
-     * ideally this should be the same as the host; anything other than matching
-     * the host can cause incorrect guest behaviour.
-     * QEMU used to pick the magic value of 40 bits that corresponds to
-     * consumer AMD devices but nothing else.
-     *
-     * Note that this code assumes features expansion has already been done
-     * (as it checks for CPUID_EXT2_LM), and also assumes that potential
-     * phys_bits adjustments to match the host have been already done in
-     * accel-specific code in cpu_exec_realizefn.
-     */
     if (env->features[FEAT_8000_0001_EDX] & CPUID_EXT2_LM) {
-        if (cpu->phys_bits && cpu->phys_bits < 32) {
-            error_setg(errp,
-                       "phys-bits should be at least 32"
-                       " (but is %u)",
-                       cpu->phys_bits);
-            return;
-        }
-        /*
-         * 0 means it was not explicitly set by the user (or by machine
-         * compat_props or by the host code in host-cpu.c).
-         * In this case, the default is the value used by TCG (40).
-         */
-        if (cpu->phys_bits == 0) {
-            cpu->phys_bits = TCG_PHYS_ADDR_BITS;
-        }
-        if (cpu->guest_phys_bits && (cpu->guest_phys_bits > cpu->phys_bits || cpu->guest_phys_bits < 32)) {
-            error_setg(errp,
-                       "guest-phys-bits should be between 32 and %u "
-                       " (but is %u)",
-                       cpu->phys_bits, cpu->guest_phys_bits);
-            return;
-        }
+        cpu->phys_bits = TCG_PHYS_ADDR_BITS;
+    } else if (env->features[FEAT_1_EDX] & (CPUID_PSE36 | CPUID_PAE)) {
+        cpu->phys_bits = 36;
     } else {
-        /* For 32 bit systems don't use the user set value, but keep
-         * phys_bits consistent with what we tell the guest.
-         */
-        if (cpu->phys_bits != 0) {
-            error_setg(errp, "phys-bits is not user-configurable in 32 bit");
-            return;
-        }
-        if (cpu->guest_phys_bits != 0) {
-            error_setg(errp, "guest-phys-bits is not user-configurable in 32 bit");
-            return;
-        }
-
-        if (env->features[FEAT_1_EDX] & (CPUID_PSE36 | CPUID_PAE)) {
-            cpu->phys_bits = 36;
-        } else {
-            cpu->phys_bits = 32;
-        }
+        cpu->phys_bits = 32;
     }
 
     /* Cache information initialization */
     if (!cpu->legacy_cache) {
-        const CPUCaches *cache_info = xcc->model ? x86_cpu_get_versioned_cache_info(cpu, xcc->model) : NULL;
-
-        if (!cache_info) {
-            g_autofree char *name = x86_cpu_class_get_model_name(xcc);
-            error_setg(errp, "CPU model '%s' doesn't support legacy-cache=off", name);
-            return;
-        }
-        env->cache_info = *cache_info;
+        env->cache_info = *def->cache_info;
     } else {
         /* Build legacy cache information */
         if (!cpu->consistent_cache) {
@@ -8479,55 +7891,5 @@ static void x86_cpu_realizefn(DeviceState *dev, Error **errp) {
         }
     }
 
-#ifndef CONFIG_USER_ONLY
-    MachineState *ms = MACHINE(qdev_get_machine());
-    MachineClass *mc = MACHINE_GET_CLASS(ms);
-
-    if (mc->smp_props.has_caches) {
-        if (!x86_cpu_update_smp_cache_topo(ms, cpu, errp)) {
-            return;
-        }
-    }
-
-    qemu_register_reset(x86_cpu_machine_reset_cb, cpu);
-
-    if (cpu->env.features[FEAT_1_EDX] & CPUID_APIC || ms->smp.cpus > 1) {
-        x86_cpu_apic_create(cpu, &local_err);
-        if (local_err != NULL) {
-            goto out;
-        }
-    }
-#endif
-
-    mce_init(cpu);
-
-    x86_cpu_gdb_init(cs);
-    qemu_init_vcpu(cs);
-
-#ifndef CONFIG_USER_ONLY
-    x86_cpu_apic_realize(cpu, &local_err);
-    if (local_err != NULL) {
-        goto out;
-    }
-#endif /* !CONFIG_USER_ONLY */
-    cpu_reset(cs);
-
-    xcc->parent_realize(dev, &local_err);
-
-out:
-    if (local_err != NULL) {
-        error_propagate(errp, local_err);
-        return;
-    }
-}
-
-static void x86_cpu_init_default_topo(X86CPU *cpu) {
-    CPUX86State *env = &cpu->env;
-
-    env->topo_info = (X86CPUTopoInfo) {1, 1, 1, 1};
-
-    /* thread, core and socket levels are set by default. */
-    set_bit(CPU_TOPOLOGY_LEVEL_THREAD, env->avail_cpu_topo);
-    set_bit(CPU_TOPOLOGY_LEVEL_CORE, env->avail_cpu_topo);
-    set_bit(CPU_TOPOLOGY_LEVEL_SOCKET, env->avail_cpu_topo);
+    return 0;
 }

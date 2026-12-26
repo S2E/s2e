@@ -808,6 +808,8 @@ typedef uint64_t FeatureWordArray[FEATURE_WORDS];
 #define CPUID_EXT_F16C               (1U << 29)
 #define CPUID_EXT_RDRAND             (1U << 30)
 #define CPUID_EXT_HYPERVISOR         (1U << 31)
+/* S2E: tells the guest that it runs in S2E. The bit is reserved. */
+#define CPUID_EXT_S2E (1U << 16)
 
 #define CPUID_EXT2_FPU      (1U << 0)
 #define CPUID_EXT2_VME      (1U << 1)

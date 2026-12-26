@@ -156,10 +156,8 @@ static uint32_t s_cpuid_entries[][2] = {
 
 #if defined(TARGET_X86_64)
 const char *S2EKVM::s_cpuModel = "qemu64-s2e";
-const bool S2EKVM::s_is64 = true;
 #elif defined(TARGET_I386)
 const char *S2EKVM::s_cpuModel = "qemu32-s2e";
-const bool S2EKVM::s_is64 = false;
 #else
 #error unknown architecture
 #endif
@@ -208,11 +206,10 @@ std::string S2EKVM::getBitcodeLibrary(const std::string &dir) {
 #endif
 
 void S2EKVM::init(void) {
-    x86_cpudef_setup();
     printf("Initializing %s cpu\n", s_cpuModel);
-    // cpu_x86_register() requires zero-initialized CPUID fields.
-    m_cpuid_model = std::make_unique<CPUX86State>();
-    if (cpu_x86_register(m_cpuid_model.get(), s_cpuModel, s_is64) < 0) {
+    // cpu_x86_register() requires a zero-initialized CPU.
+    m_cpuid_model = std::make_unique<X86CPU>();
+    if (cpu_x86_register(m_cpuid_model.get(), s_cpuModel) < 0) {
         fprintf(stderr, "Could not register CPUID for model %s\n", s_cpuModel);
         exit(-1);
     }
@@ -459,7 +456,7 @@ int S2EKVM::getSupportedCPUID(struct kvm_cpuid2 *cpuid) {
                 e->eax = 1 << KVM_FEATURE_CLOCKSOURCE;
                 break;
             default:
-                cpu_x86_cpuid(m_cpuid_model.get(), s_cpuid_entries[i][0], s_cpuid_entries[i][1], &e->eax, &e->ebx,
+                cpu_x86_cpuid(&m_cpuid_model->env, s_cpuid_entries[i][0], s_cpuid_entries[i][1], &e->eax, &e->ebx,
                               &e->ecx, &e->edx);
                 break;
         }

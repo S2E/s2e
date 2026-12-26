@@ -329,6 +329,10 @@ static inline void cpu_x86_load_seg_cache_sipi(X86CPU *cpu, uint8_t sipi_vector)
 
 uint64_t cpu_x86_get_msr_core_thread_count(X86CPU *cpu);
 
+static inline bool x86_has_cpuid_0x1f(X86CPU *cpu) {
+    return cpu->force_cpuid_0x1f || x86_has_extended_topo(cpu->env.avail_cpu_topo);
+}
+
 int cpu_x86_get_descr_debug(CPUX86State *env, unsigned int selector, target_ulong *base, unsigned int *limit,
                             unsigned int *flags);
 

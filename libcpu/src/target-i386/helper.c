@@ -865,24 +865,16 @@ int cpu_x86_get_descr_debug(CPUX86State *env, unsigned int selector, target_ulon
     return 1;
 }
 
-CPUX86State *cpu_x86_init(const char *cpu_model, int is64) {
+CPUX86State *cpu_x86_init(const char *cpu_model) {
     CPUX86State *env;
 
     /* The env must be embedded in an ArchCPU so that the caches in CPUState
        are reachable at negative offsets from it; see cpu/state.h. */
     ArchCPU *cpu = g_malloc0(sizeof(ArchCPU));
     env = &cpu->env;
-    if (cpu_x86_register(env, cpu_model, is64) < 0) {
+    if (cpu_x86_register(cpu, cpu_model) < 0) {
         g_free(cpu);
         return NULL;
-    }
-
-    if (env->features[FEAT_8000_0001_EDX] & CPUID_EXT2_LM) {
-        cpu->phys_bits = TCG_PHYS_ADDR_BITS;
-    } else if (env->features[FEAT_1_EDX] & (CPUID_PSE36 | CPUID_PAE)) {
-        cpu->phys_bits = 36;
-    } else {
-        cpu->phys_bits = 32;
     }
 
     /* libcpu has one local APIC. The apic_state pointer identifies the CPU for the
@@ -893,7 +885,7 @@ CPUX86State *cpu_x86_init(const char *cpu_model, int is64) {
 
     tcg_exec_cpu_init(env_cpu(env));
 
-    env->cpuid_apic_id = env_cpu(env)->cpu_index;
+    cpu->apic_id = env_cpu(env)->cpu_index;
     mce_init(env);
 
     qemu_init_vcpu(env);

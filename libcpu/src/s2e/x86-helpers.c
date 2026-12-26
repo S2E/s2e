@@ -245,7 +245,7 @@ int apic_msr_write(APICCommonState *s, int index, uint64_t val) {
 #define SE_XSAVE_LEGACY_SIZE            (sizeof(X86LegacyXSaveArea) + sizeof(X86XSaveHeader))
 
 /* Upstream also lists the CPUID features that enable each component. libcpu does
-   not need them, because its CPUID code does not report the components. The
+   not need them, because no CPU model has XSAVE (see TCG_EXT_FEATURES). The
    initializers are static so that the bitcode has its own copy of the table. */
 ExtSaveArea x86_ext_save_areas[XSAVE_STATE_AREA_COUNT] = {
     [XSTATE_FP_BIT] = {.size = SE_XSAVE_LEGACY_SIZE, .offset = offsetof(X86XSaveArea, legacy)},
@@ -281,10 +281,12 @@ uint32_t xsave_area_size(uint64_t mask, bool compacted) {
 
 uint64_t cpu_x86_get_msr_core_thread_count(X86CPU *cpu) {
     CPUX86State *env = &cpu->env;
-    uint64_t cores = env->nr_cores;
+    uint64_t val;
 
-    /* thread count in bits 15..0, core count in bits 31..16 */
-    return (cores * env->nr_threads) | (cores << 16);
+    val = x86_threads_per_pkg(&env->topo_info);      /* thread count, bits 15..0 */
+    val |= x86_cores_per_pkg(&env->topo_info) << 16; /* core count, bits 31..16 */
+
+    return val;
 }
 
 uint32_t cpu_x86_virtual_addr_width(CPUX86State *env) {

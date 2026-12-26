@@ -52,13 +52,12 @@ class VM;
 class S2EKVM : public IFile {
 private:
     static const char *s_cpuModel;
-    static const bool s_is64;
 
     bool m_exiting = false;
 
     /// The CPU model that KVM_GET_SUPPORTED_CPUID reports. Only its CPUID
     /// fields are set, see init().
-    std::unique_ptr<CPUX86State> m_cpuid_model;
+    std::unique_ptr<X86CPU> m_cpuid_model;
 
     std::shared_ptr<VM> m_vm;
 
@@ -100,7 +99,7 @@ public:
     /// Creates the vcpu's CPU with the same model as m_cpuid_model.
     /// @return the CPU, or NULL if libcpu does not know the model
     CPUX86State *create_cpu() const {
-        return cpu_x86_init(s_cpuModel, s_is64);
+        return cpu_x86_init(s_cpuModel);
     }
 
     std::shared_ptr<VM> vm() const {
