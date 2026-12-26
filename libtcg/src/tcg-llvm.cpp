@@ -1096,13 +1096,14 @@ int TCGLLVMTranslator::generateOperation(const TCGOp *op) {
         setValue(op->args[1], m_builder.Create##signE##Rem(v, getValue(op->args[4])));                           \
     } break;
 
-#define __ARITH_OP_ROT_GENERIC(opc_name, op1, op2)                                                                    \
-    case opc_name: {                                                                                                  \
-        unsigned bits = getValue(op->args[1])->getType()->getIntegerBitWidth();                                       \
-        assert(getValue(op->args[2])->getType() == intType(bits));                                                    \
-        v = m_builder.CreateSub(ConstantInt::get(intType(bits), bits), getValue(op->args[2]));                        \
-        setValue(op->args[0], m_builder.CreateOr(m_builder.Create##op1(getValue(op->args[1]), getValue(op->args[2])), \
-                                                 m_builder.Create##op2(getValue(op->args[1]), v)));                   \
+/* The intrinsics take the count modulo the width of the value. The usual pair of
+   shifts would shift by the whole width when the count is 0, which has no
+   defined result in LLVM. */
+#define __ARITH_OP_ROT_GENERIC(opc_name, intrinsic)                                                                 \
+    case opc_name: {                                                                                                \
+        v = getValue(op->args[1]);                                                                                  \
+        assert(getValue(op->args[2])->getType() == v->getType());                                                   \
+        setValue(op->args[0], m_builder.CreateIntrinsic(intrinsic, {v->getType()}, {v, v, getValue(op->args[2])})); \
     } break;
 
 #define __ARITH_OP_I_GENERIC(opc_name, op1, i)                                                                   \
@@ -1143,8 +1144,8 @@ int TCGLLVMTranslator::generateOperation(const TCGOp *op) {
             __ARITH_OP_GENERIC(INDEX_op_shr, LShr)
             __ARITH_OP_GENERIC(INDEX_op_sar, AShr)
 
-            __ARITH_OP_ROT_GENERIC(INDEX_op_rotl, Shl, LShr)
-            __ARITH_OP_ROT_GENERIC(INDEX_op_rotr, LShr, Shl)
+            __ARITH_OP_ROT_GENERIC(INDEX_op_rotl, Intrinsic::fshl)
+            __ARITH_OP_ROT_GENERIC(INDEX_op_rotr, Intrinsic::fshr)
 
             __ARITH_OP_I_GENERIC(INDEX_op_not, Xor, (uint64_t) -1)
             __ARITH_OP_I_GENERIC(INDEX_op_neg, Sub, 0)
