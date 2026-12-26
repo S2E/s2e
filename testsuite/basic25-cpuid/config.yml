@@ -1,0 +1,6 @@
+test:
+    description: "Checks that cpuid returns the same registers natively and in KLEE"
+
+    targets:
+        - linux64-basic25-cpuid
+        - linux32-basic25-cpuid

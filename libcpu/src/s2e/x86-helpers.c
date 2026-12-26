@@ -289,6 +289,22 @@ uint64_t cpu_x86_get_msr_core_thread_count(X86CPU *cpu) {
     return val;
 }
 
+#ifdef SYMBEX_LLVM_LIB
+/* The version of cpu_x86_cpuid() that runs in KLEE. The callers pass pointers to
+   local variables, which native code cannot access when the caller runs in KLEE,
+   so the native code returns the registers by value. */
+void cpu_x86_cpuid(CPUX86State *env, uint32_t index, uint32_t count, uint32_t *eax, uint32_t *ebx, uint32_t *ecx,
+                   uint32_t *edx) {
+    uint64_t eax_ebx = se_cpuid_eax_ebx(env, index, count);
+    uint64_t ecx_edx = se_cpuid_ecx_edx(env, index, count);
+
+    *eax = eax_ebx;
+    *ebx = eax_ebx >> 32;
+    *ecx = ecx_edx;
+    *edx = ecx_edx >> 32;
+}
+#endif
+
 uint32_t cpu_x86_virtual_addr_width(CPUX86State *env) {
     if (env->features[FEAT_7_0_ECX] & CPUID_7_0_ECX_LA57) {
         return 57; /* 57 bits virtual */

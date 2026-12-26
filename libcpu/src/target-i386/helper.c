@@ -658,6 +658,20 @@ uint64_t se_guest_random(void) {
     return value;
 }
 
+uint64_t se_cpuid_eax_ebx(CPUX86State *env, uint32_t index, uint32_t count) {
+    uint32_t eax, ebx, ecx, edx;
+
+    cpu_x86_cpuid(env, index, count, &eax, &ebx, &ecx, &edx);
+    return eax | (uint64_t) ebx << 32;
+}
+
+uint64_t se_cpuid_ecx_edx(CPUX86State *env, uint32_t index, uint32_t count) {
+    uint32_t eax, ebx, ecx, edx;
+
+    cpu_x86_cpuid(env, index, count, &eax, &ebx, &ecx, &edx);
+    return ecx | (uint64_t) edx << 32;
+}
+
 void cpu_load_efer(CPUX86State *env, uint64_t val) {
     env->efer = val;
     env->hflags &= ~(HF_LMA_MASK | HF_SVME_MASK);

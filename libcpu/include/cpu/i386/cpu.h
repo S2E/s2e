@@ -387,6 +387,11 @@ int cpu_x86_register(X86CPU *cpu, const char *cpu_model);
 void cpu_x86_cpuid(CPUX86State *env, uint32_t index, uint32_t count, uint32_t *eax, uint32_t *ebx, uint32_t *ecx,
                    uint32_t *edx);
 
+/// Run cpu_x86_cpuid() and return two of the registers, the first one in the low
+/// 32 bits. KLEE calls them, see cpu_x86_cpuid() in s2e/x86-helpers.c.
+uint64_t se_cpuid_eax_ebx(CPUX86State *env, uint32_t index, uint32_t count);
+uint64_t se_cpuid_ecx_edx(CPUX86State *env, uint32_t index, uint32_t count);
+
 int cpu_x86_exec(CPUX86State *s);
 
 static inline bool cpu_has_work(CPUX86State *env) {
