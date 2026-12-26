@@ -45,28 +45,6 @@ typedef struct SegmentCache {
     uint32_t flags;
 } SegmentCache;
 
-#ifdef HOST_WORDS_BIGENDIAN
-#define ZMM_B(n) _b_ZMMReg[63 - (n)]
-#define ZMM_W(n) _w_ZMMReg[31 - (n)]
-#define ZMM_L(n) _l_ZMMReg[15 - (n)]
-#define ZMM_H(n) _h_ZMMReg[31 - (n)]
-#define ZMM_S(n) _s_ZMMReg[15 - (n)]
-#define ZMM_Q(n) _q_ZMMReg[7 - (n)]
-#define ZMM_D(n) _d_ZMMReg[7 - (n)]
-#define ZMM_X(n) _x_ZMMReg[3 - (n)]
-#define ZMM_Y(n) _y_ZMMReg[1 - (n)]
-#else
-#define ZMM_B(n) _b_ZMMReg[n]
-#define ZMM_W(n) _w_ZMMReg[n]
-#define ZMM_L(n) _l_ZMMReg[n]
-#define ZMM_H(n) _h_ZMMReg[n]
-#define ZMM_S(n) _s_ZMMReg[n]
-#define ZMM_Q(n) _q_ZMMReg[n]
-#define ZMM_D(n) _d_ZMMReg[n]
-#define ZMM_X(n) _x_ZMMReg[n]
-#define ZMM_Y(n) _y_ZMMReg[n]
-#endif
-
 typedef struct BNDReg {
     uint64_t lb;
     uint64_t ub;
