@@ -547,6 +547,8 @@ int VCPU::setXCRS(const kvm_xcrs *xcrs) {
     for (unsigned i = 0; i < xcrs->nr_xcrs; ++i) {
         if (xcrs->xcrs[i].xcr == 0) {
             m_env->xcr0 = xcrs->xcrs[i].value;
+            cpu_sync_bndcs_hflags(m_env);
+            cpu_sync_avx_hflag(m_env);
         }
     }
     return 0;

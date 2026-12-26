@@ -31,6 +31,9 @@
 /// - cpu_x86_load_seg_cache
 /// - cpu_x86_update_cr0
 /// - cpu_x86_update_cr4
+/// - cpu_x86_update_dr7
+/// - cpu_sync_avx_hflag
+/// - cpu_sync_bndcs_hflags
 
 /// \param env the cpu state
 /// \return the value for hflags
@@ -48,8 +51,12 @@ uint32_t cpu_compute_hflags(const CPUX86State *env) {
     /* Update CR4 flags */
     if (env->cr[4] & CR4_OSFXSR_MASK) {
         hflags |= HF_OSFXSR_MASK;
-    } else {
-        hflags &= ~HF_OSFXSR_MASK;
+    }
+    if (env->cr[4] & CR4_SMAP_MASK) {
+        hflags |= HF_SMAP_MASK;
+    }
+    if (env->cr[4] & CR4_UMIP_MASK) {
+        hflags |= HF_UMIP_MASK;
     }
 
     /* Update CPL */
@@ -92,7 +99,66 @@ uint32_t cpu_compute_hflags(const CPUX86State *env) {
 
     hflags = (hflags & ~(HF_SS32_MASK | HF_ADDSEG_MASK)) | hflags;
 
+    /* Update from XCR0 and CR4.OSXSAVE */
+    if (env->cr[4] & CR4_OSXSAVE_MASK) {
+        const uint64_t avx = XSTATE_SSE_MASK | XSTATE_YMM_MASK;
+        uint64_t bndcsr = (hflags & HF_CPL_MASK) == 3 ? env->bndcs_regs.cfgu : env->msr_bndcfgs;
+
+        if ((env->xcr0 & avx) == avx) {
+            hflags |= HF_AVX_EN_MASK;
+        }
+        if ((env->xcr0 & XSTATE_BNDCSR_MASK) && (bndcsr & BNDCFG_ENABLE)) {
+            hflags |= HF_MPX_EN_MASK;
+        }
+    }
+
+    /* Update from DR7: the I/O breakpoints */
+    for (int i = 0; i < DR7_MAX_BP; i++) {
+        bool enabled = (env->dr[7] >> (i * 2)) & 3;
+        int type = (env->dr[7] >> (DR7_TYPE_SHIFT + i * 4)) & 3;
+
+        if (enabled && type == DR7_TYPE_IO_RW) {
+            hflags |= HF_IOBPT_MASK;
+        }
+    }
+
     return hflags;
+}
+
+void cpu_sync_avx_hflag(CPUX86State *env) {
+    if ((env->cr[4] & CR4_OSXSAVE_MASK) &&
+        (env->xcr0 & (XSTATE_SSE_MASK | XSTATE_YMM_MASK)) == (XSTATE_SSE_MASK | XSTATE_YMM_MASK)) {
+        env->hflags |= HF_AVX_EN_MASK;
+    } else {
+        env->hflags &= ~HF_AVX_EN_MASK;
+    }
+}
+
+void cpu_sync_bndcs_hflags(CPUX86State *env) {
+    uint32_t hflags = env->hflags;
+    uint32_t hflags2 = env->hflags2;
+    uint32_t bndcsr;
+
+    if ((hflags & HF_CPL_MASK) == 3) {
+        bndcsr = env->bndcs_regs.cfgu;
+    } else {
+        bndcsr = env->msr_bndcfgs;
+    }
+
+    if ((env->cr[4] & CR4_OSXSAVE_MASK) && (env->xcr0 & XSTATE_BNDCSR_MASK) && (bndcsr & BNDCFG_ENABLE)) {
+        hflags |= HF_MPX_EN_MASK;
+    } else {
+        hflags &= ~HF_MPX_EN_MASK;
+    }
+
+    if (bndcsr & BNDCFG_BNDPRESERVE) {
+        hflags2 |= HF2_MPX_PR_MASK;
+    } else {
+        hflags2 &= ~HF2_MPX_PR_MASK;
+    }
+
+    env->hflags = hflags;
+    env->hflags2 = hflags2;
 }
 
 void cpu_restore_eflags(CPUX86State *env) {
@@ -175,6 +241,7 @@ void cpu_state_reset(CPUX86State *env) {
     /* init to reset state */
 
     env->hflags2 |= HF2_GIF_MASK;
+    env->hflags2 |= HF2_VGIF_MASK;
 
     cpu_x86_update_cr0(env, 0x60000010);
     env->a20_mask = ~0x0;
@@ -566,22 +633,81 @@ void cpu_x86_update_cr3(CPUX86State *env, target_ulong new_cr3) {
 }
 
 void cpu_x86_update_cr4(CPUX86State *env, uint32_t new_cr4) {
+    uint32_t hflags;
+
 #if defined(DEBUG_MMU)
-    printf("CR4 update: CR4=%08x\n", (uint32_t) env->cr[4]);
+    printf("CR4 update: %08x -> %08x\n", (uint32_t) env->cr[4], new_cr4);
 #endif
-    if ((new_cr4 & (CR4_PGE_MASK | CR4_PAE_MASK | CR4_PSE_MASK)) !=
-        (env->cr[4] & (CR4_PGE_MASK | CR4_PAE_MASK | CR4_PSE_MASK))) {
+    if ((new_cr4 ^ env->cr[4]) &
+        (CR4_PGE_MASK | CR4_PAE_MASK | CR4_PSE_MASK | CR4_SMEP_MASK | CR4_SMAP_MASK | CR4_LA57_MASK)) {
         tlb_flush(env_cpu(env));
     }
+
+    /* Clear bits we're going to recompute.  */
+    hflags = env->hflags & ~(HF_OSFXSR_MASK | HF_SMAP_MASK | HF_UMIP_MASK);
+
     /* SSE handling */
-    if (!(env->features[FEAT_1_EDX] & CPUID_SSE))
+    if (!(env->features[FEAT_1_EDX] & CPUID_SSE)) {
         new_cr4 &= ~CR4_OSFXSR_MASK;
-    if (new_cr4 & CR4_OSFXSR_MASK)
-        env->hflags |= HF_OSFXSR_MASK;
-    else
-        env->hflags &= ~HF_OSFXSR_MASK;
+    }
+    if (new_cr4 & CR4_OSFXSR_MASK) {
+        hflags |= HF_OSFXSR_MASK;
+    }
+
+    if (!(env->features[FEAT_7_0_EBX] & CPUID_7_0_EBX_SMAP)) {
+        new_cr4 &= ~CR4_SMAP_MASK;
+    }
+    if (new_cr4 & CR4_SMAP_MASK) {
+        hflags |= HF_SMAP_MASK;
+    }
+    if (!(env->features[FEAT_7_0_ECX] & CPUID_7_0_ECX_UMIP)) {
+        new_cr4 &= ~CR4_UMIP_MASK;
+    }
+    if (new_cr4 & CR4_UMIP_MASK) {
+        hflags |= HF_UMIP_MASK;
+    }
+
+    if (!(env->features[FEAT_7_0_ECX] & CPUID_7_0_ECX_PKU)) {
+        new_cr4 &= ~CR4_PKE_MASK;
+    }
+    if (!(env->features[FEAT_7_0_ECX] & CPUID_7_0_ECX_PKS)) {
+        new_cr4 &= ~CR4_PKS_MASK;
+    }
+
+    if (!(env->features[FEAT_7_1_EAX] & CPUID_7_1_EAX_LAM)) {
+        new_cr4 &= ~CR4_LAM_SUP_MASK;
+    }
+
+    /*
+     * In fact, "CR4.CET can be set only if CR0.WP is set, and it must be
+     * clear before CR0.WP can be cleared". However, here we only check
+     * CR4.CET based on the supported CPUID CET bit, without checking the
+     * dependency on CR4.WP - the latter need to be determined by the
+     * underlying accelerators.
+     */
+    if (!(env->features[FEAT_7_0_ECX] & CPUID_7_0_ECX_CET_SHSTK) &&
+        !(env->features[FEAT_7_0_EDX] & CPUID_7_0_EDX_CET_IBT)) {
+        new_cr4 &= ~CR4_CET_MASK;
+    }
 
     env->cr[4] = new_cr4;
+    env->hflags = hflags;
+
+    cpu_sync_bndcs_hflags(env);
+    cpu_sync_avx_hflag(env);
+}
+
+void cpu_load_efer(CPUX86State *env, uint64_t val) {
+    env->efer = val;
+    env->hflags &= ~(HF_LMA_MASK | HF_SVME_MASK);
+    if (env->efer & MSR_EFER_LMA) {
+        env->hflags |= HF_LMA_MASK;
+    }
+    if (env->efer & MSR_EFER_SVME) {
+        env->hflags |= HF_SVME_MASK;
+    }
+}
+
 }
 
 /* S2E: libcpu has one physical address space, which ldl_phys() and the similar
