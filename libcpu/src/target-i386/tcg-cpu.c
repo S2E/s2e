@@ -22,7 +22,7 @@
 ///
 /// This file is compiled natively only. KLEE never reads the table because it
 /// is not registered as a KLEE object, so the softmmu hooks that the bitcode
-/// also needs stay in op_helper.c.
+/// also needs are in s2e/x86-helpers.c.
 
 #include "s2e/target-deps.h"
 
@@ -88,7 +88,7 @@ static void x86_cpu_exec_exit(CPUState *cs) {
 
     g_sqi.regs.set_cc_op_eflags(env);
 #else
-    WR_cpu(env, cc_src, cpu_cc_compute_all(env, CC_OP));
+    WR_cpu(env, cc_src, cpu_cc_compute_all(env));
     WR_cpu(env, cc_op, CC_OP_EFLAGS);
 
     /* This mask corresponds to bits that must be 0 in eflags */
@@ -96,83 +96,12 @@ static void x86_cpu_exec_exit(CPUState *cs) {
 #endif
 }
 
-static void x86_cpu_do_interrupt(CPUState *cs) {
-    do_interrupt(cpu_env(cs));
-}
-
-/* Returns true when the program flow changed, in which case the caller must
-   not chain the previous TB to the next one. */
-static bool x86_cpu_exec_interrupt(CPUState *cs, int interrupt_request) {
-    CPUX86State *env = cpu_env(cs);
-    bool has_interrupt = false;
-
-    libcpu_log_mask(CPU_LOG_INT, "  process_interrupt intrq=%#x eflags=%#lx hf1=%#x hf2=%#x\n", interrupt_request,
-                    (uint64_t) env->eflags, env->hflags, env->hflags2);
-
-    if (interrupt_request & CPU_INTERRUPT_SIPI) {
-        perror("Not implemented");
-    } else if (env->hflags2 & HF2_GIF_MASK) {
-        if ((interrupt_request & CPU_INTERRUPT_SMI) && !(env->hflags & HF_SMM_MASK)) {
-            svm_check_intercept(env, SVM_EXIT_SMI);
-            cs->interrupt_request &= ~CPU_INTERRUPT_SMI;
-            do_smm_enter(env);
-            has_interrupt = true;
-        } else if ((interrupt_request & CPU_INTERRUPT_NMI) && !(env->hflags2 & HF2_NMI_MASK)) {
-            cs->interrupt_request &= ~CPU_INTERRUPT_NMI;
-            env->hflags2 |= HF2_NMI_MASK;
-            do_interrupt_x86_hardirq(env, EXCP02_NMI, 1);
-            has_interrupt = true;
-        } else if (interrupt_request & CPU_INTERRUPT_MCE) {
-            cs->interrupt_request &= ~CPU_INTERRUPT_MCE;
-            do_interrupt_x86_hardirq(env, EXCP12_MCHK, 0);
-            has_interrupt = true;
-        } else if ((interrupt_request & CPU_INTERRUPT_HARD) &&
-                   (((env->hflags2 & HF2_VINTR_MASK) && (env->hflags2 & HF2_HIF_MASK)) ||
-                    (!(env->hflags2 & HF2_VINTR_MASK) &&
-                     (env->eflags & IF_MASK && !(env->hflags & HF_INHIBIT_IRQ_MASK))))) {
-            int intno;
-
-            svm_check_intercept(env, SVM_EXIT_INTR);
-            cs->interrupt_request &= ~CPU_INTERRUPT_VIRQ;
-
-            /* This clears the request of the source that supplies the vector.
-               The request of the other source stays pending. */
-            intno = cpu_get_pic_interrupt(env);
-            assert(intno >= 0);
-
-            libcpu_log_mask(CPU_LOG_INT, "Servicing hardware INT=%d\n", intno);
-            if (intno >= 0) {
-                libcpu_log_mask(CPU_LOG_INT, "Handling interrupt INT=%d\n", intno);
-                do_interrupt_x86_hardirq(env, intno, 1);
-            }
-
-            has_interrupt = true;
-        } else if ((interrupt_request & CPU_INTERRUPT_VIRQ) && (env->eflags & IF_MASK) &&
-                   !(env->hflags & HF_INHIBIT_IRQ_MASK)) {
-            int intno;
-            /* FIXME: this should respect TPR */
-            svm_check_intercept(env, SVM_EXIT_VINTR);
-            intno = ldl_phys(env->vm_vmcb + offsetof(struct vmcb, control.int_vector));
-            libcpu_log_mask(CPU_LOG_TB_IN_ASM, "Servicing virtual hardware INT=0x%02x\n", intno);
-            do_interrupt_x86_hardirq(env, intno, 1);
-            cs->interrupt_request &= ~CPU_INTERRUPT_VIRQ;
-            has_interrupt = true;
-        }
-    }
-
-    return has_interrupt;
-}
-
-static bool x86_cpu_exec_halt(CPUState *cs) {
-    return cpu_has_work(cpu_env(cs));
-}
-
 /* Handles CPU_INTERRUPT_RESET, which is CPU_INTERRUPT_INIT on x86. The caller
    leaves the CPU loop through exception_index. */
 static void x86_cpu_exec_reset(CPUState *cs) {
     CPUX86State *env = cpu_env(cs);
 
-    svm_check_intercept(env, SVM_EXIT_INIT);
+    cpu_svm_check_intercept_param(env, SVM_EXIT_INIT, 0, 0);
     do_cpu_init(env);
     cs->exception_index = EXCP_HALTED;
 }
@@ -205,7 +134,7 @@ static const TCGCPUOps s_x86_tcg_ops = {
        TCG_MO_ALL & ~TCG_MO_ST_LD. That changes the generated code, so it is
        left for a separate change. */
     .guest_default_memory_order = TCG_MO_ALL,
-    .initialize = optimize_flags_init,
+    .initialize = tcg_x86_init,
     .translate_code = x86_translate_code,
     .get_tb_cpu_state = x86_get_tb_cpu_state,
     .synchronize_from_tb = x86_cpu_synchronize_from_tb,

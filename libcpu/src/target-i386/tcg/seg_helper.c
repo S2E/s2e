@@ -1118,7 +1118,8 @@ static void do_interrupt_real(CPUX86State *env, int intno, int is_int, int error
  * the int instruction. next_eip is the env->eip value AFTER the interrupt
  * instruction. It is only relevant if is_int is TRUE.
  */
-void do_interrupt_all(X86CPU *cpu, int intno, int is_int, int error_code, target_ulong next_eip, int is_hw) {
+/* S2E: renamed, see do_interrupt_all() below. */
+static void do_interrupt_now(X86CPU *cpu, int intno, int is_int, int error_code, target_ulong next_eip, int is_hw) {
     CPUX86State *env = &cpu->env;
     uint64_t last_pc = env->eip + env->segs[R_CS].base;
 
@@ -1186,6 +1187,35 @@ void do_interrupt_all(X86CPU *cpu, int intno, int is_int, int error_code, target
 #endif
 
     qemu_plugin_vcpu_interrupt_cb(CPU(cpu), last_pc);
+}
+
+/*
+ * S2E: in builds with symbolic execution, libs2ecore delivers the interrupts
+ * that native code raises. It runs se_do_interrupt_all() natively when all
+ * registers are concrete and in KLEE otherwise.
+ */
+#ifdef CONFIG_SYMBEX
+void se_do_interrupt_all(int intno, int is_int, int error_code, target_ulong next_eip, int is_hw) {
+    extern CPUX86State *env;
+
+    do_interrupt_now(env_archcpu(env), intno, is_int, error_code, next_eip, is_hw);
+}
+#endif
+
+void do_interrupt_all(X86CPU *cpu, int intno, int is_int, int error_code, target_ulong next_eip, int is_hw) {
+#if defined(SYMBEX_LLVM_LIB)
+    /* KLEE runs this code in the middle of a translation block, and libs2ecore can
+       only deliver an interrupt between two blocks. The interrupt is therefore
+       delivered here, in KLEE. */
+    if (unlikely(*g_sqi.events.on_exception_signals_count)) {
+        g_sqi.events.on_exception(intno);
+    }
+    do_interrupt_now(cpu, intno, is_int, error_code, next_eip, is_hw);
+#elif defined(CONFIG_SYMBEX)
+    g_sqi.exec.do_interrupt_all(intno, is_int, error_code, next_eip, is_hw);
+#else
+    do_interrupt_now(cpu, intno, is_int, error_code, next_eip, is_hw);
+#endif
 }
 
 void do_interrupt_x86_hardirq(CPUX86State *env, int intno, int is_hw) {

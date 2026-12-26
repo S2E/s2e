@@ -91,6 +91,9 @@ void handle_even_inj(CPUX86State *env, int intno, int is_int, int error_code, in
     }
 }
 
+/* S2E: the CPU loop calls the functions below, up to helper_check_io(). The bitcode
+   does not need them. */
+#ifndef SYMBEX_LLVM_LIB
 void x86_cpu_do_interrupt(CPUState *cs) {
     X86CPU *cpu = X86_CPU(cs);
     CPUX86State *env = &cpu->env;
@@ -116,7 +119,7 @@ bool x86_cpu_exec_halt(CPUState *cpu) {
         bql_unlock();
     }
 
-    if (!cpu_has_work(cpu)) {
+    if (!cpu_has_work(env)) { /* S2E: cpu_has_work() takes env */
         return false;
     }
 
@@ -157,7 +160,7 @@ bool x86_cpu_exec_interrupt(CPUState *cs, int interrupt_request) {
             break;
         case CPU_INTERRUPT_SIPI:
             cpu_reset_interrupt(cs, CPU_INTERRUPT_SIPI);
-            do_cpu_sipi(cpu);
+            /* S2E: libcpu has one vCPU, the bootstrap processor, which ignores SIPIs. */
             break;
         case CPU_INTERRUPT_SMI:
             cpu_svm_check_intercept_param(env, SVM_EXIT_SMI, 0, 0);
@@ -176,8 +179,11 @@ bool x86_cpu_exec_interrupt(CPUState *cs, int interrupt_request) {
             break;
         case CPU_INTERRUPT_HARD:
             cpu_svm_check_intercept_param(env, SVM_EXIT_INTR, 0, 0);
-            cpu_reset_interrupt(cs, CPU_INTERRUPT_HARD | CPU_INTERRUPT_VIRQ);
+            /* S2E: cpu_get_pic_interrupt() clears the request of the source that
+               supplies the vector. The request of the other source stays pending. */
+            cpu_reset_interrupt(cs, CPU_INTERRUPT_VIRQ);
             intno = cpu_get_pic_interrupt(env);
+            assert(intno >= 0);
             qemu_log_mask(CPU_LOG_INT, "Servicing hardware INT=0x%02x\n", intno);
             do_interrupt_x86_hardirq(env, intno, 1);
             break;
@@ -194,6 +200,8 @@ bool x86_cpu_exec_interrupt(CPUState *cs, int interrupt_request) {
     /* Ensure that no TB jump will be modified as the program flow was changed.  */
     return true;
 }
+
+#endif
 
 /* check if Port I/O is allowed in TSS */
 void helper_check_io(CPUX86State *env, uint32_t addr, uint32_t size) {

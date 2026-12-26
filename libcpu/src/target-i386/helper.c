@@ -708,6 +708,36 @@ void cpu_load_efer(CPUX86State *env, uint64_t val) {
     }
 }
 
+int x86_cpu_pending_interrupt(CPUState *cs, int interrupt_request) {
+    X86CPU *cpu = X86_CPU(cs);
+    CPUX86State *env = &cpu->env;
+
+    if (interrupt_request & CPU_INTERRUPT_POLL) {
+        return CPU_INTERRUPT_POLL;
+    }
+    if (interrupt_request & CPU_INTERRUPT_SIPI) {
+        return CPU_INTERRUPT_SIPI;
+    }
+
+    if (env->hflags2 & HF2_GIF_MASK) {
+        if ((interrupt_request & CPU_INTERRUPT_SMI) && !(env->hflags & HF_SMM_MASK)) {
+            return CPU_INTERRUPT_SMI;
+        } else if ((interrupt_request & CPU_INTERRUPT_NMI) && !(env->hflags2 & HF2_NMI_MASK)) {
+            return CPU_INTERRUPT_NMI;
+        } else if (interrupt_request & CPU_INTERRUPT_MCE) {
+            return CPU_INTERRUPT_MCE;
+        } else if ((interrupt_request & CPU_INTERRUPT_HARD) &&
+                   (((env->hflags2 & HF2_VINTR_MASK) && (env->hflags2 & HF2_HIF_MASK)) ||
+                    (!(env->hflags2 & HF2_VINTR_MASK) && x86_cpu_interrupts_enabled(env)))) {
+            return CPU_INTERRUPT_HARD;
+        } else if (env->hflags2 & HF2_VGIF_MASK) {
+            if ((interrupt_request & CPU_INTERRUPT_VIRQ) && x86_cpu_interrupts_enabled(env)) {
+                return CPU_INTERRUPT_VIRQ;
+            }
+        }
+    }
+
+    return 0;
 }
 
 /* S2E: libcpu has one physical address space, which ldl_phys() and the similar

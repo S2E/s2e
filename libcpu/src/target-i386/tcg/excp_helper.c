@@ -49,8 +49,8 @@ static int check_exception(CPUX86State *env, int intno, int *error_code, uintptr
 
         qemu_log_mask(CPU_LOG_RESET, "Triple fault\n");
 
-        qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
-        return EXCP_HLT;
+        /* S2E: libcpu cannot reset the machine. */
+        exit(-1);
     }
 #endif
 
@@ -77,6 +77,12 @@ static G_NORETURN void raise_interrupt2(CPUX86State *env, int intno, int is_int,
                                         uintptr_t retaddr) {
     CPUState *cs = env_cpu(env);
     uint64_t last_pc = env->eip + env->segs[R_CS].base;
+
+#if defined(CONFIG_SYMBEX) && !defined(SYMBEX_LLVM_LIB)
+    /* S2E: this function does not return, so the expressions that a native helper
+       created are freed here. */
+    g_sqi.expr.mgr_clear();
+#endif
 
     if (!is_int) {
         cpu_svm_check_intercept_param(env, SVM_EXIT_EXCP_BASE + intno, error_code, retaddr);

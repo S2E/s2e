@@ -21,7 +21,7 @@
  * S2E: the include block is replaced.
  *
  * KLEE does not run this file as bitcode: the page table walk is native
- * code. x86_cpu_tlb_fill() in op_helper.c, which KLEE does run, calls
+ * code. x86_cpu_tlb_fill() in s2e/x86-helpers.c, which KLEE does run, calls
  * se_x86_tlb_fill() below.
  */
 #include "cpu.h"
@@ -530,14 +530,7 @@ static G_NORETURN void raise_stage2(CPUX86State *env, TranslateFault *err, uintp
     }
 
     x86_stq_phys(env_cpu(env), env->vm_vmcb + offsetof(struct vmcb, control.exit_info_2), err->cr2);
-    /*
-     * S2E: the SVM helpers of libcpu have no cpu_vmexit(). helper_vmexit()
-     * expects the CPU state of the instruction, which cpu_restore_state()
-     * recovers, and ends with cpu_loop_exit().
-     */
-    cpu_restore_state(env_cpu(env), retaddr);
-    helper_vmexit(SVM_EXIT_NPF, exit_info_1);
-    g_assert_not_reached();
+    cpu_vmexit(env, SVM_EXIT_NPF, exit_info_1, retaddr);
 }
 
 static bool get_physical_address(CPUX86State *env, vaddr addr, MMUAccessType access_type, int mmu_idx,
@@ -613,7 +606,7 @@ static bool get_physical_address(CPUX86State *env, vaddr addr, MMUAccessType acc
  * @retaddr: the return address into generated code, or 0
  *
  * S2E: upstream's x86_cpu_tlb_fill() without the final
- * raise_exception_err_ra(). x86_cpu_tlb_fill() in op_helper.c, which KLEE
+ * raise_exception_err_ra(). x86_cpu_tlb_fill() in s2e/x86-helpers.c, which KLEE
  * also runs as bitcode, calls this function and raises the exception. In
  * multi-path builds it passes only the page address, because the offset
  * inside the page can be symbolic, and it writes the full address into CR2
@@ -665,4 +658,4 @@ int se_x86_tlb_fill(CPUX86State *env, vaddr addr, MMUAccessType access_type, int
     return err.exception_index;
 }
 
-/* S2E: x86_cpu_do_unaligned_access() is in op_helper.c. */
+/* S2E: x86_cpu_do_unaligned_access() is in s2e/x86-helpers.c. */
