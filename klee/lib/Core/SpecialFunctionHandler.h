@@ -66,6 +66,15 @@ public:
     void handleMemMove(ExecutionState &state, KInstruction *target, std::vector<ref<Expr>> &arguments);
     void handleMemSet(ExecutionState &state, KInstruction *target, std::vector<ref<Expr>> &arguments);
 
+    /// Concretizes the argument and binds the result of @p function to the call.
+    void callMathFunction(double (*function)(double), ExecutionState &state, KInstruction *target,
+                          const std::vector<ref<Expr>> &arguments);
+    void handleSqrtf(ExecutionState &state, KInstruction *target, std::vector<ref<Expr>> &arguments);
+    void handleSqrt(ExecutionState &state, KInstruction *target, std::vector<ref<Expr>> &arguments);
+    void handleSin(ExecutionState &state, KInstruction *target, std::vector<ref<Expr>> &arguments);
+    void handleCos(ExecutionState &state, KInstruction *target, std::vector<ref<Expr>> &arguments);
+    void handleTan(ExecutionState &state, KInstruction *target, std::vector<ref<Expr>> &arguments);
+
     bool handle(ExecutionState &state, llvm::Function *f, KInstruction *target, std::vector<ref<Expr>> &arguments);
 };
 } // namespace klee

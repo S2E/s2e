@@ -20,6 +20,8 @@
 /// SOFTWARE.
 ///
 
+#include <bit>
+#include <cmath>
 #include <functional>
 #include <memory>
 
@@ -1859,6 +1861,36 @@ TEST(ExecutorTest, MemmoveOverlapping) {
 
 TEST(ExecutorTest, MemsetUsesLowByte) {
     EXPECT_EQ(evalMemFunction("set_local", {klee::ConstantExpr::create(0x12345a7, 32)}), 0xa7a7a7a7a7ull);
+}
+
+// ============================================================
+// Math library functions
+//
+// They take their arguments in floating-point registers, which the external
+// dispatcher does not set.
+// ============================================================
+
+/// Run a function from mathfuncs.bc and return the raw bits of its result.
+static uint64_t evalMathFunction(const char *name, const ref<Expr> &arg) {
+    llvm::LLVMContext ctx;
+    TestExecutor executor(ctx, MATHFUNCS_BC_PATH);
+    llvm::Function *fn = executor.getLLVMModule()->getFunction(name);
+    assert(fn && "function not found in mathfuncs.bc");
+    ExecutionStatePtr s = executor.createState();
+    auto r = executor.runFunction(*s, fn, {arg});
+    return dyn_cast<klee::ConstantExpr>(r)->getZExtValue();
+}
+
+TEST(ExecutorTest, MathFunctions) {
+    const double x = 1.25;
+    auto arg = klee::ConstantExpr::create(std::bit_cast<uint64_t>(x), 64);
+
+    EXPECT_EQ(evalMathFunction("call_sqrtf", klee::ConstantExpr::create(std::bit_cast<uint32_t>(6.25f), 32)),
+              std::bit_cast<uint32_t>(2.5f));
+    EXPECT_EQ(evalMathFunction("call_sqrt", arg), std::bit_cast<uint64_t>(sqrt(x)));
+    EXPECT_EQ(evalMathFunction("call_sin", arg), std::bit_cast<uint64_t>(sin(x)));
+    EXPECT_EQ(evalMathFunction("call_cos", arg), std::bit_cast<uint64_t>(cos(x)));
+    EXPECT_EQ(evalMathFunction("call_tan", arg), std::bit_cast<uint64_t>(tan(x)));
 }
 
 } // namespace

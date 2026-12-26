@@ -37,6 +37,7 @@ add_bitcode_fixture(noalias -O2 -ffp-contract=off)
 
 # The optimizer would remove the local variables and the copies.
 add_bitcode_fixture(memfuncs -O0)
+add_bitcode_fixture(mathfuncs -O0)
 
 target_compile_definitions(ExecutorTest PRIVATE
     ADD_BC_PATH="${CMAKE_CURRENT_BINARY_DIR}/add.bc"
@@ -45,4 +46,5 @@ target_compile_definitions(ExecutorTest PRIVATE
     FPINTRINSICS_BC_PATH="${CMAKE_CURRENT_BINARY_DIR}/fpintrinsics.bc"
     NOALIAS_BC_PATH="${CMAKE_CURRENT_BINARY_DIR}/noalias.bc"
     MEMFUNCS_BC_PATH="${CMAKE_CURRENT_BINARY_DIR}/memfuncs.bc"
+    MATHFUNCS_BC_PATH="${CMAKE_CURRENT_BINARY_DIR}/mathfuncs.bc"
 )
