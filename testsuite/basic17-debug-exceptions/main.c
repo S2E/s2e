@@ -42,8 +42,8 @@
 ///  - icebp: the instruction raises a #DB that traps after it, not an invalid
 ///    opcode exception.
 ///  - exec breakpoint: an instruction breakpoint traps before the instruction.
-///  - fork in access: a data breakpoint hit by bsf traps after it. In KLEE, the
-///    program forks inside bsf, after the access (see scan_word()).
+///  - fork in access: a data breakpoint hit by rcl traps after it. In KLEE, the
+///    program forks inside rcl, after the access (see rotate_word()).
 ///  - io sync: a data breakpoint hit by insl, which reads the I/O port of the
 ///    QEMU vmport device, traps after it. QEMU writes the debug registers while
 ///    it handles that port, in the middle of the instruction (see
@@ -138,8 +138,8 @@ static const char *const s_mode_names[] = {"native", "klee"};
 // and g_unaligned_ss at offset 1.
 static volatile uint8_t g_aligned_ss[4] __attribute__((aligned(8)));
 static volatile uint8_t g_unaligned_ss[4] __attribute__((aligned(8)));
-// The value that bsf scans in the fork in access case.
-static volatile uint32_t g_bsf_data __attribute__((aligned(8)));
+// The value that rcl rotates in the fork in access case.
+static volatile uint32_t g_rcl_data __attribute__((aligned(8)));
 // The buffer that insl writes in the io sync case.
 static volatile uint32_t g_io_buffer __attribute__((aligned(8)));
 
@@ -149,7 +149,7 @@ extern const char unaligned_trap_pc[];
 extern const char mov_ss_trap_pc[];
 extern const char icebp_trap_pc[];
 extern const char exec_bp_pc[];
-extern const char bsf_trap_pc[];
+extern const char rcl_trap_pc[];
 extern const char io_trap_pc[];
 extern const char step_bp_pc[];
 // Where the single step of the step over breakpoint case must trap.
@@ -237,17 +237,18 @@ static __attribute__((noinline)) void run_second_page_breakpoint(uint32_t sym) {
                          : "memory");
 }
 
-/// Scans a dword in memory with bsf. libcpu translates bsf into a load followed by
-/// a branch on whether the loaded value is zero, so a symbolic value makes KLEE
-/// fork inside the instruction, after the access.
+/// Rotates a dword in memory with rcl. libcpu translates rcl into a load followed
+/// by a branch on whether the count is zero, so a symbolic count makes KLEE fork
+/// inside the instruction, after the access.
 ///
 /// @param ptr the address of the dword
+/// @param count the number of bits to rotate by
 /// @param sym the value of edx, see load_word()
-static __attribute__((noinline)) void scan_word(const volatile void *ptr, uint32_t sym) {
-    __asm__ __volatile__("bsfl (%[ptr]), %%eax\n" ASM_LABEL(bsf_trap_pc) "nop\n"
+static __attribute__((noinline)) void rotate_word(volatile void *ptr, uint32_t count, uint32_t sym) {
+    __asm__ __volatile__("rcll %%cl, (%[ptr])\n" ASM_LABEL(rcl_trap_pc) "nop\n"
                          : /* no outputs */
-                         : [ptr] "r"(ptr), "d"(sym)
-                         : "eax", "cc", "memory");
+                         : [ptr] "r"(ptr), "c"(count), "d"(sym)
+                         : "cc", "memory");
 }
 
 /// Reads a dword from the vmport I/O port into memory with insl. QEMU calls
@@ -285,7 +286,7 @@ static uintptr_t case_dr0(enum test_case c) {
         case CASE_EXEC_BREAKPOINT:
             return (uintptr_t) exec_bp_pc;
         case CASE_FORK_IN_ACCESS:
-            return (uintptr_t) &g_bsf_data;
+            return (uintptr_t) &g_rcl_data;
         case CASE_IO_SYNC:
             return (uintptr_t) &g_io_buffer;
         case CASE_STEP_OVER_BREAKPOINT:
@@ -323,7 +324,7 @@ static uintptr_t case_trap_pc(enum test_case c) {
         case CASE_EXEC_BREAKPOINT:
             return (uintptr_t) exec_bp_pc;
         case CASE_FORK_IN_ACCESS:
-            return (uintptr_t) bsf_trap_pc;
+            return (uintptr_t) rcl_trap_pc;
         case CASE_IO_SYNC:
             return (uintptr_t) io_trap_pc;
         case CASE_STEP_OVER_BREAKPOINT:
@@ -344,18 +345,6 @@ static __attribute__((noinline)) void fork_paths(uint32_t sym, uint32_t mask) {
         s2e_printf("path: sym & %#x is set\n", (unsigned) mask);
     } else {
         s2e_printf("path: sym & %#x is clear\n", (unsigned) mask);
-    }
-}
-
-/// Prepares the data of a case before the debug registers are set, because these
-/// stores would hit the breakpoint.
-///
-/// @param c the case
-/// @param sym the symbolic value in KLEE
-static void prepare_case(enum test_case c, uint32_t sym) {
-    if (c == CASE_FORK_IN_ACCESS) {
-        // In KLEE, the value is symbolic, and scan_word() forks on whether it is zero.
-        g_bsf_data = sym & 4;
     }
 }
 
@@ -381,7 +370,8 @@ static void run_case(enum test_case c, uint32_t sym) {
             run_exec_breakpoint(sym);
             break;
         case CASE_FORK_IN_ACCESS:
-            scan_word(&g_bsf_data, sym);
+            // In KLEE, the count is symbolic, and rotate_word() forks on whether it is zero.
+            rotate_word(&g_rcl_data, sym & 4, sym);
             break;
         case CASE_STEP_OVER_BREAKPOINT:
             run_step_over_breakpoint(sym);
@@ -502,7 +492,6 @@ static void run_all(const char *mode, uint32_t sym) {
 
         g_trapped = 0;
         g_resume_pc = case_trap_pc(c);
-        prepare_case(c, sym);
         if (set_debug_registers(case_dr0(c), case_dr7(c)) < 0) {
             s2e_printf("FAILED: %s (%s): could not set the debug registers\n", s_case_names[c], mode);
             ++g_failures;
@@ -572,7 +561,6 @@ static void child(void) {
 
             g_mode = mode;
             g_case = i;
-            prepare_case((enum test_case) i, sym);
             raise(SIGSTOP);
             run_case((enum test_case) i, sym);
         }
