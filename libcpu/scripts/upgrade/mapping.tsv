@@ -1,12 +1,12 @@
 # libcpu path <TAB> upstream QEMU path, as of the tag recorded in BASELINE.
 #
 # Only files that track upstream appear here. Hand-written files (cpu/state.h,
-# everything under src/s2e/, the QEMU 1.0 code that has not been replaced yet)
+# everything under src/s2e/) and files that mix code from several upstream files
 # are deliberately absent: they have no upstream counterpart to merge from.
 #
 # The merge driver is scripts/upgrade/merge.sh at the S2E source root.
 #
-# upstream-dirs: accel/tcg/ include/accel/tcg/ include/exec/
+# upstream-dirs: accel/tcg/ include/accel/tcg/ include/exec/ target/i386/tcg/ target/i386/tcg/system/
 # --- softmmu -------------------------------------------------------------
 src/accel/cputlb.c	accel/tcg/cputlb.c
 src/accel/ldst_common.c.inc	accel/tcg/ldst_common.c.inc
@@ -15,6 +15,7 @@ src/accel/tlb-bounds.h	accel/tcg/tlb-bounds.h
 include/cpu/accel/cpu-ldst.h	include/accel/tcg/cpu-ldst.h
 include/cpu/accel/cpu-ldst-common.h	include/accel/tcg/cpu-ldst-common.h
 include/cpu/accel/probe.h	include/accel/tcg/probe.h
+include/cpu/accel/cpu-mmu-index.h	include/accel/tcg/cpu-mmu-index.h
 include/cpu/exec/cputlb.h	include/exec/cputlb.h
 include/cpu/exec/tlb-flags.h	include/exec/tlb-flags.h
 include/cpu/exec/memattrs.h	include/exec/memattrs.h
@@ -41,8 +42,7 @@ include/cpu/accel/cpu-loop.h	include/accel/tcg/cpu-loop.h
 src/accel/translator.c	accel/tcg/translator.c
 include/cpu/exec/translator.h	include/exec/translator.h
 # --- headers of upstream's x86 cpu.h and helpers -------------------------
-# Of these, libcpu's own code includes only cpu/apic.h, which also declares
-# cpu_is_bsp() for the QEMU 1.0 helpers. topology.h takes its QAPI enum from
+# cpu/apic.h also declares cpu_is_bsp(). topology.h takes its QAPI enum from
 # the hand-written cpu/qapi-deps.h. include/hw/, include/standard-headers/
 # and target/i386/kvm/ are not in upstream-dirs, because the other files
 # there are not imported.
@@ -53,3 +53,35 @@ include/cpu/hw/hyperv/hyperv-proto.h	include/hw/hyperv/hyperv-proto.h
 include/cpu/hw/i386/topology.h	include/hw/i386/topology.h
 include/cpu/i386/kvm/hyperv-proto.h	target/i386/kvm/hyperv-proto.h
 include/cpu/standard-headers/asm-x86/kvm_para.h	include/standard-headers/asm-x86/kvm_para.h
+# --- x86 decoder and helpers ----------------------------------------------
+# target-i386/helper.c and tcg-cpu.c take single functions from several upstream
+# files, so they have no row.
+src/target-i386/helper.h	target/i386/helper.h
+src/target-i386/ops_sse.h	target/i386/ops_sse.h
+src/target-i386/svm.h	target/i386/svm.h
+src/target-i386/tcg/translate.c	target/i386/tcg/translate.c
+src/target-i386/tcg/decode-new.h	target/i386/tcg/decode-new.h
+src/target-i386/tcg/decode-new.c.inc	target/i386/tcg/decode-new.c.inc
+src/target-i386/tcg/emit.c.inc	target/i386/tcg/emit.c.inc
+src/target-i386/tcg/helper-tcg.h	target/i386/tcg/helper-tcg.h
+src/target-i386/tcg/seg_helper.h	target/i386/tcg/seg_helper.h
+src/target-i386/tcg/tcg-cpu.h	target/i386/tcg/tcg-cpu.h
+src/target-i386/tcg/access.h	target/i386/tcg/access.h
+src/target-i386/tcg/access.c	target/i386/tcg/access.c
+src/target-i386/tcg/bpt_helper.c	target/i386/tcg/bpt_helper.c
+src/target-i386/tcg/cc_helper.c	target/i386/tcg/cc_helper.c
+src/target-i386/tcg/cc_helper_template.h.inc	target/i386/tcg/cc_helper_template.h.inc
+src/target-i386/tcg/excp_helper.c	target/i386/tcg/excp_helper.c
+src/target-i386/tcg/fpu_helper.c	target/i386/tcg/fpu_helper.c
+src/target-i386/tcg/int_helper.c	target/i386/tcg/int_helper.c
+src/target-i386/tcg/mem_helper.c	target/i386/tcg/mem_helper.c
+src/target-i386/tcg/misc_helper.c	target/i386/tcg/misc_helper.c
+src/target-i386/tcg/mpx_helper.c	target/i386/tcg/mpx_helper.c
+src/target-i386/tcg/ops_sse_header.h.inc	target/i386/tcg/ops_sse_header.h.inc
+src/target-i386/tcg/seg_helper.c	target/i386/tcg/seg_helper.c
+src/target-i386/tcg/system/bpt_helper.c	target/i386/tcg/system/bpt_helper.c
+src/target-i386/tcg/system/excp_helper.c	target/i386/tcg/system/excp_helper.c
+src/target-i386/tcg/system/misc_helper.c	target/i386/tcg/system/misc_helper.c
+src/target-i386/tcg/system/seg_helper.c	target/i386/tcg/system/seg_helper.c
+src/target-i386/tcg/system/smm_helper.c	target/i386/tcg/system/smm_helper.c
+src/target-i386/tcg/system/svm_helper.c	target/i386/tcg/system/svm_helper.c
