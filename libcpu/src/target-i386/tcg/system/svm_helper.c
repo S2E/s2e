@@ -517,22 +517,23 @@ void cpu_svm_check_intercept_param(CPUX86State *env, uint32_t type, uint64_t par
     }
 
     if (type == SVM_EXIT_MSR) {
+        target_ulong ecx = RR_cpu(env, regs[R_ECX]); /* S2E */
         /* FIXME: this should be read in at vmrun (faster this way?) */
         uint64_t addr = x86_ldq_phys(cs, env->vm_vmcb + offsetof(struct vmcb, control.msrpm_base_pa));
         uint32_t t0, t1;
 
-        switch ((uint32_t) env->regs[R_ECX]) {
+        switch ((uint32_t) ecx) {
             case 0 ... 0x1fff:
-                t0 = (env->regs[R_ECX] * 2) % 8;
-                t1 = (env->regs[R_ECX] * 2) / 8;
+                t0 = (ecx * 2) % 8;
+                t1 = (ecx * 2) / 8;
                 break;
             case 0xc0000000 ... 0xc0001fff:
-                t0 = (8192 + env->regs[R_ECX] - 0xc0000000) * 2;
+                t0 = (8192 + ecx - 0xc0000000) * 2;
                 t1 = (t0 / 8);
                 t0 %= 8;
                 break;
             case 0xc0010000 ... 0xc0011fff:
-                t0 = (16384 + env->regs[R_ECX] - 0xc0010000) * 2;
+                t0 = (16384 + ecx - 0xc0010000) * 2;
                 t1 = (t0 / 8);
                 t0 %= 8;
                 break;
@@ -590,6 +591,8 @@ void cpu_vmexit(CPUX86State *env, uint64_t exit_code, uint64_t exit_info_1, uint
     cpu_loop_exit(cs);
 }
 
+/* S2E: the CPU loop calls this function, also when the registers are in KLEE's copy,
+   which is why it uses RR_cpu() and WR_cpu(). */
 void do_vmexit(CPUX86State *env) {
     CPUState *cs = env_cpu(env);
     int cpl = env->hflags & HF_CPL_MASK;
@@ -624,8 +627,8 @@ void do_vmexit(CPUX86State *env) {
 
     x86_stq_phys(cs, env->vm_vmcb + offsetof(struct vmcb, save.rflags), cpu_compute_eflags(env));
     x86_stq_phys(cs, env->vm_vmcb + offsetof(struct vmcb, save.rip), env->eip);
-    x86_stq_phys(cs, env->vm_vmcb + offsetof(struct vmcb, save.rsp), env->regs[R_ESP]);
-    x86_stq_phys(cs, env->vm_vmcb + offsetof(struct vmcb, save.rax), env->regs[R_EAX]);
+    x86_stq_phys(cs, env->vm_vmcb + offsetof(struct vmcb, save.rsp), RR_cpu(env, regs[R_ESP]));
+    x86_stq_phys(cs, env->vm_vmcb + offsetof(struct vmcb, save.rax), RR_cpu(env, regs[R_EAX]));
     x86_stq_phys(cs, env->vm_vmcb + offsetof(struct vmcb, save.dr7), env->dr[7]);
     x86_stq_phys(cs, env->vm_vmcb + offsetof(struct vmcb, save.dr6), env->dr[6]);
     x86_stb_phys(cs, env->vm_vmcb + offsetof(struct vmcb, save.cpl), env->hflags & HF_CPL_MASK);
@@ -676,8 +679,8 @@ void do_vmexit(CPUX86State *env) {
     svm_load_seg_cache(env, MMU_PHYS_IDX, env->vm_hsave + offsetof(struct vmcb, save.ds), R_DS);
 
     env->eip = x86_ldq_phys(cs, env->vm_hsave + offsetof(struct vmcb, save.rip));
-    env->regs[R_ESP] = x86_ldq_phys(cs, env->vm_hsave + offsetof(struct vmcb, save.rsp));
-    env->regs[R_EAX] = x86_ldq_phys(cs, env->vm_hsave + offsetof(struct vmcb, save.rax));
+    WR_cpu(env, regs[R_ESP], x86_ldq_phys(cs, env->vm_hsave + offsetof(struct vmcb, save.rsp)));
+    WR_cpu(env, regs[R_EAX], x86_ldq_phys(cs, env->vm_hsave + offsetof(struct vmcb, save.rax)));
 
     env->dr[6] = x86_ldq_phys(cs, env->vm_hsave + offsetof(struct vmcb, save.dr6));
 

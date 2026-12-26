@@ -27,8 +27,10 @@
  * after generating a call to a helper that uses this.
  */
 void cpu_load_eflags(CPUX86State *env, int eflags, int update_mask) {
-    CC_SRC = eflags & (CC_O | CC_S | CC_Z | CC_A | CC_P | CC_C);
-    CC_OP = CC_OP_EFLAGS;
+    /* S2E: native code also calls this function when the flags are in KLEE's copy
+       of the registers. */
+    WR_cpu(env, cc_src, eflags & (CC_O | CC_S | CC_Z | CC_A | CC_P | CC_C));
+    WR_cpu(env, cc_op, CC_OP_EFLAGS);
     env->df = 1 - (2 * ((eflags >> 10) & 1));
     env->eflags = (env->eflags & ~update_mask) | (eflags & update_mask) | 0x2;
 }

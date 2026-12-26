@@ -278,7 +278,9 @@ psz_q:
 }
 
 uint32_t cpu_cc_compute_all(CPUX86State *env) {
-    return helper_cc_compute_all(CC_DST, CC_SRC, CC_SRC2, CC_OP);
+    /* S2E: native code also calls this function when the flags are in KLEE's copy
+       of the registers. */
+    return helper_cc_compute_all(RR_cpu(env, cc_dst), RR_cpu(env, cc_src), RR_cpu(env, cc_src2), RR_cpu(env, cc_op));
 }
 
 target_ulong helper_cc_compute_c(target_ulong dst, target_ulong src1, target_ulong src2, int op) {

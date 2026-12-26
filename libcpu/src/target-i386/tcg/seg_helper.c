@@ -26,21 +26,24 @@
 #include "seg_helper.h"
 #include "tcg-cpu.h"
 
+/* S2E: KLEE can call helper_load_seg() and helper_iret_protected() as native
+   functions (helper_register_symbols()). They and their callees use RR_cpu() and
+   WR_cpu() for the general-purpose registers. */
 #ifdef TARGET_X86_64
-#define SET_ESP(val, sp_mask)                                                   \
-    do {                                                                        \
-        if ((sp_mask) == 0xffff) {                                              \
-            env->regs[R_ESP] = (env->regs[R_ESP] & ~0xffff) | ((val) & 0xffff); \
-        } else if ((sp_mask) == 0xffffffffLL) {                                 \
-            env->regs[R_ESP] = (uint32_t) (val);                                \
-        } else {                                                                \
-            env->regs[R_ESP] = (val);                                           \
-        }                                                                       \
+#define SET_ESP(val, sp_mask)                                                                  \
+    do {                                                                                       \
+        if ((sp_mask) == 0xffff) {                                                             \
+            WR_cpu(env, regs[R_ESP], (RR_cpu(env, regs[R_ESP]) & ~0xffff) | ((val) & 0xffff)); \
+        } else if ((sp_mask) == 0xffffffffLL) {                                                \
+            WR_cpu(env, regs[R_ESP], (uint32_t) (val));                                        \
+        } else {                                                                               \
+            WR_cpu(env, regs[R_ESP], (val));                                                   \
+        }                                                                                      \
     } while (0)
 #else
-#define SET_ESP(val, sp_mask)                                                     \
-    do {                                                                          \
-        env->regs[R_ESP] = (env->regs[R_ESP] & ~(sp_mask)) | ((val) & (sp_mask)); \
+#define SET_ESP(val, sp_mask)                                                                    \
+    do {                                                                                         \
+        WR_cpu(env, regs[R_ESP], (RR_cpu(env, regs[R_ESP]) & ~(sp_mask)) | ((val) & (sp_mask))); \
     } while (0)
 #endif
 
@@ -366,14 +369,14 @@ static void switch_tss_ra(CPUX86State *env, int tss_selector, uint32_t e1, uint3
         /* 32 bit */
         access_stl(&old, env->tr.base + 0x20, next_eip);
         access_stl(&old, env->tr.base + 0x24, old_eflags);
-        access_stl(&old, env->tr.base + (0x28 + 0 * 4), env->regs[R_EAX]);
-        access_stl(&old, env->tr.base + (0x28 + 1 * 4), env->regs[R_ECX]);
-        access_stl(&old, env->tr.base + (0x28 + 2 * 4), env->regs[R_EDX]);
-        access_stl(&old, env->tr.base + (0x28 + 3 * 4), env->regs[R_EBX]);
-        access_stl(&old, env->tr.base + (0x28 + 4 * 4), env->regs[R_ESP]);
-        access_stl(&old, env->tr.base + (0x28 + 5 * 4), env->regs[R_EBP]);
-        access_stl(&old, env->tr.base + (0x28 + 6 * 4), env->regs[R_ESI]);
-        access_stl(&old, env->tr.base + (0x28 + 7 * 4), env->regs[R_EDI]);
+        access_stl(&old, env->tr.base + (0x28 + 0 * 4), RR_cpu(env, regs[R_EAX]));
+        access_stl(&old, env->tr.base + (0x28 + 1 * 4), RR_cpu(env, regs[R_ECX]));
+        access_stl(&old, env->tr.base + (0x28 + 2 * 4), RR_cpu(env, regs[R_EDX]));
+        access_stl(&old, env->tr.base + (0x28 + 3 * 4), RR_cpu(env, regs[R_EBX]));
+        access_stl(&old, env->tr.base + (0x28 + 4 * 4), RR_cpu(env, regs[R_ESP]));
+        access_stl(&old, env->tr.base + (0x28 + 5 * 4), RR_cpu(env, regs[R_EBP]));
+        access_stl(&old, env->tr.base + (0x28 + 6 * 4), RR_cpu(env, regs[R_ESI]));
+        access_stl(&old, env->tr.base + (0x28 + 7 * 4), RR_cpu(env, regs[R_EDI]));
         for (i = 0; i < 6; i++) {
             access_stw(&old, env->tr.base + (0x48 + i * 4), env->segs[i].selector);
         }
@@ -381,14 +384,14 @@ static void switch_tss_ra(CPUX86State *env, int tss_selector, uint32_t e1, uint3
         /* 16 bit */
         access_stw(&old, env->tr.base + 0x0e, next_eip);
         access_stw(&old, env->tr.base + 0x10, old_eflags);
-        access_stw(&old, env->tr.base + (0x12 + 0 * 2), env->regs[R_EAX]);
-        access_stw(&old, env->tr.base + (0x12 + 1 * 2), env->regs[R_ECX]);
-        access_stw(&old, env->tr.base + (0x12 + 2 * 2), env->regs[R_EDX]);
-        access_stw(&old, env->tr.base + (0x12 + 3 * 2), env->regs[R_EBX]);
-        access_stw(&old, env->tr.base + (0x12 + 4 * 2), env->regs[R_ESP]);
-        access_stw(&old, env->tr.base + (0x12 + 5 * 2), env->regs[R_EBP]);
-        access_stw(&old, env->tr.base + (0x12 + 6 * 2), env->regs[R_ESI]);
-        access_stw(&old, env->tr.base + (0x12 + 7 * 2), env->regs[R_EDI]);
+        access_stw(&old, env->tr.base + (0x12 + 0 * 2), RR_cpu(env, regs[R_EAX]));
+        access_stw(&old, env->tr.base + (0x12 + 1 * 2), RR_cpu(env, regs[R_ECX]));
+        access_stw(&old, env->tr.base + (0x12 + 2 * 2), RR_cpu(env, regs[R_EDX]));
+        access_stw(&old, env->tr.base + (0x12 + 3 * 2), RR_cpu(env, regs[R_EBX]));
+        access_stw(&old, env->tr.base + (0x12 + 4 * 2), RR_cpu(env, regs[R_ESP]));
+        access_stw(&old, env->tr.base + (0x12 + 5 * 2), RR_cpu(env, regs[R_EBP]));
+        access_stw(&old, env->tr.base + (0x12 + 6 * 2), RR_cpu(env, regs[R_ESI]));
+        access_stw(&old, env->tr.base + (0x12 + 7 * 2), RR_cpu(env, regs[R_EDI]));
         for (i = 0; i < 4; i++) {
             access_stw(&old, env->tr.base + (0x22 + i * 2), env->segs[i].selector);
         }
@@ -475,12 +478,12 @@ static void switch_tss_ra(CPUX86State *env, int tss_selector, uint32_t e1, uint3
     if (type & 8) {
         cpu_load_eflags(env, new_eflags, eflags_mask);
         for (i = 0; i < 8; i++) {
-            env->regs[i] = new_regs[i];
+            WR_cpu(env, regs[i], new_regs[i]);
         }
     } else {
         cpu_load_eflags(env, new_eflags, eflags_mask & 0xffff);
         for (i = 0; i < 8; i++) {
-            env->regs[i] = (env->regs[i] & 0xffff0000) | new_regs[i];
+            WR_cpu(env, regs[i], (RR_cpu(env, regs[i]) & 0xffff0000) | new_regs[i]);
         }
     }
     if (new_eflags & VM_MASK) {
@@ -557,7 +560,7 @@ static void switch_tss_ra(CPUX86State *env, int tss_selector, uint32_t e1, uint3
         sa.env = env;
         sa.ra = retaddr;
         sa.mmu_index = x86_mmu_index_pl(env, cpl);
-        sa.sp = env->regs[R_ESP];
+        sa.sp = RR_cpu(env, regs[R_ESP]);
         if (env->segs[R_SS].flags & DESC_B_MASK) {
             sa.sp_mask = 0xffffffff;
         } else {
@@ -1914,7 +1917,7 @@ static inline void helper_ret_protected(CPUX86State *env, int shift, int is_iret
     {
         sa.sp_mask = get_sp_mask(env->segs[R_SS].flags);
     }
-    sa.sp = env->regs[R_ESP];
+    sa.sp = RR_cpu(env, regs[R_ESP]);
     sa.ss_base = env->segs[R_SS].base;
     new_eflags = 0; /* avoid warning */
 #ifdef TARGET_X86_64
