@@ -39,6 +39,12 @@ struct HandlerInfo {
 HandlerInfo handlerInfo[] = {
 #define add(name, handler, ret) {name, &SpecialFunctionHandler::handler, false, ret, false}
 #define addDNR(name, handler)   {name, &SpecialFunctionHandler::handler, true, false, false}
+    // IntrinsicCleanerPass lowers the LLVM intrinsics to calls to these
+    // functions. The native versions cannot access the memory objects of the
+    // execution state, such as the local variables of the interpreted code.
+    add("memcpy", handleMemMove, true),
+    add("memmove", handleMemMove, true),
+    add("memset", handleMemSet, true),
 #undef addDNR
 #undef add
 };
@@ -117,4 +123,39 @@ bool SpecialFunctionHandler::handle(ExecutionState &state, Function *f, KInstruc
     }
 
     return false;
+}
+
+void SpecialFunctionHandler::handleMemMove(ExecutionState &state, KInstruction *target,
+                                           std::vector<ref<Expr>> &arguments) {
+    assert(arguments.size() == 3);
+    auto dst = executor.concretizeArgument(state, arguments[0]);
+    auto src = executor.concretizeArgument(state, arguments[1]);
+    auto size = executor.concretizeArgument(state, arguments[2]);
+
+    // Read everything first, because the regions of memmove may overlap.
+    std::vector<ref<Expr>> data;
+    data.reserve(size);
+    for (uint64_t i = 0; i < size; ++i) {
+        data.push_back(state.executeMemoryRead(src + i, 1));
+    }
+
+    for (uint64_t i = 0; i < size; ++i) {
+        state.executeMemoryWrite(dst + i, data[i]);
+    }
+
+    state.llvm.bindLocal(target, ConstantExpr::create(dst, arguments[0]->getWidth()));
+}
+
+void SpecialFunctionHandler::handleMemSet(ExecutionState &state, KInstruction *target,
+                                          std::vector<ref<Expr>> &arguments) {
+    assert(arguments.size() == 3);
+    auto dst = executor.concretizeArgument(state, arguments[0]);
+    auto value = ExtractExpr::create(arguments[1], 0, Expr::Int8);
+    auto size = executor.concretizeArgument(state, arguments[2]);
+
+    for (uint64_t i = 0; i < size; ++i) {
+        state.executeMemoryWrite(dst + i, value);
+    }
+
+    state.llvm.bindLocal(target, ConstantExpr::create(dst, arguments[0]->getWidth()));
 }

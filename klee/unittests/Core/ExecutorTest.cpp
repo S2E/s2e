@@ -1828,4 +1828,37 @@ TEST(ExecutorTest, MetadataOperandsAreNotInterned) {
     EXPECT_EQ(ki->operands[2], -1) << "the metadata operand must not have a constant table entry";
 }
 
+// ============================================================
+// memcpy, memmove and memset
+//
+// IntrinsicCleaner lowers the memory intrinsics to calls to these functions.
+// They must work on the local variables of the interpreted code.
+// ============================================================
+
+/// Run a function from memfuncs.bc on concrete arguments.
+static uint64_t evalMemFunction(const char *name, const std::vector<ref<Expr>> &args) {
+    llvm::LLVMContext ctx;
+    TestExecutor executor(ctx, MEMFUNCS_BC_PATH);
+    llvm::Function *fn = executor.getLLVMModule()->getFunction(name);
+    assert(fn && "function not found in memfuncs.bc");
+    ExecutionStatePtr s = executor.createState();
+    auto r = executor.runFunction(*s, fn, args);
+    return dyn_cast<klee::ConstantExpr>(r)->getZExtValue();
+}
+
+TEST(ExecutorTest, MemcpyBetweenLocals) {
+    const uint64_t a = 0x1122334455667788ull, b = 0x99aabbccddeeff00ull;
+    EXPECT_EQ(evalMemFunction("copy_local", {klee::ConstantExpr::create(a, 64), klee::ConstantExpr::create(b, 64)}),
+              a + 3 * b + 5 * (a ^ b));
+}
+
+TEST(ExecutorTest, MemmoveOverlapping) {
+    const uint64_t a = 0x1122334455667788ull;
+    EXPECT_EQ(evalMemFunction("move_overlapping", {klee::ConstantExpr::create(a, 64)}), a);
+}
+
+TEST(ExecutorTest, MemsetUsesLowByte) {
+    EXPECT_EQ(evalMemFunction("set_local", {klee::ConstantExpr::create(0x12345a7, 32)}), 0xa7a7a7a7a7ull);
+}
+
 } // namespace

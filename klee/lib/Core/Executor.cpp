@@ -1460,6 +1460,19 @@ extern "C" {
 typedef uint64_t (*external_fcn_t)(...);
 }
 
+uint64_t Executor::concretizeArgument(ExecutionState &state, ref<Expr> argument) {
+    ref<Expr> arg = state.toUnique(argument);
+    if (ConstantExpr *CE = dyn_cast<ConstantExpr>(arg)) {
+        return CE->getZExtValue();
+    }
+
+    auto concreteArg = dyn_cast<ConstantExpr>(state.concolics()->evaluate(arg));
+    assert(concreteArg && "Could not evaluate argument");
+
+    fork(state, EqExpr::create(concreteArg, arg), false, reexecuteCurrentInstructionInForkedState);
+    return concreteArg->getZExtValue();
+}
+
 void Executor::callExternalFunction(ExecutionState &state, KInstruction *target, Function *function,
                                     std::vector<ref<Expr>> &arguments) {
     // check if specialFunctionHandler wants it
@@ -1469,25 +1482,8 @@ void Executor::callExternalFunction(ExecutionState &state, KInstruction *target,
 
     ExternalDispatcher::Arguments cas;
 
-    unsigned i = 1;
-    for (std::vector<ref<Expr>>::iterator ai = arguments.begin(), ae = arguments.end(); ai != ae; ++ai, ++i) {
-        ref<Expr> arg = state.toUnique(*ai);
-        if (ConstantExpr *CE = dyn_cast<ConstantExpr>(arg)) {
-            // XXX kick toMemory functions from here
-            cas.push_back(CE->getZExtValue());
-        } else {
-            // Fork all possible concrete solutions
-            klee::ref<klee::ConstantExpr> concreteArg;
-            klee::ref<klee::Expr> ca = state.concolics()->evaluate(arg);
-            assert(dyn_cast<klee::ConstantExpr>(ca) && "Could not evaluate address");
-            concreteArg = dyn_cast<klee::ConstantExpr>(ca);
-
-            klee::ref<klee::Expr> condition = EqExpr::create(concreteArg, arg);
-
-            fork(state, condition, false, reexecuteCurrentInstructionInForkedState);
-
-            cas.push_back(concreteArg->getZExtValue());
-        }
+    for (const auto &argument : arguments) {
+        cas.push_back(concretizeArgument(state, argument));
     }
 
     if (!SuppressExternalWarnings) {

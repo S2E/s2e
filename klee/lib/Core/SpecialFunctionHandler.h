@@ -62,6 +62,10 @@ public:
     /// Add user handler function
     void addUHandler(llvm::Function *f, FunctionHandler handler);
 
+    /// Handles memcpy and memmove.
+    void handleMemMove(ExecutionState &state, KInstruction *target, std::vector<ref<Expr>> &arguments);
+    void handleMemSet(ExecutionState &state, KInstruction *target, std::vector<ref<Expr>> &arguments);
+
     bool handle(ExecutionState &state, llvm::Function *f, KInstruction *target, std::vector<ref<Expr>> &arguments);
 };
 } // namespace klee
