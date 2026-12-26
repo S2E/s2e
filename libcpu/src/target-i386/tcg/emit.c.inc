@@ -3453,6 +3453,15 @@ static void gen_RORX(DisasContext *s, X86DecodedInsn *decode) {
 }
 
 #ifndef CONFIG_USER_ONLY
+/* S2E: the custom instruction (0f 3f), with which guest code calls S2E. */
+static void gen_S2EOP(DisasContext *s, X86DecodedInsn *decode) {
+#ifdef CONFIG_SYMBEX
+    se_tr_custom_instruction(&s->se, s->base.pc_next, s->se_operand);
+#else
+    gen_helper_se_opcode(tcg_constant_i64(s->se_operand));
+#endif
+}
+
 static void gen_RSM(DisasContext *s, X86DecodedInsn *decode) {
     gen_helper_rsm(tcg_env);
     assume_cc_op(s, CC_OP_EFLAGS);

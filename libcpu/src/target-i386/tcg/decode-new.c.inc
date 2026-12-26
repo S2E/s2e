@@ -301,11 +301,11 @@ static inline uint32_t x86_ldl_code(CPUX86State *env, DisasContext *s) {
     return translator_ldl_end(env, &s->base, advance_pc(env, s, 4), MO_LE);
 }
 
-#ifdef TARGET_X86_64
+/* S2E: also defined for i386, because the S2E instruction (0f 3f) has an 8-byte
+   operand. */
 static inline uint64_t x86_ldq_code(CPUX86State *env, DisasContext *s) {
     return translator_ldq_end(env, &s->base, advance_pc(env, s, 8), MO_LE);
 }
-#endif
 
 static target_ulong insn_get_addr(CPUX86State *env, DisasContext *s, MemOp ot) {
     target_ulong ret;
@@ -1200,6 +1200,20 @@ static void decode_MOV_CR_DR(DisasContext *s, CPUX86State *env, X86OpEntry *entr
     entry->gen = gen_MOV;
 }
 
+/* S2E: the custom instruction, which is followed by an 8-byte operand. */
+static void decode_0F3F(DisasContext *s, CPUX86State *env, X86OpEntry *entry, uint8_t *b) {
+    static const X86OpEntry s2e_op = X86_OP_ENTRY0(S2EOP);
+
+#ifdef CONFIG_SYMBEX
+    if (!se_tr_custom_instruction_allowed()) {
+        *entry = UNKNOWN_OPCODE;
+        return;
+    }
+#endif
+    s->se_operand = x86_ldq_code(env, s);
+    *entry = s2e_op;
+}
+
 static const X86OpEntry opcodes_0F[256] = {
     [0x00] = X86_OP_ENTRY1(multi0F, nop, v, nolea), /* unconverted */
     [0x01] = X86_OP_ENTRY1(multi0F, nop, v, nolea), /* unconverted */
@@ -1373,6 +1387,7 @@ static const X86OpEntry opcodes_0F[256] = {
 
     [0x38] = X86_OP_GROUP0(0F38),
     [0x3a] = X86_OP_GROUP0(0F3A),
+    [0x3f] = X86_OP_GROUP0(0F3F), /* S2E */
 
     [0x48] = X86_OP_ENTRY2(CMOVcc, G, v, E, v, cpuid(CMOV)),
     [0x49] = X86_OP_ENTRY2(CMOVcc, G, v, E, v, cpuid(CMOV)),

@@ -210,3 +210,6 @@ DEF_HELPER_1(emms, void, env)
 #include "tcg/ops_sse_header.h.inc"
 
 DEF_HELPER_1(rdrand, tl, env)
+
+/* S2E: the helpers that S2E adds. */
+#include "cpu/se_helper.h"
