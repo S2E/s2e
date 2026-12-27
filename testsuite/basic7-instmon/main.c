@@ -54,8 +54,15 @@ __attribute__((noinline)) char rotate(char c) {
     return c;
 }
 
+// The instrumentation needs a concrete return value to tell good paths from bad ones.
+// Comparing the characters with setcc would return a symbolic value without forking the path.
+// The empty asm statement forces the compiler to emit a conditional branch instead.
 __attribute__((noinline)) int is_good(char a, char b) {
-    return a == b;
+    if (a != b) {
+        __asm__ __volatile__("");
+        return 0;
+    }
+    return 1;
 }
 
 int main(int argc, char **argv) {
