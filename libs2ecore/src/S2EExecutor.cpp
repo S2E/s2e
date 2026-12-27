@@ -22,6 +22,7 @@
 ///
 
 #include <s2e/CorePlugin.h>
+#include <s2e/ExprInterface.h>
 #include <s2e/S2E.h>
 #include <s2e/S2EExecutionState.h>
 #include <s2e/S2EExecutor.h>
@@ -1791,6 +1792,9 @@ void s2e_set_cc_op_eflags(struct CPUX86State *env1) {
 }
 
 void s2e_switch_to_symbolic(void *retaddr) {
+    // jumpToSymbolic() does not return to the helper that got the expression
+    // manager, so the helper cannot free it.
+    s2e_expr_mgr_clear();
     cpu_restore_state(env_cpu(env), (uintptr_t) retaddr);
     g_s2e_state->jumpToSymbolic();
 }
