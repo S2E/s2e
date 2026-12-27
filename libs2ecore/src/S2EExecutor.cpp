@@ -1005,8 +1005,10 @@ bool S2EExecutor::finalizeTranslationBlockExec(S2EExecutionState *state) {
 
 void S2EExecutor::updateClockScaling() {
     int scaling = ClockSlowDownConcrete;
-    if (g_s2e_fast_concrete_invocation) {
-        // Concrete execution
+    if (g_s2e_fast_concrete_invocation || env_cpu(env)->halted) {
+        // Concrete execution, or no execution at all. The wait for the next timer
+        // interrupt of a halted guest would otherwise take as much longer on the
+        // host as the clock is slowed down.
         scaling = ClockSlowDownConcrete;
     } else {
         // Symbolic execution
@@ -1188,6 +1190,12 @@ void S2EExecutor::cleanupTranslationBlock(S2EExecutionState *state) {
 
     state->llvm.prevPC = 0;
     state->llvm.pc = m_dummyMain->getInstructions();
+
+    if (env_cpu(env)->halted) {
+        // The block ended with a halt. No other block runs until the next interrupt,
+        // so nothing else would update the clock scale.
+        updateClockScaling();
+    }
 }
 
 klee::ref<klee::Expr> S2EExecutor::executeFunction(S2EExecutionState *state, llvm::Function *function,
