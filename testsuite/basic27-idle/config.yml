@@ -1,0 +1,9 @@
+test:
+    description: "Checks that an idle guest halts, wakes up on time and does not block other states"
+
+    targets:
+        - linux64-basic27-idle
+        - linux32-basic27-idle
+
+    build-options:
+        post-project-generation-script: fix-config.sh
