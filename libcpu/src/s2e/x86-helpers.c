@@ -241,22 +241,30 @@ int apic_msr_write(APICCommonState *s, int index, uint64_t val) {
  * The XSAVE state components.
  */
 
-#define SE_XSAVE_AREA(bit, type, field) [bit] = {.size = sizeof(type), .offset = offsetof(X86XSaveArea, field)}
-#define SE_XSAVE_LEGACY_SIZE            (sizeof(X86LegacyXSaveArea) + sizeof(X86XSaveHeader))
+#define SE_XSAVE_AREA(bit, type, field, ...) \
+    [bit] = {.size = sizeof(type), .offset = offsetof(X86XSaveArea, field), .features = {__VA_ARGS__}}
+#define SE_XSAVE_LEGACY_SIZE (sizeof(X86LegacyXSaveArea) + sizeof(X86XSaveHeader))
 
-/* Upstream also lists the CPUID features that enable each component. libcpu does
-   not need them, because no CPU model has XSAVE (see TCG_EXT_FEATURES). The
-   initializers are static so that the bitcode has its own copy of the table. */
+/* The table of upstream's cpu.c, without the components that libcpu does not
+   implement. The offsets are static initializers, because the bitcode has its own
+   copy of the table. */
 ExtSaveArea x86_ext_save_areas[XSAVE_STATE_AREA_COUNT] = {
-    [XSTATE_FP_BIT] = {.size = SE_XSAVE_LEGACY_SIZE, .offset = offsetof(X86XSaveArea, legacy)},
-    [XSTATE_SSE_BIT] = {.size = SE_XSAVE_LEGACY_SIZE, .offset = offsetof(X86XSaveArea, legacy)},
-    SE_XSAVE_AREA(XSTATE_YMM_BIT, XSaveAVX, avx_state),
-    SE_XSAVE_AREA(XSTATE_BNDREGS_BIT, XSaveBNDREG, bndreg_state),
-    SE_XSAVE_AREA(XSTATE_BNDCSR_BIT, XSaveBNDCSR, bndcsr_state),
-    SE_XSAVE_AREA(XSTATE_OPMASK_BIT, XSaveOpmask, opmask_state),
-    SE_XSAVE_AREA(XSTATE_ZMM_Hi256_BIT, XSaveZMM_Hi256, zmm_hi256_state),
-    SE_XSAVE_AREA(XSTATE_Hi16_ZMM_BIT, XSaveHi16_ZMM, hi16_zmm_state),
-    SE_XSAVE_AREA(XSTATE_PKRU_BIT, XSavePKRU, pkru_state),
+    [XSTATE_FP_BIT] = {.size = SE_XSAVE_LEGACY_SIZE,
+                       .offset = offsetof(X86XSaveArea, legacy),
+                       .features = {{FEAT_1_ECX, CPUID_EXT_XSAVE}}},
+    [XSTATE_SSE_BIT] = {.size = SE_XSAVE_LEGACY_SIZE,
+                        .offset = offsetof(X86XSaveArea, legacy),
+                        .features = {{FEAT_1_ECX, CPUID_EXT_XSAVE}}},
+    SE_XSAVE_AREA(XSTATE_YMM_BIT, XSaveAVX, avx_state, {FEAT_1_ECX, CPUID_EXT_AVX}),
+    SE_XSAVE_AREA(XSTATE_BNDREGS_BIT, XSaveBNDREG, bndreg_state, {FEAT_7_0_EBX, CPUID_7_0_EBX_MPX}),
+    SE_XSAVE_AREA(XSTATE_BNDCSR_BIT, XSaveBNDCSR, bndcsr_state, {FEAT_7_0_EBX, CPUID_7_0_EBX_MPX}),
+    SE_XSAVE_AREA(XSTATE_OPMASK_BIT, XSaveOpmask, opmask_state, {FEAT_7_0_EBX, CPUID_7_0_EBX_AVX512F},
+                  {FEAT_7_1_EDX, CPUID_7_1_EDX_AVX10}),
+    SE_XSAVE_AREA(XSTATE_ZMM_Hi256_BIT, XSaveZMM_Hi256, zmm_hi256_state, {FEAT_7_0_EBX, CPUID_7_0_EBX_AVX512F},
+                  {FEAT_7_1_EDX, CPUID_7_1_EDX_AVX10}),
+    SE_XSAVE_AREA(XSTATE_Hi16_ZMM_BIT, XSaveHi16_ZMM, hi16_zmm_state, {FEAT_7_0_EBX, CPUID_7_0_EBX_AVX512F},
+                  {FEAT_7_1_EDX, CPUID_7_1_EDX_AVX10}),
+    SE_XSAVE_AREA(XSTATE_PKRU_BIT, XSavePKRU, pkru_state, {FEAT_7_0_ECX, CPUID_7_0_ECX_PKU}),
 };
 
 uint32_t xsave_area_size(uint64_t mask, bool compacted) {
