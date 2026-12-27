@@ -37,13 +37,13 @@
 
 #define TCG_TARGET_HAS_tst 1
 
+/* We do not support older SSE systems, only beginning with AVX1.  */
 #ifdef CONFIG_SYMBEX
 /* S2E: tcg-llvm.cpp does not translate vector ops. */
-#define TCG_TARGET_HAS_v64  0
-#define TCG_TARGET_HAS_v128 0
-#define TCG_TARGET_HAS_v256 0
+#define TCG_TARGET_HAS_v64  (have_avx1 && !tcg_ctx->gen_llvm)
+#define TCG_TARGET_HAS_v128 (have_avx1 && !tcg_ctx->gen_llvm)
+#define TCG_TARGET_HAS_v256 (have_avx2 && !tcg_ctx->gen_llvm)
 #else
-/* We do not support older SSE systems, only beginning with AVX1.  */
 #define TCG_TARGET_HAS_v64  have_avx1
 #define TCG_TARGET_HAS_v128 have_avx1
 #define TCG_TARGET_HAS_v256 have_avx2
