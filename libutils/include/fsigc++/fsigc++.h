@@ -272,7 +272,10 @@ public:
             }
         }
 
-        cleanup();
+        // cleanup() is not inlined, and some signals are emitted for each translation block
+        if (m_deletedSignals > 0) {
+            cleanup();
+        }
     }
 
     // This is intended for optimization purposes only.
