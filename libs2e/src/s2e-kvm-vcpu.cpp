@@ -284,14 +284,22 @@ int VCPU::setCPUID2(kvm_cpuid2 *cpuid) {
  * Snapshots will not work if using anything other that defaults.
  */
 
+    // The number of entries depends on the CPU model, so check the long mode bit too.
+    bool longMode = false;
+    for (unsigned i = 0; i < cpuid->nent; ++i) {
+        if (cpuid->entries[i].function == 0x80000001) {
+            longMode = cpuid->entries[i].edx & CPUID_EXT2_LM;
+        }
+    }
+
 /// This check ensures that users don't mistakenly use the wrong build of libs2e.
 #if defined(TARGET_X86_64)
-    if (cpuid->nent == 15) {
+    if (!longMode && cpuid->nent == 15) {
         fprintf(stderr, "libs2e for 64-bit guests is used but the KVM client requested 32-bit features\n");
         exit(1);
     }
 #elif defined(TARGET_I386)
-    if (cpuid->nent == 21) {
+    if (longMode) {
         fprintf(stderr, "libs2e for 32-bit guests is used but the KVM client requested 64-bit features\n");
         exit(1);
     }
