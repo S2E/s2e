@@ -34,6 +34,7 @@
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
+#include "llvm/Support/DynamicLibrary.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/MemoryBuffer.h"
 
@@ -53,6 +54,12 @@ using namespace llvm;
 /// address is a callable symbol the external dispatcher can invoke directly.
 extern "C" int native_triple(int x) {
     return x * 3;
+}
+
+/// Native function that takes and returns 128-bit integers. Like native_triple(),
+/// it is called by the external dispatcher.
+extern "C" unsigned __int128 native_add128(unsigned __int128 a, unsigned __int128 b) {
+    return a + b;
 }
 
 namespace {
@@ -1913,6 +1920,55 @@ TEST(ExecutorTest, MathFunctions) {
     EXPECT_EQ(evalMathFunction("call_sin", arg), std::bit_cast<uint64_t>(sin(x)));
     EXPECT_EQ(evalMathFunction("call_cos", arg), std::bit_cast<uint64_t>(cos(x)));
     EXPECT_EQ(evalMathFunction("call_tan", arg), std::bit_cast<uint64_t>(tan(x)));
+}
+
+// ============================================================
+// External functions with 128-bit return values
+// ============================================================
+
+/// Call native_add128() from interpreted code. Clang passes a 128-bit argument
+/// as two i64, low half first.
+///
+/// \param returnsStruct whether the declaration returns {i64, i64} or i128
+static APInt evalAdd128(bool returnsStruct, const APInt &a, const APInt &b) {
+    llvm::LLVMContext ctx;
+    TestExecutor executor(ctx);
+    llvm::sys::DynamicLibrary::AddSymbol("native_add128", (void *) native_add128);
+
+    auto i64 = llvm::Type::getInt64Ty(ctx);
+    llvm::Type *retTy = llvm::Type::getInt128Ty(ctx);
+    if (returnsStruct) {
+        retTy = llvm::StructType::get(i64, i64);
+    }
+
+    auto fnTy = llvm::FunctionType::get(retTy, {i64, i64, i64, i64}, false);
+    auto module = executor.getLLVMModule();
+    auto callee = llvm::Function::Create(fnTy, llvm::Function::ExternalLinkage, "native_add128", module);
+    auto caller = llvm::Function::Create(fnTy, llvm::Function::ExternalLinkage, "caller", module);
+
+    llvm::IRBuilder<> builder(llvm::BasicBlock::Create(ctx, "entry", caller));
+    std::vector<llvm::Value *> args;
+    for (auto &arg : caller->args()) {
+        args.push_back(&arg);
+    }
+    builder.CreateRet(builder.CreateCall(callee, args));
+
+    ExecutionStatePtr s = executor.createState();
+    auto r = executor.runFunction(*s, caller,
+                                  {klee::ConstantExpr::create(a.extractBitsAsZExtValue(64, 0), 64),
+                                   klee::ConstantExpr::create(a.extractBitsAsZExtValue(64, 64), 64),
+                                   klee::ConstantExpr::create(b.extractBitsAsZExtValue(64, 0), 64),
+                                   klee::ConstantExpr::create(b.extractBitsAsZExtValue(64, 64), 64)});
+    return dyn_cast<klee::ConstantExpr>(r)->getAPValue();
+}
+
+TEST(ExecutorTest, ExternalFunctionReturns128Bits) {
+    // The sum of the low halves carries into the high half.
+    const APInt a(128, {0xffffffffffffff00ull, 0x1122334455667788ull});
+    const APInt b(128, {0x0000000000000123ull, 0x0102030405060708ull});
+
+    EXPECT_EQ(evalAdd128(false, a, b), a + b);
+    EXPECT_EQ(evalAdd128(true, a, b), a + b);
 }
 
 } // namespace
