@@ -24,68 +24,64 @@
 
 #define __S2E_PLUGIN_STATE_MANAGER_H__
 
+#include <cassert>
+#include <memory>
+#include <vector>
+
 #include <s2e/Plugin.h>
 
 namespace s2e {
 
-typedef std::unordered_map<const Plugin *, PluginState *> PluginStateMap;
 typedef PluginState *(*PluginStateFactory)(Plugin *p);
 
+/// Holds the state that each plugin keeps for one execution path. Handlers that run
+/// for each translation block or instruction look up their state here, so the lookup
+/// is an array access.
 class PluginStateManager {
 private:
-    PluginStateMap m_pluginState = {};
-    PluginState *m_cachedPluginState = nullptr;
-    const Plugin *m_cachedPlugin = nullptr;
+    /// Indexed by Plugin::getStateIndex(). The entry of a plugin is null until the
+    /// plugin requests its state for the first time.
+    std::vector<std::unique_ptr<PluginState>> m_states;
+
+    PluginState *create(Plugin *plugin, PluginStateFactory factory) {
+        // The factory may request the state of other plugins, so call it first.
+        std::unique_ptr<PluginState> state(factory(plugin));
+        assert(state);
+
+        auto index = plugin->getStateIndex();
+        if (index >= m_states.size()) {
+            m_states.resize(index + 1);
+        }
+        m_states[index] = std::move(state);
+        return m_states[index].get();
+    }
 
 public:
     PluginStateManager() = default;
     PluginStateManager(const PluginStateManager &other) {
-        m_pluginState = {};
-        m_cachedPlugin = nullptr;
-        m_cachedPluginState = nullptr;
-
-        for (auto it : other.m_pluginState) {
-            m_pluginState.insert(std::make_pair(it.first, it.second->clone()));
+        m_states.reserve(other.m_states.size());
+        for (const auto &state : other.m_states) {
+            m_states.emplace_back(state ? state->clone() : nullptr);
         }
-    }
-
-    ~PluginStateManager() {
-        for (auto it : m_pluginState) {
-            delete it.second;
-        }
-        m_pluginState.clear();
     }
 
     PluginState *getPluginState(Plugin *plugin, PluginStateFactory factory) {
-        if (m_cachedPlugin == plugin) {
-            return m_cachedPluginState;
+        auto index = plugin->getStateIndex();
+        if (index < m_states.size() && m_states[index]) [[likely]] {
+            return m_states[index].get();
         }
-
-        PluginStateMap::iterator it = m_pluginState.find(plugin);
-        if (it == m_pluginState.end()) {
-            PluginState *ret = factory(plugin);
-            assert(ret);
-            m_pluginState[plugin] = ret;
-            m_cachedPlugin = plugin;
-            m_cachedPluginState = ret;
-            return ret;
-        }
-
-        m_cachedPlugin = plugin;
-        m_cachedPluginState = (*it).second;
-        return (*it).second;
+        return create(plugin, factory);
     }
 
+    /// Returns the state of the plugin, or null if there is none yet. T must be the
+    /// type of the state of the plugin or one of its base classes.
     template <typename T> T *getPluginState(const Plugin *plugin) const {
-        if (m_cachedPlugin == plugin) {
-            return dynamic_cast<T *>(m_cachedPluginState);
-        }
-
-        auto it = m_pluginState.find(plugin);
-        if (it == m_pluginState.end()) {
+        auto index = plugin->getStateIndex();
+        if (index >= m_states.size()) {
             return nullptr;
         }
-        return dynamic_cast<T *>((*it).second);
+        assert(!m_states[index] || dynamic_cast<T *>(m_states[index].get()));
+        return static_cast<T *>(m_states[index].get());
     }
 };
 

@@ -47,8 +47,16 @@ private:
     LogLevel m_logLevel;
     llvm::raw_ostream *m_nullOutput;
 
+    /// Position of the state of this plugin in PluginStateManager.
+    unsigned m_stateIndex;
+    static unsigned s_nextStateIndex;
+
 public:
-    Plugin(S2E *s2e) : m_s2e(s2e) {
+    Plugin(S2E *s2e) : m_s2e(s2e), m_stateIndex(s_nextStateIndex++) {
+    }
+
+    unsigned getStateIndex() const {
+        return m_stateIndex;
     }
 
     virtual ~Plugin() {
