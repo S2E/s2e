@@ -68,10 +68,9 @@ reference.
   reaches it through `load_atom_N()` and `store_atom_N()`, which are. The
   16-byte entry points stay in the bitcode build. A 16-byte access to a RAM
   page runs in bitcode. One to a device page calls the native
-  `do_ld16_mmio_beN()` or `do_st16_mmio_leN()`. They are not registered with
-  KLEE, which cannot pass their `Int128` to native code, so KLEE stops with an
-  error if a guest reaches them. `tcg-llvm.cpp` aborts on a 128-bit memory
-  operation.
+  `do_ld16_mmio_beN()` or `do_st16_mmio_leN()`. The bitcode passes an `Int128`
+  argument as two 64-bit arguments, and the external dispatcher of KLEE
+  supports 128-bit return values.
 - **Hazard 5.1.** The existing assertion on `sizeof(CPUTLBEntry)` also
   catches `se_addend` not fitting in the entry. Every user of the field goes
   through its name or `offsetof()`, so there is no separate assertion.

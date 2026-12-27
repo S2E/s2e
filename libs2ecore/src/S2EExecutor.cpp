@@ -342,6 +342,8 @@ S2EExecutor::S2EExecutor(S2E *s2e, TCGLLVMTranslator *translator)
     __DEFINE_EXT_FUNCTION(notdirty_write)
     __DEFINE_EXT_FUNCTION(do_ld_mmio_beN)
     __DEFINE_EXT_FUNCTION(do_st_mmio_leN)
+    __DEFINE_EXT_FUNCTION(do_ld16_mmio_beN)
+    __DEFINE_EXT_FUNCTION(do_st16_mmio_leN)
     __DEFINE_EXT_FUNCTION(cpu_check_watchpoint)
 
     __DEFINE_EXT_FUNCTION(se_ensure_symbolic)
