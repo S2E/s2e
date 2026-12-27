@@ -21,7 +21,8 @@
 /// @file
 /// Puts concrete and symbolic data in the AVX registers and checks that both
 /// halves of the registers survive context switches of the guest (XSAVE and
-/// XRSTOR), a fork and the switch to the other state.
+/// XRSTOR), a fork and the switch to the other state. Also checks the registers
+/// when an instruction in the middle of a translation block loads symbolic data.
 
 #include <s2e/s2e.h>
 #include <sched.h>
@@ -79,6 +80,63 @@ static void add_bytes(const ymm_t *a, const ymm_t *b, ymm_t *out) {
                          : "memory", "xmm1", "xmm2");
 }
 
+/// Computes ymm1 to ymm4 from concrete data, then adds @p mem to ymm2 and to ymm3. If
+/// @p mem is symbolic, the block starts natively, and KLEE continues at the first vpaddb
+/// instruction with memory operand. The registers must then have the values of the
+/// previous instructions, and no instruction may run twice.
+static void add_in_block(const ymm_t *a, const ymm_t *mem, ymm_t out[4]) {
+    __asm__ __volatile__("vmovdqa (%0), %%ymm1\n"
+                         "vpaddb %%ymm1, %%ymm1, %%ymm2\n"
+                         "vpxor %%ymm1, %%ymm2, %%ymm3\n"
+                         "vpcmpeqb %%ymm1, %%ymm1, %%ymm4\n"
+                         "vpaddb (%1), %%ymm2, %%ymm2\n"
+                         "vpaddb (%1), %%ymm3, %%ymm3\n"
+                         "vmovdqa %%ymm1, (%2)\n"
+                         "vmovdqa %%ymm2, 32(%2)\n"
+                         "vmovdqa %%ymm3, 64(%2)\n"
+                         "vmovdqa %%ymm4, 96(%2)\n"
+                         :
+                         : "r"(a), "r"(mem), "r"(out)
+                         : "memory", "xmm1", "xmm2", "xmm3", "xmm4");
+}
+
+/// Calls add_in_block() with an operand that is symbolic from byte @p first on.
+static int check_in_block(unsigned first) {
+    ymm_t a, mem, out[4];
+    for (unsigned i = 0; i < sizeof(a); ++i) {
+        a.b[i] = 3 * i + 1;
+        mem.b[i] = 0x40 + i;
+    }
+
+    // Run the block a few times with concrete data first.
+    for (unsigned i = 0; i < 10; ++i) {
+        add_in_block(&a, &mem, out);
+    }
+
+    s2e_make_symbolic(&mem.b[first], sizeof(mem) - first, "mem");
+    add_in_block(&a, &mem, out);
+
+    uint8_t diff = 0;
+    for (unsigned i = 0; i < sizeof(a); ++i) {
+        uint8_t twice = a.b[i] + a.b[i];
+        if (out[0].b[i] != a.b[i] || out[3].b[i] != 0xff) {
+            s2e_printf("FAILED: symbolic from byte %d: byte %d of ymm1 or ymm4 changed\n", first, i);
+            return -1;
+        }
+        if (s2e_is_symbolic(&out[1].b[i], 1) != (i >= first) || s2e_is_symbolic(&out[2].b[i], 1) != (i >= first)) {
+            s2e_printf("FAILED: symbolic from byte %d: byte %d of ymm2 or ymm3 is wrong\n", first, i);
+            return -1;
+        }
+        diff |= out[1].b[i] ^ (uint8_t) (twice + mem.b[i]);
+        diff |= out[2].b[i] ^ (uint8_t) ((twice ^ a.b[i]) + mem.b[i]);
+    }
+    if (diff) {
+        s2e_printf("FAILED: symbolic from byte %d: wrong sums\n", first);
+        return -1;
+    }
+    return 0;
+}
+
 static int check(const ymm_t *regs, unsigned symb_reg, const char *step) {
     ymm_t out[NB_REGS];
     memset(out, 0, sizeof(out));
@@ -117,6 +175,10 @@ int main(void) {
     __builtin_cpu_init();
     if (!__builtin_cpu_supports("avx2")) {
         s2e_printf("FAILED: the guest has no AVX2\n");
+        return -1;
+    }
+
+    if (check_in_block(0) || check_in_block(16)) {
         return -1;
     }
 
