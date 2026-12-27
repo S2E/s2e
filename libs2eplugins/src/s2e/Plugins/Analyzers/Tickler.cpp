@@ -174,6 +174,9 @@ void Tickler::stopAnalysis(S2EExecutionState *state) {
     }
 
     Plugin::getWarningsStream(state) << "finishing analysis\n";
+
+    // The states are still alive, so exit() alone does not let plugins write their last data
+    s2e()->getCorePlugin()->onEngineShutdown.emit();
     exit(0);
 }
 

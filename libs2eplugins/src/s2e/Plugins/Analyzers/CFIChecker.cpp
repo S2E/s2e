@@ -32,6 +32,7 @@
 #include <s2e/Plugins/OSMonitors/Support/ProcessExecutionDetector.h>
 #include <s2e/Plugins/OSMonitors/Windows/WindowsMonitor.h>
 #include <s2e/S2E.h>
+#include <s2e/S2EExecutor.h>
 #include <s2e/Utils.h>
 
 #include "AddressTracker.h"
@@ -386,6 +387,10 @@ void CFIChecker::initialize() {
     s2e()->getCorePlugin()->onTimer.connect(sigc::mem_fun(*this, &CFIChecker::onTimer));
     s2e()->getCorePlugin()->onStateKill.connect(sigc::mem_fun(*this, &CFIChecker::onStateKill));
 
+    // ExecutionTracer closes the trace on this signal, so the last statistics must be written first.
+    s2e()->getCorePlugin()->onEngineShutdown.connect(sigc::mem_fun(*this, &CFIChecker::onEngineShutdown),
+                                                     fsigc::signal_base::HIGHEST_PRIORITY);
+
     m_traceOnCfiViolation = s2e()->getConfig()->getBool(getConfigKey() + ".traceOnCfiViolation", false);
     if (m_traceOnCfiViolation) {
         if (!m_userSpaceTracer) {
@@ -397,18 +402,29 @@ void CFIChecker::initialize() {
     s_checker = this;
 }
 
-void CFIChecker::onTimer(void) {
-    DECLARE_PLUGINSTATE(CFICheckerState, g_s2e_state.get());
+void CFIChecker::logStats(S2EExecutionState *state) {
+    DECLARE_PLUGINSTATE(CFICheckerState, state);
     auto &stats = plgState->getStats();
-    auto &os = getDebugStream(g_s2e_state.get());
-    stats.print(os);
+    stats.print(getDebugStream(state));
     if (m_tracer) {
-        stats.log(m_tracer, g_s2e_state.get());
+        stats.log(m_tracer, state);
     }
 }
 
+void CFIChecker::onTimer(void) {
+    logStats(g_s2e_state.get());
+}
+
 void CFIChecker::onStateKill(S2EExecutionState *state) {
-    onTimer();
+    // The killed state is not always the current one
+    logStats(state);
+}
+
+void CFIChecker::onEngineShutdown() {
+    // The states that were killed before are not in this set and have already logged their statistics
+    for (const auto &state : s2e()->getExecutor()->states()) {
+        logStats(static_cast<S2EExecutionState *>(state.get()));
+    }
 }
 
 void CFIChecker::onMonitorLoad(S2EExecutionState *state) {
