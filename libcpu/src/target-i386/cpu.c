@@ -1158,17 +1158,17 @@ CPUID_VME, CPUID_DTS, CPUID_SS, CPUID_TM, CPUID_PBE */
 /* S2E: the TCG_*_FEATURES masks are the ceiling for all CPU models. They leave
    out the upstream features that libs2e cannot save and restore, or that libcpu
    does not implement:
-   - XSAVE and the features that need it: AVX, F16C, FMA, AVX2, VAES, MPX, PKU
-     and PKS. libs2e only transfers the legacy area of the XSAVE state.
+   - MPX, PKU and PKS. libs2e only transfers the FP, SSE and YMM components of the
+     XSAVE state.
    - X2APIC: the local APIC of libcpu has no x2APIC mode, see apic_msr_read().
    - SMEP, SMAP and LA57, which are not tested in S2E.
    - The optional SVM features. libs2e does not transfer the state of a nested
      guest.
    CPUID_EXT_S2E tells the guest that it runs in S2E. */
-#define TCG_EXT_FEATURES                                                                                              \
-    (CPUID_EXT_SSE3 | CPUID_EXT_PCLMULQDQ | CPUID_EXT_MONITOR | CPUID_EXT_SSSE3 | CPUID_EXT_CX16 | CPUID_EXT_SSE41 |  \
-     CPUID_EXT_SSE42 | CPUID_EXT_POPCNT | CPUID_EXT_MOVBE | CPUID_EXT_AES | CPUID_EXT_HYPERVISOR | CPUID_EXT_RDRAND | \
-     CPUID_EXT_S2E | CPUID_EXT_KERNEL_FEATURES)
+#define TCG_EXT_FEATURES                                                                                             \
+    (CPUID_EXT_SSE3 | CPUID_EXT_PCLMULQDQ | CPUID_EXT_MONITOR | CPUID_EXT_SSSE3 | CPUID_EXT_CX16 | CPUID_EXT_SSE41 | \
+     CPUID_EXT_SSE42 | CPUID_EXT_POPCNT | CPUID_EXT_XSAVE | CPUID_EXT_MOVBE | CPUID_EXT_AES | CPUID_EXT_HYPERVISOR | \
+     CPUID_EXT_RDRAND | CPUID_EXT_AVX | CPUID_EXT_F16C | CPUID_EXT_FMA | CPUID_EXT_S2E | CPUID_EXT_KERNEL_FEATURES)
 /* missing:
 CPUID_EXT_DTES64, CPUID_EXT_DSCPL, CPUID_EXT_VMX, CPUID_EXT_SMX,
 CPUID_EXT_EST, CPUID_EXT_TM2, CPUID_EXT_CID,
@@ -1235,9 +1235,9 @@ CPUID_EXT_TSC_DEADLINE_TIMER
 #define CPUID_7_0_EBX_KERNEL_FEATURES 0
 #endif
 /* S2E: see TCG_EXT_FEATURES for the features that are left out */
-#define TCG_7_0_EBX_FEATURES                                                                                       \
-    (CPUID_7_0_EBX_BMI1 | CPUID_7_0_EBX_BMI2 | CPUID_7_0_EBX_ADX | CPUID_7_0_EBX_CLFLUSHOPT | CPUID_7_0_EBX_CLWB | \
-     CPUID_7_0_EBX_FSGSBASE | CPUID_7_0_EBX_ERMS | CPUID_7_0_EBX_RDSEED | CPUID_7_0_EBX_SHA_NI |                   \
+#define TCG_7_0_EBX_FEATURES                                                                                          \
+    (CPUID_7_0_EBX_BMI1 | CPUID_7_0_EBX_BMI2 | CPUID_7_0_EBX_ADX | CPUID_7_0_EBX_CLFLUSHOPT | CPUID_7_0_EBX_CLWB |    \
+     CPUID_7_0_EBX_FSGSBASE | CPUID_7_0_EBX_ERMS | CPUID_7_0_EBX_AVX2 | CPUID_7_0_EBX_RDSEED | CPUID_7_0_EBX_SHA_NI | \
      CPUID_7_0_EBX_KERNEL_FEATURES)
 /* missing:
 CPUID_7_0_EBX_HLE
@@ -1249,7 +1249,7 @@ CPUID_7_0_EBX_INVPCID, CPUID_7_0_EBX_RTM */
 #define TCG_7_0_ECX_RDPID 0
 #endif
 /* S2E: see TCG_EXT_FEATURES for the features that are left out */
-#define TCG_7_0_ECX_FEATURES (CPUID_7_0_ECX_UMIP | TCG_7_0_ECX_RDPID)
+#define TCG_7_0_ECX_FEATURES (CPUID_7_0_ECX_UMIP | CPUID_7_0_ECX_VAES | TCG_7_0_ECX_RDPID)
 
 #if defined CONFIG_USER_ONLY
 #define CPUID_7_0_EDX_KERNEL_FEATURES \
@@ -1265,7 +1265,7 @@ CPUID_7_0_EBX_INVPCID, CPUID_7_0_EBX_RTM */
 #define TCG_7_2_EDX_FEATURES 0
 #define TCG_APM_FEATURES     0
 #define TCG_6_EAX_FEATURES   CPUID_6_EAX_ARAT
-#define TCG_XSAVE_FEATURES   0 /* S2E: see TCG_EXT_FEATURES */
+#define TCG_XSAVE_FEATURES   (CPUID_XSAVE_XSAVEOPT | CPUID_XSAVE_XGETBV1)
 /* missing:
 CPUID_XSAVE_XSAVEC, CPUID_XSAVE_XSAVES */
 #define TCG_14_0_ECX_FEATURES     0
@@ -2177,7 +2177,7 @@ FeatureWordInfo feature_word_info[FEATURE_WORDS] = {
                     .reg = R_EAX,
                 },
             /* S2E: see TCG_EXT_FEATURES */
-            .tcg_features = 0,
+            .tcg_features = XSTATE_FP_MASK | XSTATE_SSE_MASK | XSTATE_YMM_MASK,
             .migratable_flags = XSTATE_FP_MASK | XSTATE_SSE_MASK | XSTATE_YMM_MASK | XSTATE_BNDREGS_MASK |
                                 XSTATE_BNDCSR_MASK | XSTATE_OPMASK_MASK | XSTATE_ZMM_Hi256_MASK | XSTATE_Hi16_ZMM_MASK |
                                 XSTATE_PKRU_MASK | XSTATE_XTILE_CFG_MASK | XSTATE_XTILE_DATA_MASK | XSTATE_APX_MASK,
@@ -4197,17 +4197,30 @@ static const CPUCaches yongfeng_cache_info = {
  *  PT in VMX operation
  */
 
+/* S2E: the features that the S2E CPU models have on top of those of QEMU's qemu64
+   and qemu32 models. Guests use them in their string, memory and crypto code.
+   ERMS is left out: it makes guests copy memory with rep movsb, which is slower in
+   S2E than a loop with larger accesses. */
+#define S2E_SIMD_1_ECX                                                                                             \
+    (CPUID_EXT_PCLMULQDQ | CPUID_EXT_SSSE3 | CPUID_EXT_FMA | CPUID_EXT_SSE41 | CPUID_EXT_SSE42 | CPUID_EXT_MOVBE | \
+     CPUID_EXT_AES | CPUID_EXT_XSAVE | CPUID_EXT_AVX | CPUID_EXT_F16C)
+#define S2E_SIMD_7_0_EBX \
+    (CPUID_7_0_EBX_BMI1 | CPUID_7_0_EBX_AVX2 | CPUID_7_0_EBX_BMI2 | CPUID_7_0_EBX_ADX | CPUID_7_0_EBX_SHA_NI)
+
 static const X86CPUDefinition builtin_x86_defs[] = {
     /* S2E: the model of the 64-bit builds of libs2e */
     {
         .name = "qemu64-s2e",
-        .level = 4,
+        .level = 0xd,
         .vendor = CPUID_VENDOR_AMD,
         .family = 6,
         .model = 2,
         .stepping = 3,
         .features[FEAT_1_EDX] = PPRO_FEATURES | CPUID_MTRR | CPUID_CLFLUSH | CPUID_MCA | CPUID_PSE36,
-        .features[FEAT_1_ECX] = CPUID_EXT_SSE3 | CPUID_EXT_CX16 | CPUID_EXT_POPCNT | CPUID_EXT_S2E,
+        .features[FEAT_1_ECX] = CPUID_EXT_SSE3 | CPUID_EXT_CX16 | CPUID_EXT_POPCNT | CPUID_EXT_S2E | S2E_SIMD_1_ECX,
+        .features[FEAT_7_0_EBX] = S2E_SIMD_7_0_EBX,
+        .features[FEAT_7_0_ECX] = CPUID_7_0_ECX_VAES,
+        .features[FEAT_XSAVE] = CPUID_XSAVE_XSAVEOPT | CPUID_XSAVE_XGETBV1,
         .features[FEAT_8000_0001_EDX] = CPUID_EXT2_LM | CPUID_EXT2_SYSCALL | CPUID_EXT2_NX,
         .features[FEAT_8000_0001_ECX] = CPUID_EXT3_LAHF_LM | CPUID_EXT3_SVM | CPUID_EXT3_ABM | CPUID_EXT3_SSE4A,
         .xlevel = 0x8000000A,
@@ -4216,13 +4229,16 @@ static const X86CPUDefinition builtin_x86_defs[] = {
     /* S2E: the model of the 32-bit builds of libs2e */
     {
         .name = "qemu32-s2e",
-        .level = 4,
+        .level = 0xd,
         .vendor = CPUID_VENDOR_INTEL,
         .family = 6,
         .model = 3,
         .stepping = 3,
         .features[FEAT_1_EDX] = PPRO_FEATURES,
-        .features[FEAT_1_ECX] = CPUID_EXT_SSE3 | CPUID_EXT_POPCNT | CPUID_EXT_S2E,
+        .features[FEAT_1_ECX] = CPUID_EXT_SSE3 | CPUID_EXT_POPCNT | CPUID_EXT_S2E | S2E_SIMD_1_ECX,
+        .features[FEAT_7_0_EBX] = S2E_SIMD_7_0_EBX,
+        .features[FEAT_7_0_ECX] = CPUID_7_0_ECX_VAES,
+        .features[FEAT_XSAVE] = CPUID_XSAVE_XSAVEOPT | CPUID_XSAVE_XGETBV1,
         .xlevel = 0x80000004,
         .model_id = "QEMU Virtual CPU version " LIBCPU_VERSION,
     },
