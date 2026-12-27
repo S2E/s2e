@@ -33,6 +33,11 @@ endif (WITH_SYMBEX)
 
 add_library(tcg ${TCG_SOURCES})
 
+# clang applies QEMU_FLATTEN only to direct calls, while gcc inlines the whole
+# call tree. Without this limit, the paths of softfloat that do not use the host
+# FPU are about twice as slow.
+set_source_files_properties(fpu/softfloat.c PROPERTIES COMPILE_OPTIONS "-mllvm;-inline-threshold=1000")
+
 set (COMMON_FLAGS "-Wall -fPIC -Werror -Wno-zero-length-array -Wno-mismatched-tags -Wno-initializer-overrides")
 set (COMMON_FLAGS "${COMMON_FLAGS} -DCOMPILING_PER_TARGET -DCONFIG_SOFTMMU -DCPU_TEMP_BUF_NLONGS=128 -DTARGET_BIG_ENDIAN=0")
 
