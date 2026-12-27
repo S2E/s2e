@@ -257,6 +257,10 @@ int VCPU::setXSAVE(kvm_xsave *xsave) {
         XMMReg xmm_reg;
         memcpy(&xmm_reg, xsave_area->legacy.xmm_regs[i], sizeof(xmm_reg));
         WR_cpu(m_env, xmm_regs[i].ZMM_X(0), xmm_reg);
+
+        // Restore the high 128 bits of YMM
+        memcpy(&xmm_reg, xsave_area->avx_state.ymmh[i], sizeof(xmm_reg));
+        WR_cpu(m_env, xmm_regs[i].ZMM_X(1), xmm_reg);
     }
 
     updateFloatStatus(xsave_area->legacy.fcw, xsave_area->legacy.mxcsr);
@@ -442,6 +446,16 @@ int VCPU::getXSAVE(kvm_xsave *xsave) {
         XMMReg xmm_reg;
         RR_cpu(m_env, xmm_regs[i].ZMM_X(0), xmm_reg);
         memcpy(xsave_area->legacy.xmm_regs[i], &xmm_reg, sizeof(xmm_reg));
+
+        // High 128 bits of YMM
+        RR_cpu(m_env, xmm_regs[i].ZMM_X(1), xmm_reg);
+        memcpy(xsave_area->avx_state.ymmh[i], &xmm_reg, sizeof(xmm_reg));
+    }
+
+    // The area holds the values of all the components that the guest can use
+    xsave_area->header.xstate_bv = XSTATE_FP_MASK | XSTATE_SSE_MASK;
+    if (m_env->features[FEAT_1_ECX] & CPUID_EXT_AVX) {
+        xsave_area->header.xstate_bv |= XSTATE_YMM_MASK;
     }
 
     return 0;
@@ -546,7 +560,14 @@ int VCPU::setXCRS(const kvm_xcrs *xcrs) {
     }
     for (unsigned i = 0; i < xcrs->nr_xcrs; ++i) {
         if (xcrs->xcrs[i].xcr == 0) {
-            m_env->xcr0 = xcrs->xcrs[i].value;
+            // Same rules as for xsetbv. x87 state is always enabled, even if the cpu model has no xsave.
+            uint64_t value = xcrs->xcrs[i].value;
+            uint64_t supported = m_env->features[FEAT_XSAVE_XCR0_LO] | XSTATE_FP_MASK;
+            if (!(value & XSTATE_FP_MASK) || (value & ~supported) ||
+                ((value & XSTATE_YMM_MASK) && !(value & XSTATE_SSE_MASK))) {
+                return -EINVAL;
+            }
+            m_env->xcr0 = value;
             cpu_sync_bndcs_hflags(m_env);
             cpu_sync_avx_hflag(m_env);
         }
