@@ -1,0 +1,6 @@
+test:
+    description: "Checks 16-byte accesses to device memory in blocks that KLEE executes"
+
+    targets:
+        - linux64-basic29-xmm-mmio
+        - linux32-basic29-xmm-mmio
