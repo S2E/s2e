@@ -130,10 +130,10 @@ static int x86_cpu_mmu_index(CPUState *cs, bool ifetch) {
 
 static const TCGCPUOps s_x86_tcg_ops = {
     .precise_smc = true,
-    /* S2E: upstream drops the store-to-load barrier with
-       TCG_MO_ALL & ~TCG_MO_ST_LD. That changes the generated code, so it is
-       left for a separate change. */
-    .guest_default_memory_order = TCG_MO_ALL,
+    /*
+     * The x86 has a strong memory model with some store-after-load re-ordering
+     */
+    .guest_default_memory_order = TCG_MO_ALL & ~TCG_MO_ST_LD,
     .initialize = tcg_x86_init,
     .translate_code = x86_translate_code,
     .get_tb_cpu_state = x86_get_tb_cpu_state,
