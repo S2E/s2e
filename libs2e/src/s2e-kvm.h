@@ -96,8 +96,7 @@ public:
         m_exiting = true;
     }
 
-    /// Creates the vcpu's CPU. The guest sees the features of s_cpuModel, which
-    /// are fewer than those that KVM_GET_SUPPORTED_CPUID reports.
+    /// Creates the vcpu's CPU with the features of s_cpuModel. KVM_SET_CPUID2 replaces them.
     /// @return the CPU, or NULL if libcpu does not know the model
     CPUX86State *create_cpu() const {
         return cpu_x86_init(s_cpuModel);

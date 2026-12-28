@@ -840,7 +840,7 @@ target_phys_addr_t cpu_get_phys_page_debug(CPUX86State *env, target_ulong addr) 
     return paddr;
 }
 
-static void mce_init(CPUX86State *cenv) {
+void cpu_x86_init_mce(CPUX86State *cenv) {
     unsigned int bank;
 
     if (((cenv->cpuid_version >> 8) & 0xf) >= 6 &&
@@ -850,6 +850,8 @@ static void mce_init(CPUX86State *cenv) {
         for (bank = 0; bank < MCE_BANKS_DEF; bank++) {
             cenv->mce_banks[bank * 4] = ~(uint64_t) 0;
         }
+    } else {
+        cenv->mcg_cap = 0;
     }
 }
 
@@ -900,7 +902,7 @@ CPUX86State *cpu_x86_init(const char *cpu_model) {
     tcg_exec_cpu_init(env_cpu(env));
 
     cpu->apic_id = env_cpu(env)->cpu_index;
-    mce_init(env);
+    cpu_x86_init_mce(env);
 
     qemu_init_vcpu(env);
 

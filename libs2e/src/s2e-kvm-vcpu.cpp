@@ -278,9 +278,8 @@ int VCPU::getClock(kvm_clock_data *clock) {
 
 /// Clears the features that a cpu without SSE or SSE2 cannot have.
 ///
-/// The client's own bits for these features are not used, it may leave them set
-/// when it disables SSE. The cpu model has XSAVE only for the vector registers,
-/// guest kernels do not expect it on a cpu that has no SSE.
+/// The client may leave them set when it disables SSE. The cpu has XSAVE only for
+/// the vector registers, guest kernels do not expect it on a cpu that has no SSE.
 static void disable_sse_dependent_features(CPUX86State *env) {
     const uint32_t sse = CPUID_SSE | CPUID_SSE2;
     if ((env->features[FEAT_1_EDX] & sse) == sse) {
@@ -303,13 +302,6 @@ static void disable_sse_dependent_features(CPUX86State *env) {
 }
 
 int VCPU::setCPUID2(kvm_cpuid2 *cpuid) {
-/**
- * QEMU insists on using host cpuid flags when running in KVM mode.
- * We want to use those set in DBT mode instead.
- * TODO: for now, we have no way to configure custom flags.
- * Snapshots will not work if using anything other that defaults.
- */
-
     // The number of entries depends on the CPU model, so check the long mode bit too.
     bool longMode = false;
     for (unsigned i = 0; i < cpuid->nent; ++i) {
@@ -333,19 +325,10 @@ int VCPU::setCPUID2(kvm_cpuid2 *cpuid) {
 #error unknown architecture
 #endif
 
-    for (unsigned i = 0; i < cpuid->nent; ++i) {
-        const struct kvm_cpuid_entry2 *e = &cpuid->entries[i];
-        if (e->function == 1) {
-            // Allow the KVM client to disable MMX/SSE features.
-            // E.g., in QEMU, one could do -cpu pentium,-mmx.
-            // We don't let control all CPUID features yet.
-            uint32_t allowed_bits = CPUID_MMX | CPUID_SSE | CPUID_SSE2;
-            uint32_t mask = e->edx & allowed_bits;
-            m_env->features[FEAT_1_EDX] &= ~allowed_bits;
-            m_env->features[FEAT_1_EDX] |= mask;
-            disable_sse_dependent_features(m_env);
-        }
-    }
+    // A ready snapshot needs the features that its guest detected at boot. The client
+    // must use the same cpu model as when it took the snapshot.
+    cpu_x86_set_cpuid(env_archcpu(m_env), cpuid);
+    disable_sse_dependent_features(m_env);
 
     return 0;
 }

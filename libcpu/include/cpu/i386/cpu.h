@@ -387,6 +387,15 @@ int cpu_x86_register(X86CPU *cpu, const char *cpu_model);
 /// Same as cpu_x86_register(), but adds all the CPUID features that libcpu implements.
 int cpu_x86_register_all_features(X86CPU *cpu, const char *cpu_model);
 
+struct kvm_cpuid2;
+
+/// Replaces the vendor, the model and the features of @p cpu with those of @p cpuid.
+/// The features that libcpu does not implement are ignored. The guest must not have run yet.
+void cpu_x86_set_cpuid(X86CPU *cpu, const struct kvm_cpuid2 *cpuid);
+
+/// Initializes the machine check registers according to the features of the CPU.
+void cpu_x86_init_mce(CPUX86State *env);
+
 void cpu_x86_cpuid(CPUX86State *env, uint32_t index, uint32_t count, uint32_t *eax, uint32_t *ebx, uint32_t *ecx,
                    uint32_t *edx);
 

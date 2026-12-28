@@ -21,6 +21,7 @@
 #include <cpu/config.h>
 #include <cpu/hw/i386/topology.h>
 #include <cpu/i386/cpu.h>
+#include <cpu/kvm.h>
 #include <cpu/standard-headers/asm-x86/kvm_para.h>
 #include <stdio.h>
 #include <utils/bitops.h>
@@ -4208,7 +4209,8 @@ static const CPUCaches yongfeng_cache_info = {
     (CPUID_7_0_EBX_BMI1 | CPUID_7_0_EBX_AVX2 | CPUID_7_0_EBX_BMI2 | CPUID_7_0_EBX_ADX | CPUID_7_0_EBX_SHA_NI)
 
 static const X86CPUDefinition builtin_x86_defs[] = {
-    /* S2E: the model of the 64-bit builds of libs2e */
+    /* S2E: the default model of the 64-bit builds of libs2e. The KVM client replaces it, see
+       cpu_x86_set_cpuid(). guest-images has the same features in its -cpu options. */
     {
         .name = "qemu64-s2e",
         .level = 0xd,
@@ -4226,7 +4228,7 @@ static const X86CPUDefinition builtin_x86_defs[] = {
         .xlevel = 0x8000000A,
         .model_id = "QEMU Virtual CPU version " LIBCPU_VERSION,
     },
-    /* S2E: the model of the 32-bit builds of libs2e */
+    /* S2E: the default model of the 32-bit builds of libs2e */
     {
         .name = "qemu32-s2e",
         .level = 0xd,
@@ -7894,6 +7896,45 @@ static void x86_cpu_add_supported_features(X86CPU *cpu) {
     }
 }
 
+/* S2E: sets the data that depends on the vendor and on the features. */
+static void x86_cpu_init_vendor_data(X86CPU *cpu) {
+    CPUX86State *env = &cpu->env;
+
+    /* The default is the same as KVM's. */
+    if (IS_AMD_CPU(env)) {
+        cpu->ucode_rev = 0x01000065;
+    } else {
+        cpu->ucode_rev = 0x100000000ULL;
+    }
+
+    if (env->features[FEAT_8000_0001_EDX] & CPUID_EXT2_LM) {
+        cpu->phys_bits = TCG_PHYS_ADDR_BITS;
+    } else if (env->features[FEAT_1_EDX] & (CPUID_PSE36 | CPUID_PAE)) {
+        cpu->phys_bits = 36;
+    } else {
+        cpu->phys_bits = 32;
+    }
+}
+
+/* S2E: used for the models that have no cache information. */
+static void x86_cpu_init_legacy_cache(X86CPU *cpu) {
+    CPUX86State *env = &cpu->env;
+
+    if (!cpu->consistent_cache) {
+        env->enable_legacy_cpuid2_cache = true;
+    }
+
+    if (!cpu->vendor_cpuid_only_v2) {
+        env->enable_legacy_vendor_cache = true;
+    }
+
+    if (IS_AMD_CPU(env)) {
+        env->cache_info = legacy_amd_cache_info;
+    } else {
+        env->cache_info = legacy_intel_cache_info;
+    }
+}
+
 /* S2E: the parts of upstream's x86_cpu_initfn() and x86_cpu_realizefn() that
    set the CPUID data. */
 static int x86_cpu_register(X86CPU *cpu, const char *cpu_model, bool all_features) {
@@ -7928,12 +7969,7 @@ static int x86_cpu_register(X86CPU *cpu, const char *cpu_model, bool all_feature
         env->features[FEAT_8000_0001_EDX] |= (env->features[FEAT_1_EDX] & CPUID_EXT2_AMD_ALIASES);
     }
 
-    /* The default is the same as KVM's. */
-    if (IS_AMD_CPU(env)) {
-        cpu->ucode_rev = 0x01000065;
-    } else {
-        cpu->ucode_rev = 0x100000000ULL;
-    }
+    x86_cpu_init_vendor_data(cpu);
 
     /*
      * mwait extended info: needed for Core compatibility
@@ -7941,32 +7977,11 @@ static int x86_cpu_register(X86CPU *cpu, const char *cpu_model, bool all_feature
      */
     cpu->mwait.ecx |= CPUID_MWAIT_EMX | CPUID_MWAIT_IBE;
 
-    if (env->features[FEAT_8000_0001_EDX] & CPUID_EXT2_LM) {
-        cpu->phys_bits = TCG_PHYS_ADDR_BITS;
-    } else if (env->features[FEAT_1_EDX] & (CPUID_PSE36 | CPUID_PAE)) {
-        cpu->phys_bits = 36;
-    } else {
-        cpu->phys_bits = 32;
-    }
-
     /* Cache information initialization */
     if (!cpu->legacy_cache) {
         env->cache_info = *def->cache_info;
     } else {
-        /* Build legacy cache information */
-        if (!cpu->consistent_cache) {
-            env->enable_legacy_cpuid2_cache = true;
-        }
-
-        if (!cpu->vendor_cpuid_only_v2) {
-            env->enable_legacy_vendor_cache = true;
-        }
-
-        if (IS_AMD_CPU(env)) {
-            env->cache_info = legacy_amd_cache_info;
-        } else {
-            env->cache_info = legacy_intel_cache_info;
-        }
+        x86_cpu_init_legacy_cache(cpu);
     }
 
     return 0;
@@ -7978,4 +7993,70 @@ int cpu_x86_register(X86CPU *cpu, const char *cpu_model) {
 
 int cpu_x86_register_all_features(X86CPU *cpu, const char *cpu_model) {
     return x86_cpu_register(cpu, cpu_model, true);
+}
+
+static struct kvm_cpuid_entry2 find_cpuid_entry(const struct kvm_cpuid2 *cpuid, uint32_t function, uint32_t index) {
+    for (unsigned i = 0; i < cpuid->nent; i++) {
+        const struct kvm_cpuid_entry2 *e = &cpuid->entries[i];
+        if (e->function == function && (!(e->flags & KVM_CPUID_FLAG_SIGNIFCANT_INDEX) || e->index == index)) {
+            return *e;
+        }
+    }
+
+    /* KVM clients leave out the entries that are zero */
+    return (struct kvm_cpuid_entry2) {};
+}
+
+static uint32_t cpuid_entry_reg(const struct kvm_cpuid_entry2 *e, int reg) {
+    switch (reg) {
+        case R_EAX:
+            return e->eax;
+        case R_EBX:
+            return e->ebx;
+        case R_ECX:
+            return e->ecx;
+        case R_EDX:
+            return e->edx;
+        default:
+            abort();
+    }
+}
+
+void cpu_x86_set_cpuid(X86CPU *cpu, const struct kvm_cpuid2 *cpuid) {
+    CPUX86State *env = &cpu->env;
+    struct kvm_cpuid_entry2 e;
+
+    e = find_cpuid_entry(cpuid, 0, 0);
+    env->cpuid_level = e.eax;
+    env->cpuid_vendor1 = e.ebx;
+    env->cpuid_vendor2 = e.edx;
+    env->cpuid_vendor3 = e.ecx;
+    env->cpuid_version = find_cpuid_entry(cpuid, 1, 0).eax;
+    env->cpuid_level_func7 = find_cpuid_entry(cpuid, 7, 0).eax;
+    env->cpuid_xlevel = find_cpuid_entry(cpuid, 0x80000000, 0).eax;
+    env->cpuid_xlevel2 = find_cpuid_entry(cpuid, 0xC0000000, 0).eax;
+
+    for (int i = 0; i < 3; i++) {
+        e = find_cpuid_entry(cpuid, 0x80000002 + i, 0);
+        env->cpuid_model[i * 4 + 0] = e.eax;
+        env->cpuid_model[i * 4 + 1] = e.ebx;
+        env->cpuid_model[i * 4 + 2] = e.ecx;
+        env->cpuid_model[i * 4 + 3] = e.edx;
+    }
+
+    for (FeatureWord w = 0; w < FEATURE_WORDS; w++) {
+        const FeatureWordInfo *f = &feature_word_info[w];
+        if (f->type == CPUID_FEATURE_WORD) {
+            e = find_cpuid_entry(cpuid, f->cpuid.eax, f->cpuid.needs_ecx ? f->cpuid.ecx : 0);
+            env->features[w] = cpuid_entry_reg(&e, f->cpuid.reg) & x86_cpu_get_supported_feature_word(cpu, w);
+        }
+    }
+
+    /* The guest tools need this bit, which KVM clients do not know */
+    env->features[FEAT_1_ECX] |= CPUID_EXT_S2E;
+
+    x86_cpu_expand_features(cpu);
+    x86_cpu_init_vendor_data(cpu);
+    x86_cpu_init_legacy_cache(cpu);
+    cpu_x86_init_mce(env);
 }
