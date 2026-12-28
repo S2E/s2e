@@ -39,7 +39,12 @@ typedef enum _S2E_GUEST_HOOK_PLUGIN_COMMANDS
     UNREGISTER_DIRECT_HOOK,
 
     REGISTER_CALL_SITE_HOOK,
-    UNREGISTER_CALL_SITE_HOOK
+    UNREGISTER_CALL_SITE_HOOK,
+
+    /// Redirects the calls to a function that come from a range of addresses,
+    /// regardless of the moduleNames setting.
+    REGISTER_CALLER_HOOK,
+    UNREGISTER_CALLER_HOOK
 } S2E_GUEST_HOOK_PLUGIN_COMMANDS;
 
 typedef struct S2E_GUEST_HOOK_DIRECT
@@ -58,6 +63,15 @@ typedef struct S2E_GUEST_HOOK_LIBRARY_FCN
     UINT64 HookReturn64;
 } S2E_GUEST_HOOK_LIBRARY_FCN;
 
+typedef struct S2E_GUEST_HOOK_CALLER
+{
+    UINT64 Pid;
+    UINT64 CallerStart;
+    UINT64 CallerSize;
+    UINT64 OriginalPc;
+    UINT64 HookPc;
+} S2E_GUEST_HOOK_CALLER;
+
 #pragma warning(push)
 #pragma warning(disable:4201) //Nameless union
 typedef struct _S2E_GUEST_HOOK_PLUGIN_COMMAND
@@ -68,6 +82,7 @@ typedef struct _S2E_GUEST_HOOK_PLUGIN_COMMAND
     {
         S2E_GUEST_HOOK_DIRECT DirectHook;
         S2E_GUEST_HOOK_LIBRARY_FCN CallSiteHook;
+        S2E_GUEST_HOOK_CALLER CallerHook;
     };
 } S2E_GUEST_HOOK_PLUGIN_COMMAND;
 #pragma warning(pop)
@@ -125,6 +140,22 @@ static inline VOID GuestCodeHookingRegisterDirectKernelHook(UINT64 HookedFunctio
     Hook.Pid = 0; // This is special pid for kernel space
 
     GuestCodeHookingRegisterDirectHook(&Hook);
+}
+
+static inline VOID GuestCodeHookingRegisterCallerHook(const S2E_GUEST_HOOK_CALLER *Hook)
+{
+    S2E_GUEST_HOOK_PLUGIN_COMMAND Cmd;
+    Cmd.Command = REGISTER_CALLER_HOOK;
+    Cmd.CallerHook = *Hook;
+    S2EInvokePlugin("GuestCodeHooking", &Cmd, sizeof(Cmd));
+}
+
+static inline VOID GuestCodeHookingUnregisterCallerHook(const S2E_GUEST_HOOK_CALLER *Hook)
+{
+    S2E_GUEST_HOOK_PLUGIN_COMMAND Cmd;
+    Cmd.Command = UNREGISTER_CALLER_HOOK;
+    Cmd.CallerHook = *Hook;
+    S2EInvokePlugin("GuestCodeHooking", &Cmd, sizeof(Cmd));
 }
 
 #ifdef __cplusplus

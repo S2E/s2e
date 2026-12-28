@@ -47,6 +47,24 @@ namespace {
 
 typedef std::unordered_map<HookLocation, Hook> Hooks;
 
+/// \brief Redirects the calls that a range of code makes to one function
+struct CallerHook {
+    uint64_t caller_pid;
+    uint64_t caller_start;
+    uint64_t caller_size;
+    HookLocation callee;
+    uint64_t target_pc;
+
+    bool isCaller(uint64_t pid, uint64_t pc) const {
+        return pid == caller_pid && pc - caller_start < caller_size;
+    }
+
+    bool operator==(const CallerHook &other) const {
+        return caller_pid == other.caller_pid && caller_start == other.caller_start &&
+               caller_size == other.caller_size && callee == other.callee && target_pc == other.target_pc;
+    }
+};
+
 class GuestCodeHookingState : public PluginState {
 public:
     // These hooks will be called always, regardless of the caller.
@@ -56,6 +74,10 @@ public:
     // The hooks will be called at the call site of modules of interest.
     // The instrumention is inserted at the call site.
     Hooks m_callSiteHooks;
+
+    // These hooks apply to the calls made from given address ranges.
+    // The instrumentation is inserted at the call site.
+    std::vector<CallerHook> m_callerHooks;
 
     GuestCodeHookingState() {
     }
@@ -177,6 +199,11 @@ void GuestCodeHooking::erase(S2EExecutionState *state, GuestCodeHooking::GCHPred
     eraser(plgState->m_functionHooks);
     eraser(plgState->m_callSiteHooks);
 
+    needFlush |= std::erase_if(plgState->m_callerHooks, [&](const CallerHook &h) {
+                     const Hook hook = {h.target_pc, 0};
+                     return doErase({h.caller_pid, h.caller_start}, hook) || doErase(h.callee, hook);
+                 }) > 0;
+
     if (needFlush) {
         // Avoid calling stale instrumentation
         se_tb_safe_flush();
@@ -261,6 +288,17 @@ void GuestCodeHooking::onTranslateBlockEnd(ExecutionSignal *signal, S2EExecution
         return;
     }
 
+    DECLARE_PLUGINSTATE(GuestCodeHookingState, state);
+    if (!plgState->m_callerHooks.empty()) {
+        auto pid = m_monitor->translatePid(m_monitor->getPid(state), pc);
+        for (const auto &hook : plgState->m_callerHooks) {
+            if (hook.isCaller(pid, pc)) {
+                signal->connect(sigc::mem_fun(*this, &GuestCodeHooking::onExecuteCall));
+                return;
+            }
+        }
+    }
+
     auto module = m_map->getModule(state);
     if (!module) {
         return;
@@ -281,14 +319,22 @@ void GuestCodeHooking::onExecuteCall(S2EExecutionState *state, uint64_t pc) {
 
     DECLARE_PLUGINSTATE(GuestCodeHookingState, state);
     const auto it = plgState->m_callSiteHooks.find(callee);
-    if (it == plgState->m_callSiteHooks.end()) {
+    if (it != plgState->m_callSiteHooks.end()) {
+        state->regs()->setPc((*it).second.target_pc);
+        throw CpuExitException();
+    }
+
+    if (plgState->m_callerHooks.empty()) {
         return;
     }
 
-    const Hook &hook = (*it).second;
-
-    state->regs()->setPc(hook.target_pc);
-    throw CpuExitException();
+    auto pid = m_monitor->translatePid(m_monitor->getPid(state), pc);
+    for (const auto &hook : plgState->m_callerHooks) {
+        if (hook.callee == callee && hook.isCaller(pid, pc)) {
+            state->regs()->setPc(hook.target_pc);
+            throw CpuExitException();
+        }
+    }
 }
 
 bool GuestCodeHooking::parseGHLFcn(S2EExecutionState *state, const S2E_GUEST_HOOK_LIBRARY_FCN &in,
@@ -378,6 +424,30 @@ void GuestCodeHooking::handleOpcodeInvocation(S2EExecutionState *state, uint64_t
                                              << cshcpp.LibraryName << ":" << cshcpp.FunctionName << "\n";
                 }
             }
+        } break;
+
+        case REGISTER_CALLER_HOOK:
+        case UNREGISTER_CALLER_HOOK: {
+            const auto &ch = command.CallerHook;
+            CallerHook hook;
+            hook.caller_pid = m_monitor->translatePid(ch.Pid, ch.CallerStart);
+            hook.caller_start = ch.CallerStart;
+            hook.caller_size = ch.CallerSize;
+            hook.callee.pid = m_monitor->translatePid(ch.Pid, ch.OriginalPc);
+            hook.callee.pc = ch.OriginalPc;
+            hook.target_pc = ch.HookPc;
+
+            const bool enable = command.Command == REGISTER_CALLER_HOOK;
+            std::erase(plgState->m_callerHooks, hook);
+            if (enable) {
+                plgState->m_callerHooks.push_back(hook);
+            }
+
+            getInfoStream(state) << (enable ? "Registered" : "Unregistered") << " caller hook at "
+                                 << hexval(hook.callee.pc) << " to " << hexval(hook.target_pc) << " for callers at "
+                                 << hexval(hook.caller_start) << " size " << hexval(hook.caller_size) << "\n";
+
+            se_tb_safe_flush();
         } break;
     }
 }
