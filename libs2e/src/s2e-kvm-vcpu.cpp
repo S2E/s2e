@@ -276,6 +276,32 @@ int VCPU::getClock(kvm_clock_data *clock) {
     assert(false && "Not implemented");
 }
 
+/// Clears the features that a cpu without SSE or SSE2 cannot have.
+///
+/// The client's own bits for these features are not used, it may leave them set
+/// when it disables SSE. The cpu model has XSAVE only for the vector registers,
+/// guest kernels do not expect it on a cpu that has no SSE.
+static void disable_sse_dependent_features(CPUX86State *env) {
+    const uint32_t sse = CPUID_SSE | CPUID_SSE2;
+    if ((env->features[FEAT_1_EDX] & sse) == sse) {
+        return;
+    }
+
+    if (!(env->features[FEAT_1_EDX] & CPUID_SSE)) {
+        env->features[FEAT_1_EDX] &= ~CPUID_SSE2;
+    }
+
+    env->features[FEAT_1_ECX] &=
+        ~(CPUID_EXT_SSE3 | CPUID_EXT_PCLMULQDQ | CPUID_EXT_SSSE3 | CPUID_EXT_FMA | CPUID_EXT_SSE41 | CPUID_EXT_SSE42 |
+          CPUID_EXT_AES | CPUID_EXT_XSAVE | CPUID_EXT_AVX | CPUID_EXT_F16C);
+    env->features[FEAT_7_0_EBX] &= ~(CPUID_7_0_EBX_AVX2 | CPUID_7_0_EBX_SHA_NI);
+    env->features[FEAT_7_0_ECX] &= ~CPUID_7_0_ECX_VAES;
+    env->features[FEAT_8000_0001_ECX] &= ~CPUID_EXT3_SSE4A;
+    env->features[FEAT_XSAVE] = 0;
+    env->features[FEAT_XSAVE_XCR0_LO] = 0;
+    env->features[FEAT_XSAVE_XCR0_HI] = 0;
+}
+
 int VCPU::setCPUID2(kvm_cpuid2 *cpuid) {
 /**
  * QEMU insists on using host cpuid flags when running in KVM mode.
@@ -317,6 +343,7 @@ int VCPU::setCPUID2(kvm_cpuid2 *cpuid) {
             uint32_t mask = e->edx & allowed_bits;
             m_env->features[FEAT_1_EDX] &= ~allowed_bits;
             m_env->features[FEAT_1_EDX] |= mask;
+            disable_sse_dependent_features(m_env);
         }
     }
 
