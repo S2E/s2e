@@ -123,13 +123,9 @@ delta:
 Patches that must still be there, and that upstream refactors can silently
 relocate:
 
-- `s->qemu_ld_helpers` / `s->qemu_st_helpers` (per-context, not the static table)
 - the `CONFIG_SYMBEX && CONFIG_SYMBEX_MP` `se_addend` load on the TLB hit path;
   check it is anchored to the right `tcg_out_ld`, not merely present
-- `tcg_target_force_tb_exit`
 - `tcg_prologue_init(TCGContext *s)` taking the context explicitly
-- `mutex_t` / `spin_*` in `region.c` and `tb.h` (libutils keeps its own
-  `mutex.h`/`spinlock.h` instead of `qemu/thread.h`)
 
 ### 6. Re-normalize and record
 
@@ -165,12 +161,12 @@ libutils:
   `int128.h` also includes `<utils/compiler.h>`.
 - **`src/utils/osdep.c`** uses `fprintf(stderr)` where upstream calls
   `error_report()`.
-- **`src/utils/cpuinfo-i386.c`** includes `<utils/cpuid.h>`; `CONFIG_CPUID_H`
-  stays undefined on purpose (see `utils/config-host.h`: the TCG op set must
-  not grow past what `tcg-llvm.cpp` translates).
+- **`src/utils/cpuinfo-i386.c`** includes `<utils/cpuid.h>`.
 
 libtcg:
 
+- **`x86_64/tcg-target-has.h`** turns off vector types for TBs that are
+  translated to LLVM, because `tcg-llvm.cpp` does not translate vector ops.
 - **`float_status.float_rounding_mode` is a plain field, not a bitfield.** S2E
   addresses the CPU state by `(offset, size)`; `RR_cpu`/`WR_cpu` need
   `offsetof`/`sizeof`, which no bitfield supports.
@@ -188,7 +184,9 @@ libtcg:
 ## The libcpu fallout
 
 libcpu consumes libtcg and libutils and breaks in ways their own builds will
-not catch.
+not catch. It also carries vendored QEMU code (softmmu, execution loop, x86
+decoder and helpers), which is merged with the same scripts after libtcg. Its
+deviations are listed in `scripts/upgrade/README.md`.
 
 **Never replace `RR_cpu`/`WR_cpu` with direct struct access to silence a
 compiler error.** Under `CONFIG_SYMBEX` these route through
@@ -200,9 +198,9 @@ matter. If upstream makes a field unaddressable, change the field in libtcg.
 **Check for newly required initialization.** Softfloat asserts at runtime when a
 NaN propagation rule or default NaN pattern was never set. `cpu_state_reset()`
 memsets the CPU state, so anything of that kind must be reapplied there; see
-`cpu_init_fp_statuses()` in `libcpu/src/target-i386/helper.c`, mirroring QEMU's
-`target/i386/tcg/fpu_helper.c`. This class of bug builds clean and aborts later,
-so grep upstream's target code for setters the fork does not call.
+`cpu_init_fp_statuses()` in `libcpu/src/target-i386/tcg/fpu_helper.c`. This class
+of bug builds clean and aborts later, so grep upstream's target code for setters
+the fork does not call.
 
 **Watch for removed macros and renamed flags**, e.g. the removal of
 `TARGET_INSN_START_EXTRA_WORDS` (which made `tcg_gen_insn_start` take a fixed

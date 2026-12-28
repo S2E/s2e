@@ -20,11 +20,11 @@
 #define S2E_CPU_STATE_H
 
 /*
- * Hand-written replacement for upstream's include/hw/core/cpu.h (PORTING.md,
- * decision 3.1). It carries upstream's layout contract: neg is the last
- * member of CPUState, and CPUArchState immediately follows CPUState inside
- * ArchCPU, so that cpu_env() / env_cpu() are pointer arithmetic and generated
- * code reaches the TLB at a fixed negative offset from env.
+ * Hand-written replacement for upstream's include/hw/core/cpu.h. It carries
+ * upstream's layout contract: neg is the last member of CPUState, and
+ * CPUArchState immediately follows CPUState inside ArchCPU, so that cpu_env() /
+ * env_cpu() are pointer arithmetic and generated code reaches the TLB at a fixed
+ * negative offset from env.
  *
  * CPUState holds the execution fields that upstream keeps there
  * (exception_index, interrupt_request, halted, jmp_env, the breakpoint and
@@ -42,7 +42,7 @@
  *    across the restore.
  *  - [offsetof(CPUState, neg), sizeof(CPUState)) holds the caches. Only the
  *    active state has a TLB; the region is never snapshotted and is flushed
- *    on every switch (tlb-update.md).
+ *    on every switch.
  *
  * Both objects are shared-concrete so that helpers and the softmmu fast path
  * can reach the fields as bitcode inside KLEE. Generated code addresses the
@@ -240,7 +240,7 @@ typedef struct CPUNegativeOffsetState {
     CPUTLB tlb;
 
 #if defined(SE_ENABLE_PHYSRAM_TLB)
-    /* The RAM TLB has no CPUTLBDescFast and keeps its own pinned size (PORTING.md 9.2). */
+    /* The RAM TLB has no CPUTLBDescFast and keeps its own pinned size. */
     CPUTLBRAMEntry se_ram_tlb[CPU_TLB_SIZE];
 #endif
 
@@ -391,7 +391,7 @@ static inline CPUTLB *env_tlb(CPUArchState *env) {
 }
 
 /* f[] is indexed directly, without upstream's mmuidx_to_fast_index()
-   inversion; libtcg's tlb_mask_table_ofs() does the same (tlb-update.md). */
+   inversion; libtcg's tlb_mask_table_ofs() does the same. */
 static inline CPUTLBDescFast *cpu_tlb_fast(CPUState *cpu, int mmu_idx) {
     return &cpu->neg.tlb.f[mmu_idx];
 }
