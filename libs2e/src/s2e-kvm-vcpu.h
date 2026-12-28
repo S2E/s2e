@@ -145,6 +145,9 @@ private:
     /// their control words, as the FLDCW and LDMXCSR instructions do.
     void updateFloatStatus(uint32_t fpuc, uint32_t mxcsr);
 
+    /// \return MXCSR with the exception flags of the last SSE instructions
+    uint32_t getMXCSR();
+
     static void coroutineFcn(void *opaque);
 
     int initCpuLock(void);

@@ -370,6 +370,14 @@ int VCPU::getRegisters(kvm_regs *regs) {
     return 0;
 }
 
+uint32_t VCPU::getMXCSR() {
+    uint32_t mxcsr;
+    float_status sse_status;
+    RR_cpu(m_env, mxcsr, mxcsr);
+    RR_cpu(m_env, sse_status, sse_status);
+    return cpu_x86_mxcsr_from_float_status(mxcsr, &sse_status);
+}
+
 int VCPU::getFPU(kvm_fpu *fpu) {
     uint16_t fpus;
     RR_cpu(m_env, fpus, fpus);
@@ -397,7 +405,7 @@ int VCPU::getFPU(kvm_fpu *fpu) {
         RR_cpu(m_env, xmm_regs[i].ZMM_X(0), reg);
         memcpy(fpu->xmm[i], &reg, sizeof(reg));
     }
-    RR_cpu(m_env, mxcsr, fpu->mxcsr);
+    fpu->mxcsr = getMXCSR();
 
     return 0;
 }
@@ -439,7 +447,7 @@ int VCPU::getXSAVE(kvm_xsave *xsave) {
     }
 
     // MXCSR
-    RR_cpu(m_env, mxcsr, xsave_area->legacy.mxcsr);
+    xsave_area->legacy.mxcsr = getMXCSR();
 
     for (i = 0; i < CPU_NB_REGS; i++) {
         // XMM (low 128 bits) in legacy area

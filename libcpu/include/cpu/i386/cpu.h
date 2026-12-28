@@ -472,6 +472,11 @@ void cpu_x86_fpuc_to_float_status(uint32_t fpuc, float_status *fp_status);
 /// @p sse_status from @p mxcsr, as LDMXCSR does.
 void cpu_x86_mxcsr_to_float_status(uint32_t mxcsr, float_status *sse_status);
 
+/// Adds the exception flags of @p sse_status to @p mxcsr, as STMXCSR does. The
+/// helpers record the exceptions of SSE instructions only in @p sse_status.
+/// @return the new value of MXCSR
+uint32_t cpu_x86_mxcsr_from_float_status(uint32_t mxcsr, const float_status *sse_status);
+
 /* Update the bits of hflags that depend on XCR0. */
 void cpu_sync_avx_hflag(CPUX86State *env);
 void cpu_sync_bndcs_hflags(CPUX86State *env);

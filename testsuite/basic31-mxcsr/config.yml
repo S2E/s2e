@@ -1,0 +1,6 @@
+test:
+    description: "Checks that the exception flags of MXCSR survive when the KVM client reads and writes the cpu state"
+
+    targets:
+        - linux64-basic31-mxcsr
+        - linux32-basic31-mxcsr

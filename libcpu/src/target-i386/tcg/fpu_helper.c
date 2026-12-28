@@ -2949,12 +2949,18 @@ void update_mxcsr_status(CPUX86State *env) {
     cpu_x86_mxcsr_to_float_status(env->mxcsr, &env->sse_status);
 }
 
+/* S2E: see cpu_x86_fpuc_to_float_status(). */
+uint32_t cpu_x86_mxcsr_from_float_status(uint32_t mxcsr, const float_status *sse_status) {
+    int flags = get_float_exception_flags(sse_status);
+    mxcsr |= ((flags & float_flag_invalid ? FPUS_IE : 0) | (flags & float_flag_input_denormal_used ? FPUS_DE : 0) |
+              (flags & float_flag_divbyzero ? FPUS_ZE : 0) | (flags & float_flag_overflow ? FPUS_OE : 0) |
+              (flags & float_flag_underflow ? FPUS_UE : 0) | (flags & float_flag_inexact ? FPUS_PE : 0) |
+              (flags & float_flag_output_denormal_flushed ? FPUS_UE | FPUS_PE : 0));
+    return mxcsr;
+}
+
 void update_mxcsr_from_sse_status(CPUX86State *env) {
-    int flags = get_float_exception_flags(&env->sse_status);
-    env->mxcsr |= ((flags & float_flag_invalid ? FPUS_IE : 0) | (flags & float_flag_input_denormal_used ? FPUS_DE : 0) |
-                   (flags & float_flag_divbyzero ? FPUS_ZE : 0) | (flags & float_flag_overflow ? FPUS_OE : 0) |
-                   (flags & float_flag_underflow ? FPUS_UE : 0) | (flags & float_flag_inexact ? FPUS_PE : 0) |
-                   (flags & float_flag_output_denormal_flushed ? FPUS_UE | FPUS_PE : 0));
+    env->mxcsr = cpu_x86_mxcsr_from_float_status(env->mxcsr, &env->sse_status);
 }
 
 void helper_update_mxcsr(CPUX86State *env) {
