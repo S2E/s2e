@@ -169,6 +169,7 @@
     <ClCompile Include="src\kernel_hooks.c" />
     <ClCompile Include="src\main.c" />
     <ClCompile Include="src\monitoring.c" />
+    <ClCompile Include="src\rng_hook.c" />
     <ClCompile Include="src\utils.c" />
     <ClCompile Include="src\utils\process.c" />
     <ClCompile Include="src\winmonitor_common.c" />
@@ -189,6 +190,7 @@
     <ClInclude Include="src\kernel_structs.h" />
     <ClInclude Include="src\log.h" />
     <ClInclude Include="src\monitoring.h" />
+    <ClInclude Include="src\rng_hook.h" />
     <ClInclude Include="src\utils.h" />
     <ClInclude Include="src\utils\process.h" />
     <ClInclude Include="src\winmonitor.h" />

@@ -82,6 +82,9 @@
     <ClCompile Include="src\config\config.c">
       <Filter>Source Files\config</Filter>
     </ClCompile>
+    <ClCompile Include="src\rng_hook.c">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="src\utils.c">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -143,6 +146,9 @@
     </ClInclude>
     <ClInclude Include="src\config\config.h">
       <Filter>Source Files\config</Filter>
+    </ClInclude>
+    <ClInclude Include="src\rng_hook.h">
+      <Filter>Source Files</Filter>
     </ClInclude>
     <ClInclude Include="src\utils.h">
       <Filter>Source Files</Filter>

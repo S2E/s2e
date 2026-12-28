@@ -36,6 +36,7 @@
 #include "kernel_hooks.h"
 #include "kernel_structs.h"
 #include "monitoring.h"
+#include "rng_hook.h"
 #include "winmonitor.h"
 #include "filter.h"
 
@@ -231,6 +232,8 @@ err:
     if (MonitoringInited) {
         MonitoringDeinitialize();
     }
+
+    RngHookRemove();
 
     if (!NT_SUCCESS(Status)) {
         if (S2EValidated) {
@@ -537,6 +540,7 @@ static VOID DriverUnload(PDRIVER_OBJECT DriverObject)
     UNREFERENCED_PARAMETER(DriverObject);
     LOG("Unloading s2e.sys\n");
 
+    RngHookRemove();
     DeinitializeCrashCallback();
 
     RtlInitUnicodeString(&Win32DeviceName, DOS_DEVICE_NAME);
