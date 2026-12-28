@@ -384,6 +384,9 @@ CPUX86State *cpu_x86_init(const char *cpu_model);
 /// @return 0, or -1 if @p cpu_model is unknown
 int cpu_x86_register(X86CPU *cpu, const char *cpu_model);
 
+/// Same as cpu_x86_register(), but adds all the CPUID features that libcpu implements.
+int cpu_x86_register_all_features(X86CPU *cpu, const char *cpu_model);
+
 void cpu_x86_cpuid(CPUX86State *env, uint32_t index, uint32_t count, uint32_t *eax, uint32_t *ebx, uint32_t *ecx,
                    uint32_t *edx);
 

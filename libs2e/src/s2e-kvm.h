@@ -55,9 +55,9 @@ private:
 
     bool m_exiting = false;
 
-    /// The CPU model that KVM_GET_SUPPORTED_CPUID reports. Only its CPUID
-    /// fields are set, see init().
-    std::unique_ptr<X86CPU> m_cpuid_model;
+    /// The CPU that KVM_GET_SUPPORTED_CPUID reports. It is s_cpuModel with all
+    /// the features that libcpu implements. Only its CPUID fields are set, see init().
+    std::unique_ptr<X86CPU> m_supported_cpu;
 
     std::shared_ptr<VM> m_vm;
 
@@ -96,7 +96,8 @@ public:
         m_exiting = true;
     }
 
-    /// Creates the vcpu's CPU with the same model as m_cpuid_model.
+    /// Creates the vcpu's CPU. The guest sees the features of s_cpuModel, which
+    /// are fewer than those that KVM_GET_SUPPORTED_CPUID reports.
     /// @return the CPU, or NULL if libcpu does not know the model
     CPUX86State *create_cpu() const {
         return cpu_x86_init(s_cpuModel);

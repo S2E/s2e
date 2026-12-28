@@ -7881,9 +7881,22 @@ static void x86_cpu_init_properties(X86CPU *cpu) {
     cpu->amd_topoext_features_only = true;
 }
 
+/* S2E: adds all the features that libcpu implements, like upstream's "max" model.
+   x86_cpu_expand_features() computes the XSAVE components and the levels. */
+static void x86_cpu_add_supported_features(X86CPU *cpu) {
+    CPUX86State *env = &cpu->env;
+    FeatureWord w;
+
+    for (w = 0; w < FEATURE_WORDS; w++) {
+        if (feature_word_info[w].type == CPUID_FEATURE_WORD) {
+            env->features[w] |= x86_cpu_get_supported_feature_word(cpu, w);
+        }
+    }
+}
+
 /* S2E: the parts of upstream's x86_cpu_initfn() and x86_cpu_realizefn() that
    set the CPUID data. */
-int cpu_x86_register(X86CPU *cpu, const char *cpu_model) {
+static int x86_cpu_register(X86CPU *cpu, const char *cpu_model, bool all_features) {
     CPUX86State *env = &cpu->env;
     const X86CPUDefinition *def = NULL;
 
@@ -7901,6 +7914,9 @@ int cpu_x86_register(X86CPU *cpu, const char *cpu_model) {
     x86_cpu_init_properties(cpu);
     x86_cpu_init_default_topo(cpu);
     x86_cpu_load_model(cpu, def);
+    if (all_features) {
+        x86_cpu_add_supported_features(cpu);
+    }
     x86_cpu_expand_features(cpu);
     x86_cpu_filter_features(cpu);
 
@@ -7954,4 +7970,12 @@ int cpu_x86_register(X86CPU *cpu, const char *cpu_model) {
     }
 
     return 0;
+}
+
+int cpu_x86_register(X86CPU *cpu, const char *cpu_model) {
+    return x86_cpu_register(cpu, cpu_model, false);
+}
+
+int cpu_x86_register_all_features(X86CPU *cpu, const char *cpu_model) {
+    return x86_cpu_register(cpu, cpu_model, true);
 }

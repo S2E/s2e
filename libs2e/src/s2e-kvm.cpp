@@ -133,6 +133,7 @@ static uint32_t s_cpuid_entries[][2] = {
     {6, (uint32_t) -1},
     {7, 0},
     {7, 1},
+    {7, 2},
     {9, (uint32_t) -1},
     {0xa, (uint32_t) -1},
     {0xd, 0},
@@ -147,8 +148,10 @@ static uint32_t s_cpuid_entries[][2] = {
     {0x80000004, (uint32_t) -1},
     {0x80000005, (uint32_t) -1},
     {0x80000006, (uint32_t) -1},
+    {0x80000007, (uint32_t) -1},
     {0x80000008, (uint32_t) -1},
     {0x8000000a, (uint32_t) -1},
+    {0x80000021, (uint32_t) -1},
     {0xc0000000, (uint32_t) -1},
     {0xc0000001, (uint32_t) -1},
     {0xc0000002, (uint32_t) -1},
@@ -210,9 +213,9 @@ std::string S2EKVM::getBitcodeLibrary(const std::string &dir) {
 
 void S2EKVM::init(void) {
     printf("Initializing %s cpu\n", s_cpuModel);
-    // cpu_x86_register() requires a zero-initialized CPU.
-    m_cpuid_model = std::make_unique<X86CPU>();
-    if (cpu_x86_register(m_cpuid_model.get(), s_cpuModel) < 0) {
+    // cpu_x86_register_all_features() requires a zero-initialized CPU.
+    m_supported_cpu = std::make_unique<X86CPU>();
+    if (cpu_x86_register_all_features(m_supported_cpu.get(), s_cpuModel) < 0) {
         fprintf(stderr, "Could not register CPUID for model %s\n", s_cpuModel);
         exit(-1);
     }
@@ -459,8 +462,12 @@ int S2EKVM::getSupportedCPUID(struct kvm_cpuid2 *cpuid) {
                 e->eax = 1 << KVM_FEATURE_CLOCKSOURCE;
                 break;
             default:
-                cpu_x86_cpuid(&m_cpuid_model->env, s_cpuid_entries[i][0], s_cpuid_entries[i][1], &e->eax, &e->ebx,
+                cpu_x86_cpuid(&m_supported_cpu->env, s_cpuid_entries[i][0], s_cpuid_entries[i][1], &e->eax, &e->ebx,
                               &e->ecx, &e->edx);
+                if (s_cpuid_entries[i][0] == 0x80000001) {
+                    // cpu_x86_cpuid() hides SYSCALL on Intel models outside long mode
+                    e->edx = m_supported_cpu->env.features[FEAT_8000_0001_EDX];
+                }
                 break;
         }
 
