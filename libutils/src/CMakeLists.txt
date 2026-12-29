@@ -22,11 +22,25 @@
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -Werror -Wno-initializer-overrides -fPIC -D_GNU_SOURCE")
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Werror -fPIC -std=c++20")
 
+# macOS deprecates the ucontext functions
+if(APPLE)
+    set(COROUTINE_SOURCE coroutine/coroutine-sigaltstack.c)
+else()
+    set(COROUTINE_SOURCE coroutine/coroutine-ucontext.c)
+endif()
+
+# Detection of the optional host instructions
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
+    set(CPUINFO_SOURCE utils/cpuinfo-aarch64.c)
+else()
+    set(CPUINFO_SOURCE utils/cpuinfo-i386.c)
+endif()
+
 add_library (
     utils
 
     coroutine/coroutine.c
-    coroutine/coroutine-ucontext.c
+    ${COROUTINE_SOURCE}
 
     fsigc++/signals.cpp
 
@@ -58,7 +72,7 @@ add_library (
     utils/bufferiszero.c
     utils/cacheflush.c
     utils/clmul.c
-    utils/cpuinfo-i386.c
+    ${CPUINFO_SOURCE}
     utils/cutils.c
     utils/event.c
     utils/guest-random.c

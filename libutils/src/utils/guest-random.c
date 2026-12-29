@@ -24,8 +24,9 @@
 /// Random bytes for the guest, such as the result of the RDRAND and RDSEED
 /// instructions. This replaces upstream's util/guest-random.c, which needs
 /// QEMU's crypto library. The bytes come from the host's getrandom() system
-/// call. There is no deterministic mode (upstream's -seed option), so the
-/// qemu_guest_random_seed_*() functions of guest-random.h are not defined.
+/// call, or from arc4random_buf() on macOS. There is no deterministic mode
+/// (upstream's -seed option), so the qemu_guest_random_seed_*() functions of
+/// guest-random.h are not defined.
 
 #include <errno.h>
 #include <stdlib.h>
@@ -33,8 +34,13 @@
 
 #include <qapi/error.h>
 #include <utils/guest-random.h>
+#include <utils/osdep.h>
 
 int qemu_guest_getrandom(void *buf, size_t len, Error **errp) {
+#ifdef CONFIG_DARWIN
+    arc4random_buf(buf, len);
+    return 0;
+#else
     uint8_t *p = buf;
 
     while (len > 0) {
@@ -50,6 +56,7 @@ int qemu_guest_getrandom(void *buf, size_t len, Error **errp) {
         len -= n;
     }
     return 0;
+#endif
 }
 
 void qemu_guest_getrandom_nofail(void *buf, size_t len) {
