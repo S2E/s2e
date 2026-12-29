@@ -125,7 +125,6 @@ for opt do
     *) echo "Unknown option $opt"
     ;;
   esac
-  ARGCOUNT=$(expr $ARGCOUNT + 1)
 done
 
 if [ ! -x "$LLVM_ROOT/bin/llvm-config" ]; then

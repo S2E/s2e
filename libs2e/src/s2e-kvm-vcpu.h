@@ -106,7 +106,9 @@ private:
 
     // Lets a halted cpu sleep in KVM_RUN until something needs its attention.
     // This is an eventfd because the kvm client may kick the cpu from a signal handler.
+    // macOS has no eventfd, these are the two ends of a pipe there.
     int m_halt_fd = -1;
+    int m_halt_write_fd = -1;
 
     // Set while the cpu sleeps on m_halt_fd, so that exit requests only pay
     // for a wake up when there is someone to wake up.
@@ -221,6 +223,7 @@ private:
     void run_state_switch_step(unsigned step);
     int continue_state_switch();
     void init_halt_fd();
+    void close_halt_fd(int fd, int write_fd);
     void wait_while_halted(int64_t delay);
     void arm_exit_timer();
     static void on_clock_notify(void *opaque);

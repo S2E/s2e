@@ -49,6 +49,12 @@ pkg_check_modules (CAPSTONE REQUIRED capstone)
 include(FindProtobuf)
 find_package(Protobuf REQUIRED)
 
+if(APPLE)
+    # Homebrew has a recent version of protobuf, whose headers also need the abseil libraries
+    pkg_check_modules(PROTOBUF_PKG REQUIRED protobuf)
+    set(PROTOBUF_LIBRARIES ${PROTOBUF_PKG_LDFLAGS})
+endif()
+
 ##### LLVM #####
 if (POLICY CMP0075)
   cmake_policy(SET CMP0075 NEW)
