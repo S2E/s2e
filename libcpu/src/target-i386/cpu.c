@@ -4198,52 +4198,7 @@ static const CPUCaches yongfeng_cache_info = {
  *  PT in VMX operation
  */
 
-/* S2E: the features that the S2E CPU models have on top of those of QEMU's qemu64
-   and qemu32 models. Guests use them in their string, memory and crypto code.
-   ERMS is left out: it makes guests copy memory with rep movsb, which is slower in
-   S2E than a loop with larger accesses. */
-#define S2E_SIMD_1_ECX                                                                                             \
-    (CPUID_EXT_PCLMULQDQ | CPUID_EXT_SSSE3 | CPUID_EXT_FMA | CPUID_EXT_SSE41 | CPUID_EXT_SSE42 | CPUID_EXT_MOVBE | \
-     CPUID_EXT_AES | CPUID_EXT_XSAVE | CPUID_EXT_AVX | CPUID_EXT_F16C)
-#define S2E_SIMD_7_0_EBX \
-    (CPUID_7_0_EBX_BMI1 | CPUID_7_0_EBX_AVX2 | CPUID_7_0_EBX_BMI2 | CPUID_7_0_EBX_ADX | CPUID_7_0_EBX_SHA_NI)
-
 static const X86CPUDefinition builtin_x86_defs[] = {
-    /* S2E: the default model of the 64-bit builds of libs2e. The KVM client replaces it, see
-       cpu_x86_set_cpuid(). guest-images has the same features in its -cpu options. */
-    {
-        .name = "qemu64-s2e",
-        .level = 0xd,
-        .vendor = CPUID_VENDOR_AMD,
-        .family = 6,
-        .model = 2,
-        .stepping = 3,
-        .features[FEAT_1_EDX] = PPRO_FEATURES | CPUID_MTRR | CPUID_CLFLUSH | CPUID_MCA | CPUID_PSE36,
-        .features[FEAT_1_ECX] = CPUID_EXT_SSE3 | CPUID_EXT_CX16 | CPUID_EXT_POPCNT | CPUID_EXT_S2E | S2E_SIMD_1_ECX,
-        .features[FEAT_7_0_EBX] = S2E_SIMD_7_0_EBX,
-        .features[FEAT_7_0_ECX] = CPUID_7_0_ECX_VAES,
-        .features[FEAT_XSAVE] = CPUID_XSAVE_XSAVEOPT | CPUID_XSAVE_XGETBV1,
-        .features[FEAT_8000_0001_EDX] = CPUID_EXT2_LM | CPUID_EXT2_SYSCALL | CPUID_EXT2_NX,
-        .features[FEAT_8000_0001_ECX] = CPUID_EXT3_LAHF_LM | CPUID_EXT3_SVM | CPUID_EXT3_ABM | CPUID_EXT3_SSE4A,
-        .xlevel = 0x8000000A,
-        .model_id = "QEMU Virtual CPU version " LIBCPU_VERSION,
-    },
-    /* S2E: the default model of the 32-bit builds of libs2e */
-    {
-        .name = "qemu32-s2e",
-        .level = 0xd,
-        .vendor = CPUID_VENDOR_INTEL,
-        .family = 6,
-        .model = 3,
-        .stepping = 3,
-        .features[FEAT_1_EDX] = PPRO_FEATURES,
-        .features[FEAT_1_ECX] = CPUID_EXT_SSE3 | CPUID_EXT_POPCNT | CPUID_EXT_S2E | S2E_SIMD_1_ECX,
-        .features[FEAT_7_0_EBX] = S2E_SIMD_7_0_EBX,
-        .features[FEAT_7_0_ECX] = CPUID_7_0_ECX_VAES,
-        .features[FEAT_XSAVE] = CPUID_XSAVE_XSAVEOPT | CPUID_XSAVE_XGETBV1,
-        .xlevel = 0x80000004,
-        .model_id = "QEMU Virtual CPU version " LIBCPU_VERSION,
-    },
     {
         .name = "qemu64",
         .level = 0xd,

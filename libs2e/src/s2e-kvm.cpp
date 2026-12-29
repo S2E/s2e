@@ -161,9 +161,9 @@ static uint32_t s_cpuid_entries[][2] = {
 // clang-format on
 
 #if defined(TARGET_X86_64)
-const char *S2EKVM::s_cpuModel = "qemu64-s2e";
+const char *S2EKVM::s_cpuModel = "qemu64";
 #elif defined(TARGET_I386)
-const char *S2EKVM::s_cpuModel = "qemu32-s2e";
+const char *S2EKVM::s_cpuModel = "qemu32";
 #else
 #error unknown architecture
 #endif
