@@ -79,13 +79,17 @@ stamps/guest-tools64-win-configure: CONFIGURE_COMMAND = cmake                   
                                                         -DCMAKE_TOOLCHAIN_FILE=$(S2E_SRC)/guest/cmake/Toolchain-windows-x86_64.cmake \
                                                         $(S2E_SRC)/guest
 
-stamps/guest-tools32-make: stamps/guest-tools32-configure
+# The Visual Studio solution in guest/windows is not part of this build.
+GUEST_TOOLS_SOURCE:=$(S2E_SRC)/guest/CMakeLists.txt \
+    $(shell find $(addprefix $(S2E_SRC)/guest/,cmake common linux s2ebios) -type f)
 
-stamps/guest-tools64-make: stamps/guest-tools64-configure
+stamps/guest-tools32-make: stamps/guest-tools32-configure $(GUEST_TOOLS_SOURCE)
 
-stamps/guest-tools32-win-make: stamps/guest-tools32-win-configure
+stamps/guest-tools64-make: stamps/guest-tools64-configure $(GUEST_TOOLS_SOURCE)
 
-stamps/guest-tools64-win-make: stamps/guest-tools64-win-configure
+stamps/guest-tools32-win-make: stamps/guest-tools32-win-configure $(GUEST_TOOLS_SOURCE)
+
+stamps/guest-tools64-win-make: stamps/guest-tools64-win-configure $(GUEST_TOOLS_SOURCE)
 
 # Install precompiled windows drivers
 $(S2E_PREFIX)/bin/guest-tools32 $(S2E_PREFIX)/bin/guest-tools64:
