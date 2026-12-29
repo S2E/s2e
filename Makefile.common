@@ -19,12 +19,36 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
+OS:=$(shell uname)
+
 #####################
 # System Compilers #
 #####################
 
 # S2E is validated with clang-19. GCC is not supported.
 SYSTEM_CLANG_VERSION?=19
+
+ifeq ($(OS),Darwin)
+# Homebrew does not add versioned LLVM packages to the PATH
+HOMEBREW_PREFIX:=$(shell brew --prefix)
+SYSTEM_LLVM_PREFIX?=$(HOMEBREW_PREFIX)/opt/llvm@$(SYSTEM_CLANG_VERSION)
+SYSTEM_CLANG_CC?=$(SYSTEM_LLVM_PREFIX)/bin/clang
+SYSTEM_CLANG_CXX?=$(SYSTEM_LLVM_PREFIX)/bin/clang++
+SYSTEM_LLVM_CONFIG?=$(SYSTEM_LLVM_PREFIX)/bin/llvm-config
+
+# This clang does not search the Homebrew directories by default
+export CPATH:=$(HOMEBREW_PREFIX)/include
+export LIBRARY_PATH:=$(HOMEBREW_PREFIX)/lib
+export CMAKE_PREFIX_PATH:=$(SYSTEM_LLVM_PREFIX):$(HOMEBREW_PREFIX)
+
+# Xcode and the command line tools each have an SDK. If CMake finds a library in
+# one while clang uses the other, the C headers hide those of the C++ library.
+ifndef SDKROOT
+SDKROOT:=$(shell xcrun --show-sdk-path)
+endif
+export SDKROOT
+endif
+
 SYSTEM_CLANG_CC?=clang-$(SYSTEM_CLANG_VERSION)
 SYSTEM_CLANG_CXX?=clang++-$(SYSTEM_CLANG_VERSION)
 
@@ -48,7 +72,6 @@ endef
 #############
 
 # Set the number of parallel build jobs
-OS:=$(shell uname)
 ifeq ($(PARALLEL), no)
 JOBS:=1
 else ifeq ($(OS),Darwin)
@@ -77,6 +100,12 @@ BUILD_ARCH?=native
 
 CFLAGS_ARCH:=-march=$(BUILD_ARCH)
 CXXFLAGS_ARCH:=-march=$(BUILD_ARCH)
+
+ifeq ($(OS),Darwin)
+# With recent macOS SDKs, math.h does not define NAN and INFINITY for this clang
+# if a file includes float.h first
+CXXFLAGS_ARCH+=-include math.h
+endif
 
 CXXFLAGS_DEBUG:=$(CXXFLAGS_ARCH) -fno-limit-debug-info
 CXXFLAGS_RELEASE:=$(CXXFLAGS_ARCH)

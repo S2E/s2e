@@ -84,8 +84,17 @@ Z3_SRC_DIR=z3-z3-$(Z3_VERSION)
 Z3_BUILD_DIR=z3
 Z3_URL=https://github.com/Z3Prover/z3
 Z3_BINARY_URL=https://github.com/Z3Prover/z3/releases/download/z3-$(Z3_VERSION)/
-Z3_BINARY=z3-$(Z3_VERSION)-x64-glibc-2.31.zip
-Z3_BINARY_DIR=z3-$(Z3_VERSION)-x64-glibc-2.31
+ifeq ($(OS),Darwin)
+ifeq ($(shell uname -m),arm64)
+Z3_BINARY_PLATFORM=arm64-osx-11.0
+else
+Z3_BINARY_PLATFORM=x64-osx-11.7.10
+endif
+else
+Z3_BINARY_PLATFORM=x64-glibc-2.31
+endif
+Z3_BINARY_DIR=z3-$(Z3_VERSION)-$(Z3_BINARY_PLATFORM)
+Z3_BINARY=$(Z3_BINARY_DIR).zip
 
 # Lua variables
 LUA_VERSION=5.4.6
@@ -268,6 +277,11 @@ RAPIDJSON_CONFIGURE_FLAGS = -DCMAKE_INSTALL_PREFIX=$(S2E_PREFIX)                
                             -DRAPIDJSON_BUILD_TESTS=OFF \
                             -DCMAKE_POLICY_VERSION_MINIMUM=3.5
 
+# The RapidJSON examples use sprintf, which the macOS headers deprecate, and
+# they are built with -Werror.
+ifeq ($(OS),Darwin)
+RAPIDJSON_CONFIGURE_FLAGS += -DRAPIDJSON_BUILD_EXAMPLES=OFF
+endif
 
 stamps/rapidjson-configure: | $(RAPIDJSON_BUILD_DIR)
 	cd $(RAPIDJSON_BUILD_DIR) &&                                         \
