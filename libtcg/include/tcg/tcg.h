@@ -53,7 +53,11 @@ extern "C" {
 #include <tcg/insn-start-words.h>
 #include <tcg/target-reg-bits.h>
 #include <tcg/tcg-cond.h>
+#if defined(__aarch64__)
+#include <tcg/aarch64/tcg-target.h>
+#else
 #include <tcg/x86_64/tcg-target.h>
+#endif
 #include "tcg-mo.h"
 
 #define TARGET_PAGE_BITS 12

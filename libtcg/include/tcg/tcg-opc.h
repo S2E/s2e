@@ -180,6 +180,10 @@ DEF(cmpsel_vec, 1, 4, 1, TCG_OPF_VECTOR)
 
 DEF(last_generic, 0, 0, 0, TCG_OPF_NOT_PRESENT)
 
+#if defined(__aarch64__)
+#include "aarch64/tcg-target-opc.h.inc"
+#else
 #include "x86_64/tcg-target-opc.h.inc"
+#endif
 
 #undef DEF

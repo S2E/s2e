@@ -23,7 +23,6 @@
  */
 
 #include <assert.h>
-#include <bsd/string.h>
 #include <glib.h>
 #include <inttypes.h>
 #include <memory.h>

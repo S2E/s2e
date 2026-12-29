@@ -255,6 +255,8 @@ public:
     llvm::Value *generateSubWithBorrow(llvm::Value *a, llvm::Value *b, llvm::Value *borrowIn);
     llvm::Value *getCarry();
     llvm::Value *generateQemuMemOp(bool ld, llvm::Value *value, llvm::Value *addr, int mem_index, int bits);
+    llvm::Value *joinInt128(llvm::Value *lo, llvm::Value *hi);
+    void setInt128Values(const TCGOp *op, llvm::Value *value);
     llvm::Value *generateQemuMemOp128(bool ld, llvm::Value *lo, llvm::Value *hi, llvm::Value *addr, MemOpIdx oi);
 
     int generateOperation(const TCGOp *op);

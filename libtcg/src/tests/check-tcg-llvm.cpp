@@ -65,7 +65,9 @@ extern "C" {
 #include <glib.h>
 
 #include <cinttypes>
+#if defined(__x86_64__)
 #include <cpuid.h>
+#endif
 #include <cstring>
 #include <functional>
 #include <memory>
@@ -378,7 +380,10 @@ void compareWithHostCode(const TestCase &c, TranslationBlock *hostTb, Translatio
         initCpu(&host, in);
         initCpu(&llvm, in);
 
+        // Hosts such as macOS on AArch64 do not allow a thread to write and execute the code at the same time
+        qemu_thread_jit_execute();
         uint64_t hostRet = tcg_qemu_tb_exec((CPUArchState *) &host.env, hostTb->tc.ptr);
+        qemu_thread_jit_write();
         uint64_t llvmRet = entry(&llvm.env);
 
         if (hostRet != llvmRet || memcmp(&host.env, &llvm.env, sizeof(TestEnv))) {
@@ -771,6 +776,7 @@ void addCases() {
 /* Initialization                                                  */
 /*******************************************************************/
 
+#if defined(__x86_64__)
 uint32_t xgetbvLow(uint32_t index) {
     uint32_t low, high;
     asm("xgetbv" : "=a"(low), "=d"(high) : "c"(index));
@@ -814,6 +820,11 @@ void setHostFeatures() {
 
     cpuinfo = info;
 }
+#else
+/// libutils already detects the features of the other hosts
+void setHostFeatures() {
+}
+#endif
 
 void initTcg() {
     tcg_init(0, 0, 1);

@@ -7,7 +7,11 @@
 #ifndef TCG_HAS_H
 #define TCG_HAS_H
 
+#if defined(__aarch64__)
+#include "aarch64/tcg-target-has.h"
+#else
 #include "x86_64/tcg-target-has.h"
+#endif
 
 #if !defined(TCG_TARGET_HAS_v64) && !defined(TCG_TARGET_HAS_v128) && !defined(TCG_TARGET_HAS_v256)
 #define TCG_TARGET_MAYBE_vec      0

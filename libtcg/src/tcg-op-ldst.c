@@ -31,7 +31,11 @@
 #include <tcg/tcg.h>
 #include <tcg/exec/translation-block.h>
 #include <tcg/tcg-internal.h>
+#if defined(__aarch64__)
+#include <tcg/aarch64/tcg-target-mo.h>
+#else
 #include <tcg/x86_64/tcg-target-mo.h>
+#endif
 #include <tcg/qemu-plugin.h>
 #include <tcg/tcg-has.h>
 // clang-format on
