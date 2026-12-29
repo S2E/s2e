@@ -39,7 +39,10 @@ write_basic_package_version_file(${CMAKE_VERSION_FILE}
 include(FindPkgConfig)
 pkg_check_modules(GLIB2 glib-2.0)
 
-set(Protobuf_USE_STATIC_LIBS ON)
+if(NOT APPLE)
+    # Homebrew only provides the shared libraries
+    set(Protobuf_USE_STATIC_LIBS ON)
+endif()
 include(FindProtobuf)
 find_package(Protobuf REQUIRED)
 
