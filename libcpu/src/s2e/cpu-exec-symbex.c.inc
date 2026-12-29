@@ -80,23 +80,25 @@ static void dump_regs(CPUX86State *env, int isStart) {
                 {"esi", R_ESI}, {"edi", R_EDI}, {"ebp", R_EBP}};
     target_ulong value;
 
-    fprintf(logfile, "%c cs:eip=%lx:%lx", isStart ? 's' : 'e', (uint64_t) env->segs[R_CS].selector,
+    fprintf(logfile, "%c cs:eip=%" PRIx64 ":%" PRIx64, isStart ? 's' : 'e', (uint64_t) env->segs[R_CS].selector,
             (uint64_t) env->eip);
     for (unsigned i = 0; i < sizeof(gprs) / sizeof(gprs[0]); ++i) {
         if (g_sqi.regs.read_if_concrete(offsetof(CPUX86State, regs[gprs[i].reg]), (uint8_t *) &value, sizeof(value))) {
-            fprintf(logfile, " %s=%lx", gprs[i].name, (uint64_t) value);
+            fprintf(logfile, " %s=%" PRIx64, gprs[i].name, (uint64_t) value);
         } else {
             fprintf(logfile, " %s=symb", gprs[i].name);
         }
     }
-    fprintf(logfile, " ss:esp=%lx:", (uint64_t) env->segs[R_SS].selector);
+    fprintf(logfile, " ss:esp=%" PRIx64 ":", (uint64_t) env->segs[R_SS].selector);
     if (g_sqi.regs.read_if_concrete(offsetof(CPUX86State, regs[R_ESP]), (uint8_t *) &value, sizeof(value))) {
-        fprintf(logfile, "%lx\n", (uint64_t) value);
+        fprintf(logfile, "%" PRIx64 "\n", (uint64_t) value);
     } else {
         fprintf(logfile, "symb\n");
     }
 #else
-    fprintf(logfile, "%c cs:eip=%lx:%lx eax=%lx ebx=%lx ecx=%lx edx=%lx esi=%lx edi=%lx ebp=%lx ss:esp=%lx:%lx\n",
+    fprintf(logfile,
+            "%c cs:eip=%" PRIx64 ":%" PRIx64 " eax=%" PRIx64 " ebx=%" PRIx64 " ecx=%" PRIx64 " edx=%" PRIx64
+            " esi=%" PRIx64 " edi=%" PRIx64 " ebp=%" PRIx64 " ss:esp=%" PRIx64 ":%" PRIx64 "\n",
             isStart ? 's' : 'e', (uint64_t) env->segs[R_CS].selector, (uint64_t) env->eip, (uint64_t) env->regs[R_EAX],
             (uint64_t) env->regs[R_EBX], (uint64_t) env->regs[R_ECX], (uint64_t) env->regs[R_EDX],
             (uint64_t) env->regs[R_ESI], (uint64_t) env->regs[R_EDI], (uint64_t) env->regs[R_EBP],
@@ -114,7 +116,7 @@ static uintptr_t se_tb_exec(CPUState *cpu, TranslationBlock *tb) {
     CPUArchState *env = cpu_env(cpu);
     uintptr_t last_tb;
 
-    libcpu_log_mask(CPU_LOG_EXEC, "se_tb_exec cs:eip=%#lx:%#lx e=%#lx fl=%lx riw=%d\n",
+    libcpu_log_mask(CPU_LOG_EXEC, "se_tb_exec cs:eip=%#" PRIx64 ":%#" PRIx64 " e=%#" PRIx64 " fl=%" PRIx64 " riw=%d\n",
                     (uint64_t) env->segs[R_CS].selector, (uint64_t) env->eip, (uint64_t) env->eip + tb->size,
                     (uint64_t) env->eflags, env->kvm_request_interrupt_window);
 

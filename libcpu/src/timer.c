@@ -272,16 +272,12 @@ int64_t libcpu_get_next_timer_delay_ns(void) {
 int use_rt_clock;
 
 static void __attribute__((constructor)) init_get_clock(void) {
+    struct timespec ts;
+
     use_rt_clock = 0;
-#if defined(__linux__) || (defined(__FreeBSD__) && __FreeBSD_version >= 500000) || defined(__DragonFly__) || \
-    defined(__FreeBSD_kernel__) || defined(__OpenBSD__)
-    {
-        struct timespec ts;
-        if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
-            use_rt_clock = 1;
-        }
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+        use_rt_clock = 1;
     }
-#endif
 }
 
 /* TSC handling */

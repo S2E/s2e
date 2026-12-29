@@ -118,15 +118,11 @@ static inline int64_t get_clock_realtime(void) {
 extern int use_rt_clock;
 
 static inline int64_t get_clock(void) {
-#if defined(__linux__) || (defined(__FreeBSD__) && __FreeBSD_version >= 500000) || defined(__DragonFly__) || \
-    defined(__FreeBSD_kernel__)
     if (use_rt_clock) {
         struct timespec ts;
         clock_gettime(CLOCK_MONOTONIC, &ts);
         return ts.tv_sec * 1000000000LL + ts.tv_nsec;
-    } else
-#endif
-    {
+    } else {
         /* XXX: using gettimeofday leads to problems if the date
            changes, so it should be avoided. */
         return get_clock_realtime();
@@ -139,6 +135,7 @@ int64_t cpu_get_clock(void);
 /* host CPU ticks (if available) */
 
 static inline int64_t cpu_get_real_ticks(void) {
+#if defined(__x86_64__) || defined(__i386__)
     uint32_t low, high;
     int64_t val;
     asm volatile("rdtsc" : "=a"(low), "=d"(high));
@@ -146,6 +143,11 @@ static inline int64_t cpu_get_real_ticks(void) {
     val <<= 32;
     val |= low;
     return val;
+#else
+    /* The host CPU doesn't have an easily accessible cycle counter.
+       Just return a monotonically increasing value. */
+    return get_clock();
+#endif
 }
 
 #ifdef __cplusplus

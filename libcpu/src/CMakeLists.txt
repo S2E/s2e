@@ -59,6 +59,19 @@ foreach(dir ${dirs})
 endforeach()
 separate_arguments(BC_INC_DIRS)
 
+# KLEE runs the bitcode in the host process, so it has the architecture of the
+# host. It must only use the baseline instruction set.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
+    set(BC_ARCH_FLAGS -march=armv8-a)
+else()
+    set(BC_ARCH_FLAGS -march=x86-64)
+endif()
+
+# Homebrew does not add the LLVM tools to the PATH
+get_filename_component(COMPILER_DIR ${CMAKE_C_COMPILER} DIRECTORY)
+find_program(LLVM_LINK NAMES llvm-link-19 llvm-link HINTS ${COMPILER_DIR} REQUIRED)
+find_program(LLVM_DIS NAMES llvm-dis-19 llvm-dis HINTS ${COMPILER_DIR} REQUIRED)
+
 # The bitcode library that KLEE interprets: the helpers, the softmmu access
 # path (accel/cputlb.c), softfloat and the TCG runtime helpers.
 #
@@ -67,8 +80,11 @@ separate_arguments(BC_INC_DIRS)
 # extract64(). KLEE pushes a stack frame for each call, which costs more than
 # such a body, so the inline threshold is raised to that of -Os.
 # libtcg/src/CMakeLists.txt compiles softfloat.bc with the same options.
-set(BC_OPT_FLAGS -Oz -mllvm -inline-threshold=50)
-set(BC_FLAGS ${CARGS_LIST} -Wno-unused-function ${BC_OPT_FLAGS} -DSYMBEX_LLVM_LIB -march=x86-64 -emit-llvm ${BC_INC_DIRS} -fno-slp-vectorize -fno-tree-vectorize)
+#
+# On macOS, clang replaces the calls to the math library with intrinsics, unless
+# these functions may set errno. KLEE has handlers for the library functions.
+set(BC_OPT_FLAGS -Oz -mllvm -inline-threshold=50 -fmath-errno)
+set(BC_FLAGS ${CARGS_LIST} -Wno-unused-function ${BC_OPT_FLAGS} -DSYMBEX_LLVM_LIB ${BC_ARCH_FLAGS} -emit-llvm ${BC_INC_DIRS} -fno-slp-vectorize -fno-tree-vectorize)
 
 # The AES and carry-less multiplication helpers pass pointers to local variables
 # to libutils functions. Native code cannot access the variables of code that
@@ -86,7 +102,7 @@ foreach(src ${BC_SOURCES})
     set(bc ${CMAKE_CURRENT_BINARY_DIR}/bc-${name}.bc)
     add_custom_command(
         OUTPUT ${bc}
-        COMMAND clang-19 ${src} -c ${BC_FLAGS} -MD -MF ${bc}.d -MT ${bc} -o ${bc}
+        COMMAND ${CMAKE_C_COMPILER} ${src} -c ${BC_FLAGS} -MD -MF ${bc}.d -MT ${bc} -o ${bc}
         DEPENDS ${src} ${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt
         DEPFILE ${bc}.d
     )
@@ -95,8 +111,8 @@ endforeach()
 
 add_custom_target(
     op_helper_bc ALL
-    COMMAND llvm-link-19 ${HELPERS_BC} ${LIBTCG_DIR}/src/softfloat.bc ${LIBTCG_DIR}/src/tcg-runtime.bc ${LIBTCG_DIR}/src/tcg-runtime-gvec.bc -o ${CMAKE_CURRENT_BINARY_DIR}/op_helper.bc
-    COMMAND ${CMAKE_COMMAND} -DLLVM_DIS=llvm-dis-19 -DBITCODE=${CMAKE_CURRENT_BINARY_DIR}/op_helper.bc -P ${CMAKE_CURRENT_SOURCE_DIR}/check-no-inline-asm.cmake
+    COMMAND ${LLVM_LINK} ${HELPERS_BC} ${LIBTCG_DIR}/src/softfloat.bc ${LIBTCG_DIR}/src/tcg-runtime.bc ${LIBTCG_DIR}/src/tcg-runtime-gvec.bc -o ${CMAKE_CURRENT_BINARY_DIR}/op_helper.bc
+    COMMAND ${CMAKE_COMMAND} -DLLVM_DIS=${LLVM_DIS} -DBITCODE=${CMAKE_CURRENT_BINARY_DIR}/op_helper.bc -P ${CMAKE_CURRENT_SOURCE_DIR}/check-no-inline-asm.cmake
     DEPENDS ${HELPERS_BC}
 )
 

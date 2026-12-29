@@ -22,6 +22,11 @@
 #include "exec-all.h"
 #include "exec-ram.h"
 
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#endif
+
 #define DPRINTF(...)
 
 static const unsigned MEM_REGION_MAX_COUNT = 32;
@@ -31,6 +36,44 @@ static unsigned s_region_count = 0;
 static MemoryRegion s_mmio_region = {.desc = NULL};
 MemoryRegionSection g_mmio_section = {.mr = &s_mmio_region, .readonly = false};
 
+#ifdef __APPLE__
+static bool get_memory_access_flags(uint64_t start, uint64_t size, bool *readable, bool *writable) {
+    uint64_t end = start + size;
+
+    *readable = *writable = true;
+
+    // The kernel may split a mapping in several regions
+    while (start < end) {
+        mach_vm_address_t address = start;
+        mach_vm_size_t region_size;
+        vm_region_submap_info_data_64_t info;
+        natural_t depth = 0;
+
+        while (true) {
+            mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
+            kern_return_t ret = mach_vm_region_recurse(mach_task_self(), &address, &region_size, &depth,
+                                                       (vm_region_recurse_info_t) &info, &count);
+            // The kernel returns the next region if there is none at this address
+            if (ret != KERN_SUCCESS || address > start) {
+                fprintf(stderr, "Could not execute %s\n", __FUNCTION__);
+                exit(-1);
+            }
+
+            if (!info.is_submap) {
+                break;
+            }
+
+            depth++;
+        }
+
+        *readable = *readable && (info.protection & VM_PROT_READ);
+        *writable = *writable && (info.protection & VM_PROT_WRITE);
+        start = address + region_size;
+    }
+
+    return true;
+}
+#else
 static bool get_memory_access_flags(uint64_t start, uint64_t size, bool *readable, bool *writable) {
     bool ret = false;
     FILE *fp = fopen("/proc/self/maps", "r");
@@ -64,6 +107,7 @@ end:
     fclose(fp);
     return ret;
 }
+#endif
 
 const MemoryDesc *mem_desc_register(struct kvm_userspace_memory_region *kr) {
     if (!kr->memory_size) {
