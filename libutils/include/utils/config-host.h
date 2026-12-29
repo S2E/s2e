@@ -56,6 +56,13 @@
 #define CONFIG_LINUX 1
 #endif
 
+// Upstream sets this if the compiler has cpuid.h, as GCC and clang do on x86.
+// cpuinfo-i386.c then detects the optional host instructions. The TCG backend
+// limits them in symbolic execution builds, see tcg-target-has.h.
+#if defined(__x86_64__) || defined(__i386__)
+#define CONFIG_CPUID_H 1
+#endif
+
 // Upstream only enables AVX2 when cpuid.h is usable; keep that dependency.
 #ifdef CONFIG_CPUID_H
 #define CONFIG_AVX2_OPT 1
@@ -65,10 +72,5 @@
 // switches on the glib version; keeping one implementation avoids a behavior
 // change when the host glib is upgraded.
 #define HAVE_GLIB_WITH_SLICE_ALLOCATOR 1
-
-// CONFIG_CPUID_H is deliberately left undefined. With it, cpuinfo-i386.c
-// detects the optional host instructions, and TCG then generates vector ops,
-// which tcg-llvm.cpp does not translate, and memory accesses with MO_BSWAP
-// (MOVBE), which the handlers of MMUFunctionHandlers.cpp do not byte swap.
 
 #endif

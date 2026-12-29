@@ -62,7 +62,8 @@ endif
 
 MAKE:=make -j$(JOBS)
 
-FIND_SOURCE=$(shell find $(1) -name '*.cpp' -o -name '*.h' -o -name '*.c')
+FIND_SOURCE=$(shell find $(1) -name '*.cpp' -o -name '*.h' -o -name '*.c' \
+    -o -name '*.inc' -o -name '*.proto')
 FIND_CONFIG_SOURCE=$(shell find $(1) -name 'configure' -o -name 'CMakeLists.txt' -o -name '*.in')
 
 SED:=sed

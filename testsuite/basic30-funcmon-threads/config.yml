@@ -1,0 +1,9 @@
+test:
+    description: "Checks that function monitor forgets the functions of a thread that exits"
+
+    targets:
+        - linux32-basic30-funcmon-threads
+        - linux64-basic30-funcmon-threads
+
+    build-options:
+        post-project-generation-script: fix-config.sh

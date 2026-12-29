@@ -182,6 +182,11 @@ public:
 
     unsigned refCount;
 
+    /// Pairs of expressions that were found to be structurally equivalent.
+    using EqualExprs = std::set<std::pair<const Expr *, const Expr *>>;
+
+    int compare(const Expr &b, EqualExprs &equal) const;
+
 protected:
     unsigned hashValue;
 

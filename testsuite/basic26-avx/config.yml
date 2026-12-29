@@ -1,0 +1,6 @@
+test:
+    description: "Checks that the AVX registers keep their concrete and symbolic contents across context switches and forks"
+
+    targets:
+        - linux64-basic26-avx
+        - linux32-basic26-avx

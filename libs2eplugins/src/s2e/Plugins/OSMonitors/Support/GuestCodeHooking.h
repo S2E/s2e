@@ -47,7 +47,12 @@ typedef enum _S2E_GUEST_HOOK_PLUGIN_COMMANDS {
     UNREGISTER_DIRECT_HOOK,
 
     REGISTER_CALL_SITE_HOOK,
-    UNREGISTER_CALL_SITE_HOOK
+    UNREGISTER_CALL_SITE_HOOK,
+
+    /// Redirects the calls to a function that come from a range of addresses,
+    /// regardless of the moduleNames setting.
+    REGISTER_CALLER_HOOK,
+    UNREGISTER_CALLER_HOOK
 } S2E_GUEST_HOOK_PLUGIN_COMMANDS;
 
 typedef struct S2E_GUEST_HOOK_DIRECT {
@@ -63,6 +68,14 @@ typedef struct S2E_GUEST_HOOK_LIBRARY_FCN {
     uint64_t HookPc;
     uint64_t HookReturn64;
 } S2E_GUEST_HOOK_LIBRARY_FCN;
+
+typedef struct S2E_GUEST_HOOK_CALLER {
+    uint64_t Pid;
+    uint64_t CallerStart;
+    uint64_t CallerSize;
+    uint64_t OriginalPc;
+    uint64_t HookPc;
+} S2E_GUEST_HOOK_CALLER;
 
 struct S2E_GUEST_HOOK_LIBRARY_FCN_CPP {
     uint64_t Pid;
@@ -89,6 +102,7 @@ typedef struct _S2E_GUEST_HOOK_PLUGIN_COMMAND {
     union {
         S2E_GUEST_HOOK_DIRECT DirectHook;
         S2E_GUEST_HOOK_LIBRARY_FCN CallSiteHook;
+        S2E_GUEST_HOOK_CALLER CallerHook;
     };
 } S2E_GUEST_HOOK_PLUGIN_COMMAND;
 

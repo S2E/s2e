@@ -216,23 +216,52 @@ static ref<Expr> SimplifyExtractAndZext(const ref<Expr> &e) {
 
 // returns 0 if b is structurally equal to *this
 int Expr::compare(const Expr &b) const {
-    if (this == &b)
+    if (this == &b) {
         return 0;
+    }
+
+    EqualExprs equal;
+    return compare(b, equal);
+}
+
+/// An expression is a DAG. Without \p equal, comparing two equal expressions
+/// that share no nodes with each other would visit a shared node once per path
+/// that leads to it, and the number of paths can grow exponentially with depth.
+int Expr::compare(const Expr &b, EqualExprs &equal) const {
+    if (this == &b) {
+        return 0;
+    }
 
     Kind ak = getKind(), bk = b.getKind();
-    if (ak != bk)
+    if (ak != bk) {
         return (ak < bk) ? -1 : 1;
+    }
 
-    if (hashValue != b.hashValue)
+    if (hashValue != b.hashValue) {
         return (hashValue < b.hashValue) ? -1 : 1;
+    }
 
-    if (int res = compareContents(b))
-        return res;
-
+    // The same pair can only come up again if both nodes have several parents.
+    // One reference is from a parent and one from the caller, see getKid().
     unsigned aN = getNumKids();
-    for (unsigned i = 0; i < aN; i++)
-        if (int res = getKid(i).compare(b.getKid(i)))
+    bool shared = aN && refCount > 2 && b.refCount > 2;
+    if (shared && equal.contains({this, &b})) {
+        return 0;
+    }
+
+    if (int res = compareContents(b)) {
+        return res;
+    }
+
+    for (unsigned i = 0; i < aN; i++) {
+        if (int res = getKid(i)->compare(*b.getKid(i), equal)) {
             return res;
+        }
+    }
+
+    if (shared) {
+        equal.insert({this, &b});
+    }
 
     return 0;
 }
@@ -763,19 +792,17 @@ ref<Expr> ExtractExpr::create(const ref<Expr> &expr, unsigned off, Width w) {
         return CE->Extract(off, w);
     }
 
-    // simplify E(Zext(x)) = x
+    // Extract(ZExt)
     else if (ZExtExpr *ze = dyn_cast<ZExtExpr>(expr)) {
-        // Convenience variables
-        ref<Expr> x = ze->getKid(0);
+        const ref<Expr> &x = ze->getSrc();
         Width xw = x->getWidth();
-        Width zew = ze->getWidth();
-        Width ew = w;
 
-        if (xw == w && off == 0) {
-            return x;
-        }
-        if (ew <= zew && ew >= xw && off == 0) {
-            return ZExtExpr::create(x, ew);
+        if (off + w <= xw) {
+            return ExtractExpr::create(x, off, w);
+        } else if (off >= xw) {
+            return ConstantExpr::alloc(0, w);
+        } else if (off == 0) {
+            return ZExtExpr::create(x, w);
         }
     }
 
@@ -806,17 +833,6 @@ ref<Expr> ExtractExpr::create(const ref<Expr> &expr, unsigned off, Width w) {
         } else if (off == 0) {
             // Extract(SExt)
             return SExtExpr::create(se->getSrc(), w);
-        }
-    }
-
-    // Extract(ZExt)
-    else if (ZExtExpr *ze = dyn_cast<ZExtExpr>(expr)) {
-        if (off == 0) {
-            return ZExtExpr::create(ze->getSrc(), w);
-        }
-
-        if (off >= ze->getSrc()->getWidth()) {
-            return ConstantExpr::alloc(0, w);
         }
     }
 
@@ -1080,6 +1096,55 @@ static ref<Expr> AndExpr_create(Expr *l, Expr *r) {
     return AndExpr::alloc(l, r);
 }
 
+/// Rewrites an Or that puts two values side by side as a Concat, so that
+/// extracting one of them gives back the original expression:
+///
+///   Or (Shl (ZExt high) shift) (ZExt low) => Concat high low
+///
+/// Either value can also be a constant. This is how 128-bit loads and stores
+/// combine two 64-bit halves. Narrower expressions are left alone.
+///
+/// \return null if the expression does not have this form
+static ref<Expr> SimplifyOrToConcat(const ref<Expr> &l, const ref<Expr> &r) {
+    Expr::Width width = l->getWidth();
+    if (width <= Expr::Int64) {
+        return nullptr;
+    }
+
+    // Returns the number of low bits that the value may use
+    auto getLowWidth = [](const ref<Expr> &e) -> Expr::Width {
+        if (const ZExtExpr *ze = dyn_cast<ZExtExpr>(e)) {
+            return ze->getSrc()->getWidth();
+        } else if (const ConstantExpr *ce = dyn_cast<ConstantExpr>(e)) {
+            return std::max(1u, ce->getAPValue().getActiveBits());
+        }
+        return e->getWidth();
+    };
+
+    for (const auto &[high, low] : {std::make_pair(l, r), std::make_pair(r, l)}) {
+        Expr::Width lowWidth = getLowWidth(low);
+        if (lowWidth >= width) {
+            continue;
+        }
+
+        if (const ConstantExpr *ce = dyn_cast<ConstantExpr>(high)) {
+            if (ce->getAPValue().countr_zero() >= lowWidth) {
+                return ConcatExpr::create(ExtractExpr::create(high, lowWidth, width - lowWidth),
+                                          ExtractExpr::create(low, 0, lowWidth));
+            }
+        } else if (const ShlExpr *shl = dyn_cast<ShlExpr>(high)) {
+            const ConstantExpr *amount = dyn_cast<ConstantExpr>(shl->getRight());
+            if (amount && amount->getLimitedValue() >= lowWidth && amount->getLimitedValue() < width) {
+                Expr::Width shift = amount->getLimitedValue();
+                return ConcatExpr::create(ExtractExpr::create(shl->getLeft(), 0, width - shift),
+                                          ExtractExpr::create(low, 0, shift));
+            }
+        }
+    }
+
+    return nullptr;
+}
+
 static ref<Expr> OrExpr_createPartial(Expr *l, const ref<ConstantExpr> &cr) {
     if (cr->isAllOnes()) {
         return cr;
@@ -1092,6 +1157,8 @@ static ref<Expr> OrExpr_createPartial(Expr *l, const ref<ConstantExpr> &cr) {
             return OrExpr::create(ol->getKid(0), OrExpr::create(cr, const2));
         }
         return OrExpr::alloc(l, cr);
+    } else if (auto concat = SimplifyOrToConcat(l, cr)) {
+        return concat;
     } else {
         return OrExpr::alloc(l, cr);
     }
@@ -1104,6 +1171,9 @@ static ref<Expr> OrExpr_createPartialR(const ref<ConstantExpr> &cl, Expr *r) {
 static ref<Expr> OrExpr_create(Expr *l, Expr *r) {
     if (l->isNegationOf(r))
         return ConstantExpr::create(1, Expr::Bool);
+    if (auto concat = SimplifyOrToConcat(l, r)) {
+        return concat;
+    }
     // Or wN (ZExt wN X_M) (ZExt wN Y_M) => ZExt wN (Or wM X_M Y_M)
     if (const ZExtExpr *lz = dyn_cast<ZExtExpr>(l)) {
         if (const ZExtExpr *rz = dyn_cast<ZExtExpr>(r)) {

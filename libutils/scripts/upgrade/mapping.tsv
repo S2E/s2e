@@ -48,6 +48,7 @@ include/utils/units.h	include/qemu/units.h
 include/utils/xxhash.h	include/qemu/xxhash.h
 include/utils/registerfields.h	include/hw/core/registerfields.h
 src/utils/bitmap.c	util/bitmap.c
+src/utils/bitops.c	util/bitops.c
 src/utils/event.c	util/event.c
 src/utils/bufferiszero.c	util/bufferiszero.c
 src/utils/cacheflush.c	util/cacheflush.c

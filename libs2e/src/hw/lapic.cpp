@@ -26,6 +26,7 @@
 #include <cpu/i386/defs.h>
 #include <cpu/interrupt.h>
 #include <cpu/kvm.h>
+#include <tcg/utils/log.h>
 #include <timer.h>
 
 #include "../s2e-kvm-vcpu.h"

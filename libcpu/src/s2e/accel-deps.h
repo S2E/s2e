@@ -15,7 +15,7 @@
 /// License along with this library; if not, see <http://www.gnu.org/licenses/>.
 
 /// @file
-/// Everything that the files in src/accel/ need from the rest of QEMU and that
+/// What the files that come from upstream need from the rest of QEMU and that
 /// libcpu does not have yet.
 ///
 /// These files are upstream's softmmu and execution layer. They expect QEMU's
@@ -33,8 +33,8 @@
 ///    points compile to nothing, or return the value that keeps upstream's code on
 ///    its normal path.
 ///
-/// Only the files in src/accel/ and target-i386/tcg-cpu.c include this header. Each
-/// section disappears when the upstream code it stands in for is imported.
+/// target-deps.h adds what the files in src/target-i386/tcg/ need. Each section
+/// disappears when the upstream code it stands in for is imported.
 
 #ifndef S2E_ACCEL_DEPS_H
 #define S2E_ACCEL_DEPS_H
@@ -319,7 +319,7 @@ static inline ram_addr_t memory_region_get_ram_addr(MemoryRegion *mr) {
  * API converts between the two, and so must these functions.
  *
  * The device interface takes accesses of 1, 2 or 4 bytes. An 8-byte access is
- * done as two 4-byte ones, low half first, as the QEMU 1.0 softmmu did.
+ * done as two 4-byte ones, low half first.
  */
 static inline uint64_t se_mmio_adjust_endianness(uint64_t value, MemOp op) {
     if ((op & MO_BSWAP) == MO_LE) {

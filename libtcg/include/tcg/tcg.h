@@ -551,6 +551,9 @@ struct TCGContext {
 #ifdef CONFIG_SYMBEX
     /* Signed: se_tb_abort lives in CPUState, below env (S2E). */
     int env_offset_se_tb_abort;
+
+    /* S2E: the ops of the current TB are also translated to LLVM. */
+    bool gen_llvm;
 #endif
 };
 

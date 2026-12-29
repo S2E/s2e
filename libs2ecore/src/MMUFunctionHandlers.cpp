@@ -171,6 +171,11 @@ static ref<Expr> accessMemory(Executor *executor, ExecutionState *state, klee::K
     ref<ConstantExpr> constantAddress = handleForkAndConcretizeNative(executor, state, target, address);
     target_ulong addr = constantAddress->getZExtValue();
 
+    if (addr & ((1u << memop_alignment_bits(get_memop(oi))) - 1)) {
+        // Raises a guest exception, which leaves through the CPU loop.
+        x86_cpu_do_unaligned_access(cpu, addr, type, mmu_idx, 0);
+    }
+
     if (((addr & ~TARGET_PAGE_MASK) + size) > TARGET_PAGE_SIZE) {
         // The access spans two pages: do it one byte at a time, in guest
         // (little endian) byte order.

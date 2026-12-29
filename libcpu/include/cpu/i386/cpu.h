@@ -25,11 +25,12 @@
 #endif
 
 #include <cpu/common.h>
+#include <cpu/hw/i386/topology.h>
 #include <cpu/interrupt.h>
 #include <cpu/types.h>
 #include <fpu/softfloat.h>
 #include <stdbool.h>
-#include "cpuid.h"
+#include <utils/bitmap.h>
 #include "defs.h"
 
 #include <cpu/i386/regs.h>
@@ -38,34 +39,74 @@
 extern "C" {
 #endif
 
+/* S2E: from include/hw/core/cpu.h */
+enum CacheType { DATA_CACHE, INSTRUCTION_CACHE, UNIFIED_CACHE };
+
+/* Cache information data structures: */
+
+typedef struct CPUCacheInfo {
+    enum CacheType type;
+    uint8_t level;
+    /* Size in bytes */
+    uint32_t size;
+    /* Line size, in bytes */
+    uint16_t line_size;
+    /*
+     * Associativity.
+     * Note: representation of fully-associative caches is not implemented
+     */
+    uint8_t associativity;
+    /* Physical line partitions. CPUID[0x8000001D].EBX, CPUID[4].EBX */
+    uint8_t partitions;
+    /* Number of sets. CPUID[0x8000001D].ECX, CPUID[4].ECX */
+    uint32_t sets;
+    /*
+     * Lines per tag.
+     * AMD-specific: CPUID[0x80000005], CPUID[0x80000006].
+     * (Is this synonym to @partitions?)
+     */
+    uint8_t lines_per_tag;
+
+    /* Self-initializing cache */
+    bool self_init;
+    /*
+     * WBINVD/INVD is not guaranteed to act upon lower level caches of
+     * non-originating threads sharing this cache.
+     * CPUID[4].EDX[bit 0], CPUID[0x8000001D].EDX[bit 0]
+     */
+    bool no_invd_sharing;
+    /*
+     * Cache is inclusive of lower cache levels.
+     * CPUID[4].EDX[bit 1], CPUID[0x8000001D].EDX[bit 1].
+     */
+    bool inclusive;
+    /*
+     * A complex function is used to index the cache, potentially using all
+     * address bits.  CPUID[4].EDX[bit 2].
+     */
+    bool complex_indexing;
+
+    /*
+     * Cache Topology. The level that cache is shared in.
+     * Used to encode CPUID[4].EAX[bits 25:14] or
+     * CPUID[0x8000001D].EAX[bits 25:14].
+     */
+    CpuTopologyLevel share_level;
+} CPUCacheInfo;
+
+typedef struct CPUCaches {
+    CPUCacheInfo *l1d_cache;
+    CPUCacheInfo *l1i_cache;
+    CPUCacheInfo *l2_cache;
+    CPUCacheInfo *l3_cache;
+} CPUCaches;
+
 typedef struct SegmentCache {
     uint32_t selector;
     target_ulong base;
     uint32_t limit;
     uint32_t flags;
 } SegmentCache;
-
-#ifdef HOST_WORDS_BIGENDIAN
-#define ZMM_B(n) _b_ZMMReg[63 - (n)]
-#define ZMM_W(n) _w_ZMMReg[31 - (n)]
-#define ZMM_L(n) _l_ZMMReg[15 - (n)]
-#define ZMM_H(n) _h_ZMMReg[31 - (n)]
-#define ZMM_S(n) _s_ZMMReg[15 - (n)]
-#define ZMM_Q(n) _q_ZMMReg[7 - (n)]
-#define ZMM_D(n) _d_ZMMReg[7 - (n)]
-#define ZMM_X(n) _x_ZMMReg[3 - (n)]
-#define ZMM_Y(n) _y_ZMMReg[1 - (n)]
-#else
-#define ZMM_B(n) _b_ZMMReg[n]
-#define ZMM_W(n) _w_ZMMReg[n]
-#define ZMM_L(n) _l_ZMMReg[n]
-#define ZMM_H(n) _h_ZMMReg[n]
-#define ZMM_S(n) _s_ZMMReg[n]
-#define ZMM_Q(n) _q_ZMMReg[n]
-#define ZMM_D(n) _d_ZMMReg[n]
-#define ZMM_X(n) _x_ZMMReg[n]
-#define ZMM_Y(n) _y_ZMMReg[n]
-#endif
 
 typedef struct BNDReg {
     uint64_t lb;
@@ -76,6 +117,10 @@ typedef struct BNDCSReg {
     uint64_t cfgu;
     uint64_t sts;
 } BNDCSReg;
+
+#define BNDCFG_ENABLE      1ULL
+#define BNDCFG_BNDPRESERVE 2ULL
+#define BNDCFG_BDIR_MASK   TARGET_PAGE_MASK
 
 typedef union {
     floatx80 d __attribute__((aligned(16)));
@@ -96,6 +141,11 @@ typedef struct {
 #endif
 
 #define NB_OPMASK_REGS 8
+
+typedef enum TPRAccess {
+    TPR_ACCESS_READ,
+    TPR_ACCESS_WRITE,
+} TPRAccess;
 
 typedef struct CPUX86State {
     /* standard registers */
@@ -226,13 +276,19 @@ typedef struct CPUX86State {
     uint8_t nmi_pending;
 
     /* cpu_state_reset() clears everything before this point; size and the
-       fields after it survive a reset. The execution fields that QEMU 1.0
-       kept here (CPU_COMMON) live in CPUState; see cpu/state.h. */
+       fields after it survive a reset. The execution fields are in
+       CPUState, see cpu/state.h. */
     unsigned size; /* sizeof(CPUX86State), checked by libs2ecore against its own build */
 
     uint64_t pat;
 
     /* processor features (e.g. for CPUID insn) */
+    /* Minimum cpuid leaf 7 value */
+    uint32_t cpuid_level_func7;
+    /* Actual cpuid leaf 7 value */
+    uint32_t cpuid_min_level_func7;
+    /* Minimum level/xlevel/xlevel2, based on CPU model + features */
+    uint32_t cpuid_min_level, cpuid_min_xlevel, cpuid_min_xlevel2;
     /* Actual level/xlevel/xlevel2 value: */
     uint32_t cpuid_level, cpuid_xlevel, cpuid_xlevel2;
     uint32_t cpuid_vendor1;
@@ -242,12 +298,14 @@ typedef struct CPUX86State {
     FeatureWordArray features;
     uint32_t cpuid_model[12];
 
-    /* S2E: the APIC ID and the topology that cpu_x86_cpuid() reports. The
-       CPUID code of cpuid.c reads them from here. cpu_x86_init() and
-       qemu_init_vcpu() set them. */
-    uint32_t cpuid_apic_id;
-    int nr_cores;   /* number of cores within this CPU package */
-    int nr_threads; /* number of threads within this CPU */
+    /*
+     * Cache information for CPUID.  When legacy-cache=on, the cache data
+     * on each CPUID leaf will be different, because we keep compatibility
+     * with old QEMU versions.
+     */
+    CPUCaches cache_info;
+    bool enable_legacy_cpuid2_cache;
+    bool enable_legacy_vendor_cache;
 
     /* MTRRs */
     uint64_t mtrr_fixed[11];
@@ -272,13 +330,22 @@ typedef struct CPUX86State {
 
     uint64_t xcr0;
 
-#ifdef ENABLE_PRECISE_EXCEPTION_DEBUGGING
-    target_ulong precise_eip;
-#endif
+    TPRAccess tpr_access_type;
+
+    X86CPUTopoInfo topo_info;
+
+    /* Bitmap of available CPU topology levels for this CPU. */
+    DECLARE_BITMAP(avail_cpu_topo, CPU_TOPOLOGY_LEVEL__MAX);
 } CPUX86State;
 
 /* Requires the complete CPUX86State: defines ArchCPU and the CPU caches. */
 #include <cpu/state.h>
+
+typedef ArchCPU X86CPU;
+
+/* S2E: libcpu has no QOM, so these are plain conversions. */
+#define X86_CPU(cs) ((X86CPU *) (cs))
+#define CPU(cpu)    (&(cpu)->parent_obj)
 
 static inline MemTxAttrs cpu_get_mem_attrs(CPUX86State *env) {
     /* S2E: no compound literal, which C++ does not have. */
@@ -295,29 +362,48 @@ static inline int32_t x86_get_a20_mask(CPUX86State *env) {
     }
 }
 
+uint8_t x86_ldub_phys(CPUState *cs, hwaddr addr);
+uint32_t x86_lduw_phys(CPUState *cs, hwaddr addr);
+uint32_t x86_ldl_phys(CPUState *cs, hwaddr addr);
+uint64_t x86_ldq_phys(CPUState *cs, hwaddr addr);
+void x86_stb_phys(CPUState *cs, hwaddr addr, uint8_t val);
+void x86_stw_phys(CPUState *cs, hwaddr addr, uint32_t val);
+void x86_stl_phys(CPUState *cs, hwaddr addr, uint32_t val);
 void x86_stq_phys(CPUState *cs, hwaddr addr, uint64_t val);
 
 void do_cpu_init(CPUX86State *env);
 
 /// Creates the CPU and loads a CPU model into it.
-/// @param cpu_model the name of a built-in model of cpuid.c
-/// @param is64 nonzero to keep the SYSCALL and LM features of the model
+/// @param cpu_model the name of a built-in model of target-i386/cpu.c
 /// @return the CPU, or NULL if @p cpu_model is unknown
-CPUX86State *cpu_x86_init(const char *cpu_model, int is64);
+CPUX86State *cpu_x86_init(const char *cpu_model);
 
-/// Loads the CPUID fields of a CPU model into @p env. These fields must be
-/// zero before the call, because the function ORs the model name into
-/// cpuid_model and keeps the bits of cpuid_version outside the family, model
-/// and stepping.
-/// @param env the CPU, or a zero-initialized CPUX86State that only holds a model
-/// @param cpu_model the name of a built-in model of cpuid.c
-/// @param is64 nonzero to keep the SYSCALL and LM features of the model
+/// Loads the CPUID data of a CPU model into @p cpu.
+/// @param cpu a zero-initialized CPU
+/// @param cpu_model the name of a built-in model of target-i386/cpu.c
 /// @return 0, or -1 if @p cpu_model is unknown
-int cpu_x86_register(CPUX86State *env, const char *cpu_model, int is64);
+int cpu_x86_register(X86CPU *cpu, const char *cpu_model);
+
+/// Same as cpu_x86_register(), but adds all the CPUID features that libcpu implements.
+int cpu_x86_register_all_features(X86CPU *cpu, const char *cpu_model);
+
+struct kvm_cpuid2;
+
+/// Replaces the vendor, the model and the features of @p cpu with those of @p cpuid.
+/// The features that libcpu does not implement are ignored. The guest must not have run yet.
+void cpu_x86_set_cpuid(X86CPU *cpu, const struct kvm_cpuid2 *cpuid);
+
+/// Initializes the machine check registers according to the features of the CPU.
+void cpu_x86_init_mce(CPUX86State *env);
 
 void cpu_x86_cpuid(CPUX86State *env, uint32_t index, uint32_t count, uint32_t *eax, uint32_t *ebx, uint32_t *ecx,
                    uint32_t *edx);
-void cpu_clear_apic_feature(CPUX86State *env);
+
+/// Run cpu_x86_cpuid() and return two of the registers, the first one in the low
+/// 32 bits. KLEE calls them, see cpu_x86_cpuid() in s2e/x86-helpers.c.
+uint64_t se_cpuid_eax_ebx(CPUX86State *env, uint32_t index, uint32_t count);
+uint64_t se_cpuid_ecx_edx(CPUX86State *env, uint32_t index, uint32_t count);
+
 int cpu_x86_exec(CPUX86State *s);
 
 static inline bool cpu_has_work(CPUX86State *env) {
@@ -326,8 +412,13 @@ static inline bool cpu_has_work(CPUX86State *env) {
             (CPU_INTERRUPT_NMI | CPU_INTERRUPT_INIT | CPU_INTERRUPT_SIPI | CPU_INTERRUPT_MCE));
 }
 
+/// Returns EFLAGS. The arithmetic flags must already be in cc_src (CC_OP_EFLAGS).
 target_ulong cpu_get_eflags(CPUX86State *env);
-void cpu_restore_eflags(CPUX86State *env);
+
+/// Returns EFLAGS for any value of cc_op, and does not change cc_op, cc_src and
+/// cc_dst. This makes it safe in the middle of a translation block, whose
+/// remaining code may compute the flags from these fields.
+target_ulong cpu_read_eflags(CPUX86State *env);
 
 /* MMU modes definitions */
 #define MMU_KSMAP64_IDX   0
@@ -365,17 +456,20 @@ static inline int x86_mmu_index_pl(CPUX86State *env, unsigned pl) {
     return mmu_index_base + mmu_index_32;
 }
 
-int check_hw_breakpoints(CPUX86State *env, int force_dr6_update);
-
-void hw_breakpoint_insert(CPUX86State *env, int index);
-void hw_breakpoint_remove(CPUX86State *env, int index);
 void cpu_x86_free_hw_breakpoints(CPUX86State *env);
 void cpu_x86_arm_hw_breakpoints(CPUX86State *env);
+
+/* Arms the breakpoint of a debug register. Returns HF_IOBPT_MASK if it is an I/O
+   breakpoint, 0 otherwise. */
+int hw_breakpoint_insert(CPUX86State *env, int index);
+void hw_breakpoint_remove(CPUX86State *env, int index);
+bool check_hw_breakpoints(CPUX86State *env, bool force_dr6_update);
 
 /* will be suppressed */
 void cpu_x86_update_cr0(CPUX86State *env, uint32_t new_cr0);
 void cpu_x86_update_cr3(CPUX86State *env, target_ulong new_cr3);
 void cpu_x86_update_cr4(CPUX86State *env, uint32_t new_cr4);
+void cpu_x86_update_dr7(CPUX86State *env, uint32_t new_dr7);
 
 int se_x86_tlb_fill(CPUX86State *env, vaddr addr, MMUAccessType access_type, int mmu_idx, bool probe,
                     uintptr_t retaddr);
@@ -386,11 +480,23 @@ void cpu_set_eflags(CPUX86State *env, target_ulong eflags);
 /// FPU control word, as FLDCW does.
 void cpu_x86_fpuc_to_float_status(uint32_t fpuc, float_status *fp_status);
 
-/// Sets the rounding mode and the denormal settings that @p mxcsr selects, as
-/// LDMXCSR does. The flush-to-zero bit goes to @p fp_status.
-void cpu_x86_mxcsr_to_float_status(uint32_t mxcsr, float_status *sse_status, float_status *fp_status);
+/// Sets the rounding mode, the exception flags and the denormal settings of
+/// @p sse_status from @p mxcsr, as LDMXCSR does.
+void cpu_x86_mxcsr_to_float_status(uint32_t mxcsr, float_status *sse_status);
+
+/// Adds the exception flags of @p sse_status to @p mxcsr, as STMXCSR does. The
+/// helpers record the exceptions of SSE instructions only in @p sse_status.
+/// @return the new value of MXCSR
+uint32_t cpu_x86_mxcsr_from_float_status(uint32_t mxcsr, const float_status *sse_status);
+
+/* Update the bits of hflags that depend on XCR0. */
+void cpu_sync_avx_hflag(CPUX86State *env);
+void cpu_sync_bndcs_hflags(CPUX86State *env);
 
 uint32_t cpu_compute_hflags(const CPUX86State *env);
+
+/* Writes the EFER register and updates the hflags that depend on it. */
+void cpu_load_efer(CPUX86State *env, uint64_t val);
 
 /* Returns the vector of the pending hardware interrupt and clears the bit
    of its source in interrupt_request (CPU_INTERRUPT_HARD_EXT or

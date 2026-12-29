@@ -130,6 +130,9 @@ bool checkInstruction(const Instruction *i) {
         case Instruction::FRem: {
             return checkOperandTypeIsScalarFloat(i, 0) && checkOperandTypeIsScalarFloat(i, 1);
         }
+        case Instruction::FNeg: {
+            return checkOperandTypeIsScalarFloat(i, 0);
+        }
         // Floating point conversion
         case Instruction::FPTrunc:
         case Instruction::FPExt:

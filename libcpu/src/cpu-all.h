@@ -22,6 +22,7 @@
 #include <cpu/cpu-common.h>
 #include <cpu/exec.h>
 #include <cpu/exec/page-protection.h>
+#include <cpu/exec/watchpoint.h>
 #include <cpu/i386/cpu.h>
 #include <tcg/utils/bswap.h>
 #include <tcg/utils/cpu-float.h>
@@ -255,21 +256,17 @@ _symbex_define_st_raw_le(float64,  fq, 8)
 
 #define CPU_DUMP_CODE 0x00010000
 
-int cpu_breakpoint_insert(CPUArchState *env, target_ulong pc, int flags, CPUBreakpoint **breakpoint);
-int cpu_breakpoint_remove(CPUArchState *env, target_ulong pc, int flags);
-void cpu_breakpoint_remove_by_ref(CPUArchState *env, CPUBreakpoint *breakpoint);
-void cpu_breakpoint_remove_all(CPUArchState *env, int mask);
-int cpu_watchpoint_insert(CPUArchState *env, target_ulong addr, target_ulong len, int flags,
-                          CPUWatchpoint **watchpoint);
-int cpu_watchpoint_remove(CPUArchState *env, target_ulong addr, target_ulong len, int flags);
-void cpu_watchpoint_remove_by_ref(CPUArchState *env, CPUWatchpoint *watchpoint);
-void cpu_watchpoint_remove_all(CPUArchState *env, int mask);
+int cpu_breakpoint_insert(CPUState *cpu, vaddr pc, int flags, CPUBreakpoint **breakpoint);
+int cpu_breakpoint_remove(CPUState *cpu, vaddr pc, int flags);
+void cpu_breakpoint_remove_by_ref(CPUState *cpu, CPUBreakpoint *breakpoint);
+void cpu_breakpoint_remove_all(CPUState *cpu, int mask);
+bool cpu_breakpoint_test(CPUState *cpu, vaddr pc, int mask);
 
 #define SSTEP_ENABLE  0x1 /* Enable simulated HW single stepping */
 #define SSTEP_NOIRQ   0x2 /* Do not use IRQ while single stepping */
 #define SSTEP_NOTIMER 0x4 /* Do not Timers while single stepping */
 
-void cpu_single_step(CPUArchState *env, int enabled);
+void cpu_single_step(CPUState *cpu, int enabled);
 void cpu_state_reset(CPUArchState *s);
 void run_on_cpu(CPUArchState *env, void (*func)(void *data), void *data);
 

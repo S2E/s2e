@@ -41,6 +41,8 @@ using namespace std;
 
 CompiledPlugin::CompiledPlugins *CompiledPlugin::s_compiledPlugins = nullptr;
 
+unsigned Plugin::s_nextStateIndex = 0;
+
 void Plugin::initialize() {
 }
 

@@ -71,7 +71,6 @@ static void cpu_gen_init(TCGContext *ctx) {
    translation buffer in bytes, or 0 for the default size of tcg_region_init(). */
 void tcg_exec_init(unsigned long tb_size) {
     /* What upstream's tcg_init_machine() does before tcg_init(). */
-    tcg_allowed = true;
     page_init();
     tb_htable_init();
 

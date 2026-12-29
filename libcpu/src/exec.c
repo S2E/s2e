@@ -31,6 +31,7 @@
 
 #ifdef CONFIG_SYMBEX
 #include <cpu-all.h>
+#include <cpu/accel/cpu-ldst.h>
 #include <cpu/se_libcpu.h>
 #include <cpu/se_libcpu_config.h>
 #endif
@@ -68,12 +69,16 @@ int g_se_disable_tlb_flush = 0;
 #endif
 
 #ifdef CONFIG_SYMBEX
+static MemOpIdx se_code_oi(CPUArchState *env, MemOp op) {
+    return make_memop_idx(op, cpu_mmu_index(env_cpu(env), true));
+}
+
 static uint32_t se_ldub_code(CPUArchState *env, target_ulong addr) {
-    return cpu_ldub_code(env, addr);
+    return cpu_ldb_code_mmu(env, addr, se_code_oi(env, MO_UB), 0);
 }
 
 static uint32_t se_ldl_code(CPUArchState *env, target_ulong addr) {
-    return cpu_ldl_code(env, addr);
+    return cpu_ldl_code_mmu(env, addr, se_code_oi(env, MO_TEUL), 0);
 }
 #endif
 

@@ -633,6 +633,45 @@ void addMemoryCases() {
             [](bool) { tcg_gen_qemu_st_i64_chk(s_in_i64[1], s_addr, 0, MO_UQ, s_addrType); });
 }
 
+/// Loads and stores of the CPU state whose base is not env itself. The x86
+/// frontend accesses vector registers through such pointers.
+void addHostPointerCases() {
+    // The base is env plus a constant.
+    addCase("ld_env_plus_const", INDEX_op_ld, TCG_TYPE_I64, [](bool) {
+        TCGv_ptr ptr = tcg_temp_new_ptr();
+        tcg_gen_addi_ptr(ptr, tcg_env, offsetof(TestEnv, in64[1]));
+        tcg_gen_ld_i64(s_out_i64[0], ptr, sizeof(uint64_t));
+        tcg_gen_ld32u_i64(s_out_i64[1], ptr, 4);
+    });
+
+    addCase("st_env_plus_const", INDEX_op_st, TCG_TYPE_I64, [](bool) {
+        TCGv_ptr ptr = tcg_temp_new_ptr();
+        tcg_gen_addi_ptr(ptr, tcg_env, offsetof(TestEnv, mem));
+        tcg_gen_st_i64(s_in_i64[0], ptr, 0);
+        tcg_gen_st_i32(s_in_i32[1], ptr, 8);
+        tcg_gen_st8_i64(s_in_i64[2], ptr, 13);
+    });
+
+    // The base is only known at run time.
+    addCase("ld_env_plus_var", INDEX_op_ld, TCG_TYPE_I64, [](bool) {
+        TCGv_ptr ptr = tcg_temp_new_ptr();
+        TCGv_i64 index = tcg_temp_new_i64();
+        tcg_gen_andi_i64(index, s_in_i64[0], TEST_MEM_SIZE / 2 - 1);
+        tcg_gen_trunc_i64_ptr(ptr, index);
+        tcg_gen_add_ptr(ptr, ptr, tcg_env);
+        tcg_gen_ld_i64(s_out_i64[0], ptr, offsetof(TestEnv, mem));
+    });
+
+    addCase("st_env_plus_var", INDEX_op_st, TCG_TYPE_I64, [](bool) {
+        TCGv_ptr ptr = tcg_temp_new_ptr();
+        TCGv_i64 index = tcg_temp_new_i64();
+        tcg_gen_andi_i64(index, s_in_i64[0], TEST_MEM_SIZE / 2 - 1);
+        tcg_gen_trunc_i64_ptr(ptr, index);
+        tcg_gen_add_ptr(ptr, ptr, tcg_env);
+        tcg_gen_st_i64(s_in_i64[1], ptr, offsetof(TestEnv, mem));
+    });
+}
+
 /// A non-constant value written to the eip global must go through
 /// tcg_llvm_fork_and_concretize(), as a store op to eip does. In S2E, the
 /// handler of that function forks the state for each value of a symbolic PC.
@@ -661,7 +700,40 @@ void addEipCases() {
         false, [](llvm::Function *f) { g_assert_cmpuint(countCalls(f, "tcg_llvm_fork_and_concretize"), ==, 0); });
 }
 
+/// The control flow of the string instructions of the i386 frontend, which
+/// loop inside a translation block.
+void addControlFlowCases() {
+    addCase("backward_branch", INDEX_op_brcond, TCG_TYPE_I64, [](bool) {
+        TCGLabel *loop = gen_new_label();
+        TCGv_i64 i = tcg_temp_new_i64();
+        TCGv_i64 sum = tcg_temp_new_i64();
+        tcg_gen_andi_i64(i, s_in_i64[0], 7);
+        tcg_gen_movi_i64(sum, 0);
+        gen_set_label(loop);
+        tcg_gen_add_i64(sum, sum, s_in_i64[1]);
+        tcg_gen_addi_i64(s_out_i64[0], s_out_i64[0], 3);
+        tcg_gen_subi_i64(i, i, 1);
+        tcg_gen_brcondi_i64(TCG_COND_GT, i, 0, loop);
+        tcg_gen_mov_i64(s_out_i64[1], sum);
+    });
+
+    // The TCG optimizer removes the ops between a call that does not return
+    // and the next label. The test never executes the call, because cc_op is 0
+    // in all the inputs.
+    addCase("call_noreturn", INDEX_op_call, TCG_TYPE_I64, [](bool) {
+        TCGLabel *skip = gen_new_label();
+        TCGv_i32 zero = tcg_temp_new_i32();
+        tcg_gen_ld_i32(zero, tcg_env, offsetof(TestEnv, cc_op));
+        tcg_gen_brcondi_i32(TCG_COND_EQ, zero, 0, skip);
+        gen_helper_exit_atomic(tcg_env);
+        gen_set_label(skip);
+        tcg_gen_mov_i64(s_out_i64[0], s_in_i64[0]);
+    });
+}
+
 void addCases() {
+    BINARY("rotl", INDEX_op_rotl, tcg_gen_rotl);
+    BINARY("rotr", INDEX_op_rotr, tcg_gen_rotr);
     BINARY("andc", INDEX_op_andc, tcg_gen_andc);
     BINARY("orc", INDEX_op_orc, tcg_gen_orc);
     BINARY("eqv", INDEX_op_eqv, tcg_gen_eqv);
@@ -690,7 +762,9 @@ void addCases() {
         true);
 
     addMemoryCases();
+    addHostPointerCases();
     addEipCases();
+    addControlFlowCases();
 }
 
 /*******************************************************************/

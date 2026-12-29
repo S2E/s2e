@@ -24,7 +24,7 @@
 #include <tcg/tcg-gvec-desc.h>
 #include <tcg/tcg-temp-internal.h>
 #include <tcg/tcg-has.h>
-#include "tcg-op-gvec.h"
+#include <tcg/tcg-op-gvec.h>
 // clang-format on
 
 #define MAX_UNROLL 4

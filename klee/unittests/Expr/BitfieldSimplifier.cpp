@@ -241,4 +241,89 @@ TEST(BitfieldSimplifierTest, Test11) {
     EXPECT_EQ(c3, dyn_cast<ConstantExpr>(s1));
 }
 
+// Checks that ((x & 0x800) + (y & 0x11)) + (z & 0x84) has no bit set in 0x20000. The CPU flags
+// are computed this way.
+TEST(BitfieldSimplifierTest, AddOfMaskedValues) {
+    BitfieldSimplifier bfs;
+
+    auto x = ReadExpr::createTempRead(Array::create("x", 4), Expr::Int32);
+    auto y = ReadExpr::createTempRead(Array::create("y", 4), Expr::Int32);
+    auto z = ReadExpr::createTempRead(Array::create("z", 4), Expr::Int32);
+
+    auto a1 = AndExpr::create(x, ConstantExpr::create(0x800, Expr::Int32));
+    auto a2 = AndExpr::create(y, ConstantExpr::create(0x11, Expr::Int32));
+    auto a3 = AndExpr::create(z, ConstantExpr::create(0x84, Expr::Int32));
+    auto flags = AddExpr::create(AddExpr::create(a1, a2), a3);
+    auto bit = AndExpr::create(flags, ConstantExpr::create(0x20000, Expr::Int32));
+
+    auto s1 = bfs.simplify(bit);
+    EXPECT_EQ(ConstantExpr::create(0, Expr::Int32), dyn_cast<ConstantExpr>(s1));
+}
+
+// Checks that a carry from unknown bits keeps the upper bits unknown: (x & 0xf) + (y & 0xf) can
+// set bit 4, but not bit 5.
+TEST(BitfieldSimplifierTest, AddCarry) {
+    BitfieldSimplifier bfs;
+
+    auto x = ReadExpr::createTempRead(Array::create("x", 4), Expr::Int32);
+    auto y = ReadExpr::createTempRead(Array::create("y", 4), Expr::Int32);
+
+    auto mask = ConstantExpr::create(0xf, Expr::Int32);
+    auto sum = AddExpr::create(AndExpr::create(x, mask), AndExpr::create(y, mask));
+
+    auto bit4 = bfs.simplify(AndExpr::create(sum, ConstantExpr::create(0x10, Expr::Int32)));
+    EXPECT_FALSE(isa<ConstantExpr>(bit4));
+
+    auto bit5 = bfs.simplify(AndExpr::create(sum, ConstantExpr::create(0x20, Expr::Int32)));
+    EXPECT_EQ(ConstantExpr::create(0, Expr::Int32), dyn_cast<ConstantExpr>(bit5));
+}
+
+// Compares the known bits of all sums of two 3-bit values, with every combination of known and
+// unknown bits, against the results of all possible additions.
+TEST(BitfieldSimplifierTest, AddExhaustive) {
+    const unsigned width = 3;
+    const unsigned mask = (1 << width) - 1;
+
+    auto x = ExtractExpr::create(ReadExpr::createTempRead(Array::create("x", 1), Expr::Int8), 0, width);
+    auto y = ExtractExpr::create(ReadExpr::createTempRead(Array::create("y", 1), Expr::Int8), 0, width);
+
+    // (v & unknown) | one has the known one bits "one" and the unknown bits "unknown"
+    auto partial = [&](const ref<Expr> &v, unsigned unknown, unsigned one) {
+        return OrExpr::create(AndExpr::create(v, ConstantExpr::create(unknown, width)),
+                              ConstantExpr::create(one, width));
+    };
+
+    for (unsigned u0 = 0; u0 <= mask; ++u0) {
+        for (unsigned o0 = 0; o0 <= mask; ++o0) {
+            for (unsigned u1 = 0; u1 <= mask; ++u1) {
+                for (unsigned o1 = 0; o1 <= mask; ++o1) {
+                    if ((u0 & o0) || (u1 & o1)) {
+                        continue;
+                    }
+
+                    unsigned alwaysOne = mask, everOne = 0;
+                    for (unsigned a = 0; a <= mask; ++a) {
+                        for (unsigned b = 0; b <= mask; ++b) {
+                            unsigned sum = (((a & u0) | o0) + ((b & u1) | o1)) & mask;
+                            alwaysOne &= sum;
+                            everOne |= sum;
+                        }
+                    }
+
+                    auto sum = AddExpr::create(partial(x, u0, o0), partial(y, u1, o1));
+                    for (unsigned i = 0; i < width; ++i) {
+                        BitfieldSimplifier bfs;
+                        auto bit = bfs.simplify(ExtractExpr::create(sum, i, 1));
+                        bool known = ((alwaysOne >> i) & 1) || !((everOne >> i) & 1);
+                        ASSERT_EQ(known, isa<ConstantExpr>(bit));
+                        if (known) {
+                            ASSERT_EQ(ConstantExpr::create((alwaysOne >> i) & 1, 1), dyn_cast<ConstantExpr>(bit));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 } // namespace

@@ -35,8 +35,8 @@ src/tcg-op.c	tcg/tcg-op.c
 src/tcg-op-ldst.c	tcg/tcg-op-ldst.c
 src/tcg-op-vec.c	tcg/tcg-op-vec.c
 src/tcg-op-gvec.c	tcg/tcg-op-gvec.c
-src/tcg-op-gvec.h	include/tcg/tcg-op-gvec.h
-src/tcg-op-gvec-common.h	include/tcg/tcg-op-gvec-common.h
+include/tcg/tcg-op-gvec.h	include/tcg/tcg-op-gvec.h
+include/tcg/tcg-op-gvec-common.h	include/tcg/tcg-op-gvec-common.h
 src/optimize.c	tcg/optimize.c
 src/region.c	tcg/region.c
 # --- x86_64 backend -----------------------------------------------------

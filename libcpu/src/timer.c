@@ -291,7 +291,7 @@ static void __attribute__((constructor)) init_get_clock(void) {
  * saved with each S2E state. The TSC thus stops and slows down together with
  * the virtual clock of the active state, which drives the guest timers.
  */
-uint64_t cpu_get_tsc(void) {
+uint64_t cpu_get_tsc(struct CPUX86State *env) {
     return (uint64_t) cpu_get_ticks() + timers_state.cpu_tsc_base;
 }
 

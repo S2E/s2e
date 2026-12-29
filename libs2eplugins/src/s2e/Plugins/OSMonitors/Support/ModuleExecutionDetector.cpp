@@ -259,7 +259,7 @@ void ModuleExecutionDetector::exceptionListener(S2EExecutionState *state, unsign
 }
 
 void ModuleExecutionDetector::onExecution(S2EExecutionState *state, uint64_t pc,
-                                          ModuleDescriptorConstPtr currentModule) {
+                                          const ModuleDescriptorConstPtr &currentModule) {
     DECLARE_PLUGINSTATE(ModuleTransitionState, state);
 
     if (plgState->m_previousModule != currentModule) {

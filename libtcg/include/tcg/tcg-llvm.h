@@ -203,6 +203,8 @@ public:
     void adjustTypeSize(unsigned target, llvm::Value **v1);
 
     llvm::Value *generateCpuStatePtr(uint64_t arg, unsigned sizeInBytes);
+    bool getCpuStateOffset(TCGArg base, tcg_target_long &offset);
+    llvm::Value *generateHostPtr(TCGArg base, tcg_target_long offset, unsigned bits);
     void generateQemuCpuLoad(const TCGArg *args, unsigned memBits, unsigned regBits, bool signExtend);
     void generateQemuCpuStore(const TCGArg *args, unsigned memBits, llvm::Value *valueToStore);
 

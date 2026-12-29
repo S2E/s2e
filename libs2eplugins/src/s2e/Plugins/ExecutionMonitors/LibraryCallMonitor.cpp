@@ -93,8 +93,8 @@ public:
         }
 
         std::vector<uint64_t> toDelete;
-        auto exports = (*it).second;
-        for (auto eit : exports) {
+        auto &exports = (*it).second;
+        for (const auto &eit : exports) {
             if (mod.Contains(eit.first)) {
                 toDelete.push_back(eit.first);
             }

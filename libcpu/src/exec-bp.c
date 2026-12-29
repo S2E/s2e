@@ -26,13 +26,13 @@
 #include "qemu-common.h"
 
 #include <cpu/accel/cpu-ops.h>
+#include <cpu/exec/watchpoint.h>
 
-#if defined(TARGET_HAS_ICE)
-static void breakpoint_invalidate(CPUArchState *env, target_ulong pc) {
+static void breakpoint_invalidate(CPUState *cpu, vaddr pc) {
     target_phys_addr_t addr;
     ram_addr_t ram_addr;
 
-    addr = cpu_get_phys_page_debug(env, pc);
+    addr = cpu_get_phys_page_debug(cpu_env(cpu), pc);
     const MemoryDesc *sreg = mem_desc_find(addr);
     if (!sreg) {
         return;
@@ -41,18 +41,15 @@ static void breakpoint_invalidate(CPUArchState *env, target_ulong pc) {
     ram_addr = (sreg->ram_addr & TARGET_PAGE_MASK) + mem_desc_get_offset(sreg, addr);
     tb_invalidate_phys_range(NULL, ram_addr, ram_addr);
 }
-#endif /* TARGET_HAS_ICE */
 
 /* Add a watchpoint.  */
-int cpu_watchpoint_insert(CPUArchState *env, target_ulong addr, target_ulong len, int flags,
-                          CPUWatchpoint **watchpoint) {
+int cpu_watchpoint_insert(CPUState *cpu, vaddr addr, vaddr len, int flags, CPUWatchpoint **watchpoint) {
     CPUWatchpoint *wp;
-    target_ulong in_page;
+    vaddr in_page;
 
     /* forbid ranges which are empty or run off the end of the address space */
     if (len == 0 || (addr + len - 1) < addr) {
-        fprintf(stderr, "qemu: tried to set invalid watchpoint at " TARGET_FMT_lx ", len=" TARGET_FMT_lu "\n", addr,
-                len);
+        fprintf(stderr, "qemu: tried to set invalid watchpoint at %" VADDR_PRIx ", len=%" VADDR_PRIu "\n", addr, len);
         return -EINVAL;
     }
     wp = g_malloc(sizeof(*wp));
@@ -63,15 +60,15 @@ int cpu_watchpoint_insert(CPUArchState *env, target_ulong addr, target_ulong len
 
     /* keep all GDB-injected watchpoints in front */
     if (flags & BP_GDB)
-        QTAILQ_INSERT_HEAD(&env_cpu(env)->watchpoints, wp, entry);
+        QTAILQ_INSERT_HEAD(&cpu->watchpoints, wp, entry);
     else
-        QTAILQ_INSERT_TAIL(&env_cpu(env)->watchpoints, wp, entry);
+        QTAILQ_INSERT_TAIL(&cpu->watchpoints, wp, entry);
 
     in_page = -(addr | TARGET_PAGE_MASK);
     if (len <= in_page) {
-        tlb_flush_page(env_cpu(env), addr);
+        tlb_flush_page(cpu, addr);
     } else {
-        tlb_flush(env_cpu(env));
+        tlb_flush(cpu);
     }
 
     if (watchpoint)
@@ -80,12 +77,12 @@ int cpu_watchpoint_insert(CPUArchState *env, target_ulong addr, target_ulong len
 }
 
 /* Remove a specific watchpoint.  */
-int cpu_watchpoint_remove(CPUArchState *env, target_ulong addr, target_ulong len, int flags) {
+int cpu_watchpoint_remove(CPUState *cpu, vaddr addr, vaddr len, int flags) {
     CPUWatchpoint *wp;
 
-    QTAILQ_FOREACH (wp, &env_cpu(env)->watchpoints, entry) {
+    QTAILQ_FOREACH (wp, &cpu->watchpoints, entry) {
         if (addr == wp->vaddr && len == wp->len && flags == (wp->flags & ~BP_WATCHPOINT_HIT)) {
-            cpu_watchpoint_remove_by_ref(env, wp);
+            cpu_watchpoint_remove_by_ref(cpu, wp);
             return 0;
         }
     }
@@ -93,27 +90,40 @@ int cpu_watchpoint_remove(CPUArchState *env, target_ulong addr, target_ulong len
 }
 
 /* Remove a specific watchpoint by reference.  */
-void cpu_watchpoint_remove_by_ref(CPUArchState *env, CPUWatchpoint *watchpoint) {
-    QTAILQ_REMOVE(&env_cpu(env)->watchpoints, watchpoint, entry);
+void cpu_watchpoint_remove_by_ref(CPUState *cpu, CPUWatchpoint *watchpoint) {
+    QTAILQ_REMOVE(&cpu->watchpoints, watchpoint, entry);
 
-    tlb_flush_page(env_cpu(env), watchpoint->vaddr);
+    tlb_flush_page(cpu, watchpoint->vaddr);
 
     g_free(watchpoint);
 }
 
 /* Remove all matching watchpoints.  */
-void cpu_watchpoint_remove_all(CPUArchState *env, int mask) {
+void cpu_watchpoint_remove_all(CPUState *cpu, int mask) {
     CPUWatchpoint *wp, *next;
 
-    QTAILQ_FOREACH_SAFE(wp, &env_cpu(env)->watchpoints, entry, next) {
+    QTAILQ_FOREACH_SAFE(wp, &cpu->watchpoints, entry, next) {
         if (wp->flags & mask)
-            cpu_watchpoint_remove_by_ref(env, wp);
+            cpu_watchpoint_remove_by_ref(cpu, wp);
     }
 }
 
+/* Return true if PC matches an installed breakpoint.  */
+bool cpu_breakpoint_test(CPUState *cpu, vaddr pc, int mask) {
+    CPUBreakpoint *bp;
+
+    if (unlikely(!QTAILQ_EMPTY(&cpu->breakpoints))) {
+        QTAILQ_FOREACH (bp, &cpu->breakpoints, entry) {
+            if (bp->pc == pc && (bp->flags & mask)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 /* Add a breakpoint.  */
-int cpu_breakpoint_insert(CPUArchState *env, target_ulong pc, int flags, CPUBreakpoint **breakpoint) {
-#if defined(TARGET_HAS_ICE)
+int cpu_breakpoint_insert(CPUState *cpu, vaddr pc, int flags, CPUBreakpoint **breakpoint) {
     CPUBreakpoint *bp;
 
     bp = g_malloc(sizeof(*bp));
@@ -123,71 +133,58 @@ int cpu_breakpoint_insert(CPUArchState *env, target_ulong pc, int flags, CPUBrea
 
     /* keep all GDB-injected breakpoints in front */
     if (flags & BP_GDB)
-        QTAILQ_INSERT_HEAD(&env_cpu(env)->breakpoints, bp, entry);
+        QTAILQ_INSERT_HEAD(&cpu->breakpoints, bp, entry);
     else
-        QTAILQ_INSERT_TAIL(&env_cpu(env)->breakpoints, bp, entry);
+        QTAILQ_INSERT_TAIL(&cpu->breakpoints, bp, entry);
 
-    breakpoint_invalidate(env, pc);
+    breakpoint_invalidate(cpu, pc);
 
     if (breakpoint)
         *breakpoint = bp;
     return 0;
-#else
-    return -ENOSYS;
-#endif
 }
 
 /* Remove a specific breakpoint.  */
-int cpu_breakpoint_remove(CPUArchState *env, target_ulong pc, int flags) {
-#if defined(TARGET_HAS_ICE)
+int cpu_breakpoint_remove(CPUState *cpu, vaddr pc, int flags) {
     CPUBreakpoint *bp;
 
-    QTAILQ_FOREACH (bp, &env_cpu(env)->breakpoints, entry) {
+    QTAILQ_FOREACH (bp, &cpu->breakpoints, entry) {
         if (bp->pc == pc && bp->flags == flags) {
-            cpu_breakpoint_remove_by_ref(env, bp);
+            cpu_breakpoint_remove_by_ref(cpu, bp);
             return 0;
         }
     }
     return -ENOENT;
-#else
-    return -ENOSYS;
-#endif
 }
 
 /* Remove a specific breakpoint by reference.  */
-void cpu_breakpoint_remove_by_ref(CPUArchState *env, CPUBreakpoint *breakpoint) {
-#if defined(TARGET_HAS_ICE)
-    QTAILQ_REMOVE(&env_cpu(env)->breakpoints, breakpoint, entry);
+void cpu_breakpoint_remove_by_ref(CPUState *cpu, CPUBreakpoint *breakpoint) {
+    QTAILQ_REMOVE(&cpu->breakpoints, breakpoint, entry);
 
-    breakpoint_invalidate(env, breakpoint->pc);
+    breakpoint_invalidate(cpu, breakpoint->pc);
 
     g_free(breakpoint);
-#endif
 }
 
 /* Remove all matching breakpoints. */
-void cpu_breakpoint_remove_all(CPUArchState *env, int mask) {
-#if defined(TARGET_HAS_ICE)
+void cpu_breakpoint_remove_all(CPUState *cpu, int mask) {
     CPUBreakpoint *bp, *next;
 
-    QTAILQ_FOREACH_SAFE(bp, &env_cpu(env)->breakpoints, entry, next) {
+    QTAILQ_FOREACH_SAFE(bp, &cpu->breakpoints, entry, next) {
         if (bp->flags & mask)
-            cpu_breakpoint_remove_by_ref(env, bp);
+            cpu_breakpoint_remove_by_ref(cpu, bp);
     }
-#endif
 }
 
 /* enable or disable single step mode. EXCP_DEBUG is returned by the
    CPU loop after each instruction */
-void cpu_single_step(CPUArchState *env, int enabled) {
-#if defined(TARGET_HAS_ICE)
-    if (env_cpu(env)->singlestep_enabled != enabled) {
-        env_cpu(env)->singlestep_enabled = enabled;
-        env_cpu(env)->singlestep_flags = enabled;
+void cpu_single_step(CPUState *cpu, int enabled) {
+    if (cpu->singlestep_enabled != enabled) {
+        cpu->singlestep_enabled = enabled;
+        cpu->singlestep_flags = enabled;
 
         /* must flush all the translated code to avoid inconsistencies */
         /* XXX: only flush what is necessary */
-        tb_flush(env_cpu(env));
+        tb_flush(cpu);
     }
-#endif
 }

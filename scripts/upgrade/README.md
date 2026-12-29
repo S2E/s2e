@@ -1,6 +1,6 @@
 # Upgrading vendored QEMU code to a new QEMU release
 
-Two S2E components carry code vendored from QEMU:
+Three S2E components carry code vendored from QEMU:
 
 - **libtcg** is a fork of QEMU's TCG, de-QEMU-ified (headers moved out of
   `qemu/`, `exec/` and `accel/tcg/` into `tcg/utils/`, `tcg/exec/` and
@@ -12,8 +12,13 @@ Two S2E components carry code vendored from QEMU:
   `host/include/` upstream). They moved out of libtcg because they depend on no
   target macro, and libtcg is configured once per target, so keeping them there
   compiled every object six times per build type.
+- **libcpu** carries the softmmu and the execution loop (`accel/tcg/` upstream,
+  `src/accel/` here) and the x86 decoder, helpers and CPUID model
+  (`target/i386/` upstream, `src/target-i386/` here). The files under `src/s2e/`
+  and `include/cpu/state.h` are S2E-original. They replace the QEMU subsystems
+  that the vendored files expect, see `src/s2e/accel-deps.h`.
 
-A plain `git cherry-pick` or `patch` against upstream never applies to either:
+A plain `git cherry-pick` or `patch` against upstream never applies to them:
 every line differs because of reformatting alone. The trick that makes upgrades
 tractable is to *normalize the formatting first*. Running an upstream file
 through `clang-format` with the S2E style reduces the difference against its
@@ -50,10 +55,12 @@ The driver lives here and is shared. Each component keeps its own data under
     export QEMU_SRC=~/qemu
     ./merge.sh libutils v10.2.0 v11.1.0            # dry run, reports conflicts
     ./merge.sh libtcg   v10.2.0 v11.1.0
+    ./merge.sh libcpu   v10.2.0 v11.1.0
     ./merge.sh libtcg   v10.2.0 v11.1.0 --apply    # same, but writes back into the tree
 
-A QEMU tag bump always covers both components: libtcg's merged code may call
-utility APIs that only arrive with the libutils merge. Run libutils first.
+A QEMU tag bump always covers the three components. The merged code of libtcg may
+call utility APIs that only arrive with the libutils merge, and libcpu uses both.
+Merge libutils first, then libtcg, then libcpu.
 
 `merge.sh` resolves upstream renames with the rename limit lifted (`git diff
 -M -l0`), and reports every row that changed upstream or was renamed. A pure
@@ -87,9 +94,9 @@ Not every file tracks upstream closely:
   `cutils.h` drops the prototypes (`qemu_init_exec_dir`, `get_relocated_path`,
   `parse_debug_env`) whose bodies `cutils.c` prunes.
 
-libutils' `utils/mutex.h` and `utils/spinlock.h` stay S2E-original: upstream's
-`qemu/thread.h` drags in `qsp`, `notify`, `trace` and the generated
-`config-host.h`, which is far more than the two wrappers replace.
+- libcpu's `target-i386/helper.c` and `target-i386/tcg-cpu.c` take single functions
+  from several upstream files, so they have no row in `mapping.tsv`. Compare them
+  by hand with upstream's `target/i386/helper.c` and `target/i386/tcg/tcg-cpu.c`.
 
 ## Deviations that must survive every merge
 
@@ -123,8 +130,7 @@ libutils' `utils/mutex.h` and `utils/spinlock.h` stay S2E-original: upstream's
   `MADV_*` constants; every other vendored header likewise includes what it
   needs, because S2E has no `qemu/osdep.h` prelude.
 - `src/utils/cpuinfo-i386.c` includes `<utils/cpuid.h>` where upstream
-  includes `qemu/cpuid.h`, and `CONFIG_CPUID_H` stays undefined on purpose; see
-  `utils/config-host.h`.
+  includes `qemu/cpuid.h`.
 
 ### libtcg
 
@@ -139,6 +145,56 @@ libutils' `utils/mutex.h` and `utils/spinlock.h` stay S2E-original: upstream's
 - `accel/getpc.h` drops upstream's `#ifndef CONFIG_TCG #error` guard.
 - `exec/helper-head.h.inc` keeps its `#ifdef TARGET_LONG_BITS` guard instead of
   including `exec/target_long.h`.
+- `x86_64/tcg-target-has.h` turns vector types off for TBs that are also
+  translated to LLVM, because `tcg-llvm.cpp` does not translate vector ops. It
+  also sets `have_movbe` to 0 in symbolic execution builds.
+- `exec/tlb-common.h` adds `se_addend` to `CPUTLBEntry`. In multi-path builds
+  (`CONFIG_SYMBEX_MP`), the TLB hit path in `x86_64/tcg-target.c.inc` must load
+  `se_addend` instead of `addend`. A merge can attach that change to the wrong
+  `tcg_out_ld()`.
+- `tlb_mask_table_ofs()` in `tcg.c` computes the offset of a `CPUTLBDescFast` from
+  its plain MMU index, while upstream inverts the index. `cpu_tlb_fast()` in
+  libcpu's `cpu/state.h` must use the same convention. A mismatch compiles, but
+  generated code then reads the TLB of another MMU mode.
+
+### libcpu
+
+Most deviations have an `S2E:` comment that gives the reason. List them with
+`git grep -n 'S2E:' libcpu`. The following ones have no comment, or involve more
+than one file:
+
+- **`CF_PCREL` must stay off.** Upstream's `target/i386/cpu.c` sets it for system
+  emulation. A TB with this flag does not store its program counter in `tb->pc`,
+  which plugins such as `TranslationBlockTracer` read.
+- **`CF_NO_GOTO_PTR` must stay set** in symbolic execution builds, see
+  `s2e/tcg-init.c`. `tcg-llvm.cpp` does not translate `goto_ptr` either.
+- **The TLB has a fixed size and no victim entries**, see `accel/tlb-bounds.h` and
+  `tlb_set_page_full()`.
+- **The S2E flags `TLB_SYMB`, `TLB_NOT_OURS` and `TLB_MEM_TRACE` must stay in the
+  TLB comparator**, and `TLB_SYMB_MMIO` in the slow flags. If upstream adds a flag,
+  check `cpu/exec/tlb-flags.h` for collisions.
+- **The fields of `CPUX86State` before `eip` can be symbolic, the others
+  cannot.** A new upstream field that generated code or a helper can load from
+  guest memory belongs before `eip`. S2E addresses these fields by offset and
+  size, so none of them can be a bitfield.
+- **Native code that can run while a register is symbolic must use `RR_cpu()` and
+  `WR_cpu()`** for the fields before `eip`, see `target-i386/cpu.h`. Upstream code
+  accesses them directly. A direct access compiles but can read a stale value.
+  Check the functions that the CPU loop and libs2e call.
+- **The helpers must compile to one bitcode file**, `op_helper.bc`, without inline
+  assembly. `src/check-no-inline-asm.cmake` checks this. A native function that a
+  helper calls must be registered with `__DEFINE_EXT_FUNCTION` in
+  `S2EExecutor.cpp`.
+- **`cpu_state_reset()` clears the softfloat settings**, so it must call
+  `cpu_init_fp_statuses()`. Softfloat asserts at run time if a NaN rule is not
+  set. Check that this function has all the setters that upstream calls.
+- **`CPUID_EXT_S2E` must stay in `TCG_EXT_FEATURES`** in `target-i386/cpu.c`. It
+  tells the guest that it runs in S2E. The comment there lists the upstream
+  features that S2E leaves out.
+- **A #DB after `mov ss` or `pop ss` is delayed** until the next instruction
+  completes, see `breakpoint_handler()` and `x86_cpu_delay_debug_excp()`.
+- **System management mode is not supported.** `do_smm_enter()` aborts the
+  process.
 
 ## After merging
 
@@ -148,6 +204,7 @@ that every mapping row still resolves by merging the new tag onto itself:
 
     ./merge.sh libutils <new-tag> <new-tag>
     ./merge.sh libtcg   <new-tag> <new-tag>
+    ./merge.sh libcpu   <new-tag> <new-tag>
 
 A same-tag run cannot conflict, because base and theirs are identical, so zero
 conflicts here proves only that the mapping resolves at the tag and that the

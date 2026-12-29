@@ -28,8 +28,6 @@
 #include <s2e/Plugins/OSMonitors/Support/ModuleMap.h>
 #include <s2e/Plugins/OSMonitors/Support/ProcessExecutionDetector.h>
 
-#include <llvm/ADT/DenseSet.h>
-
 #include "FunctionMonitor.h"
 
 namespace s2e {
@@ -40,8 +38,14 @@ S2E_DEFINE_PLUGIN(FunctionMonitor, "Function monitoring plugin", "", "ProcessExe
 
 namespace {
 class FunctionMonitorState : public PluginState {
+    struct ReturnEntry {
+        /// The thread that called the function
+        uint64_t tid;
+        FunctionMonitor::ReturnSignalPtr signal;
+    };
+
     // Maps a stack pointer containing a return address to the return signal
-    using ReturnSignals = std::unordered_map<uint64_t, FunctionMonitor::ReturnSignalPtr>;
+    using ReturnSignals = std::unordered_map<uint64_t, ReturnEntry>;
     using PidRetSignals = std::unordered_map<uint64_t /* pid */, ReturnSignals>;
 
     PidRetSignals m_signals;
@@ -58,8 +62,8 @@ public:
         return new FunctionMonitorState();
     }
 
-    void setReturnSignal(uint64_t pid, uint64_t sp, FunctionMonitor::ReturnSignalPtr &signal) {
-        m_signals[pid][sp] = signal;
+    void setReturnSignal(uint64_t pid, uint64_t tid, uint64_t sp, const FunctionMonitor::ReturnSignalPtr &signal) {
+        m_signals[pid][sp] = {tid, signal};
     }
 
     FunctionMonitor::ReturnSignalPtr getReturnSignal(uint64_t pid, uint64_t sp) const {
@@ -73,7 +77,7 @@ public:
             return nullptr;
         }
 
-        return sit->second;
+        return sit->second.signal;
     }
 
     void eraseReturnSignal(uint64_t pid, uint64_t sp) {
@@ -84,23 +88,13 @@ public:
         it->second.erase(sp);
     }
 
-    void eraseReturnSignals(uint64_t pid, uint64_t stackBottom, uint64_t stackSize) {
+    void eraseThread(uint64_t pid, uint64_t tid) {
         auto sit = m_signals.find(pid);
         if (sit == m_signals.end()) {
             return;
         }
 
-        llvm::DenseSet<uint64_t> toErase;
-        auto end = stackBottom + stackSize;
-        for (const auto &it : m_signals) {
-            if (it.first >= stackBottom && it.first < end) {
-                toErase.insert(it.first);
-            }
-        }
-
-        for (auto sp : toErase) {
-            sit->second.erase(sp);
-        }
+        std::erase_if(sit->second, [tid](const auto &item) { return item.second.tid == tid; });
     }
 
     void erasePid(uint64_t pid) {
@@ -132,8 +126,9 @@ void FunctionMonitor::onProcessUnload(S2EExecutionState *state, uint64_t address
 
 void FunctionMonitor::onThreadExit(S2EExecutionState *state, const ThreadDescriptor &thread) {
     DECLARE_PLUGINSTATE(FunctionMonitorState, state);
-    // TODO: the monitor doesn't give info about user stack, only kernel one, so erase that one.
-    plgState->eraseReturnSignals(thread.Pid, thread.KernelStackBottom, thread.KernelStackSize);
+    // The functions that the thread was executing never return. Another thread may
+    // reuse its stack, so their signals must not stay.
+    plgState->eraseThread(thread.Pid, thread.Tid);
 }
 
 void FunctionMonitor::onTranslateBlockEnd(ExecutionSignal *signal, S2EExecutionState *state, TranslationBlock *tb,
@@ -180,7 +175,8 @@ void FunctionMonitor::onFunctionCall(S2EExecutionState *state, uint64_t callerPc
     if (!onRetSigPtr->empty()) {
         DECLARE_PLUGINSTATE(FunctionMonitorState, state);
         auto pid = m_monitor->getPid(state);
-        plgState->setReturnSignal(pid, state->regs()->getSp(), onRetSigPtr);
+        auto tid = m_monitor->getTid(state);
+        plgState->setReturnSignal(pid, tid, state->regs()->getSp(), onRetSigPtr);
     }
 }
 

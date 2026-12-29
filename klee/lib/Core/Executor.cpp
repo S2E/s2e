@@ -1146,6 +1146,15 @@ void Executor::executeInstruction(ExecutionState &state, KInstruction *ki) {
 
             // Floating point instructions
 
+        case Instruction::FNeg: {
+            // Only flips the sign bit, also for NaNs, so the value can stay symbolic.
+            ref<Expr> arg = eval(ki, 0, llvmState).value;
+            Expr::Width width = arg->getWidth();
+            ref<Expr> sign = ConstantExpr::alloc(llvm::APInt::getSignMask(width));
+            llvmState.bindLocal(ki, XorExpr::create(sign, arg));
+            break;
+        }
+
         case Instruction::FAdd: {
             ref<ConstantExpr> left = state.toConstant(eval(ki, 0, llvmState).value, "floating point");
             ref<ConstantExpr> right = state.toConstant(eval(ki, 1, llvmState).value, "floating point");
@@ -1456,8 +1465,29 @@ void Executor::executeInstruction(ExecutionState &state, KInstruction *ki) {
     }
 }
 
-extern "C" {
-typedef uint64_t (*external_fcn_t)(...);
+/// Returns whether the x86-64 calling convention returns a value of this type in
+/// RAX and RDX. Clang lowers __int128 to a structure of two i64.
+static bool isInt128(Type *type) {
+    if (type->isIntegerTy(128)) {
+        return true;
+    }
+
+    auto structType = dyn_cast<StructType>(type);
+    return structType && structType->getNumElements() == 2 && structType->getElementType(0)->isIntegerTy(64) &&
+           structType->getElementType(1)->isIntegerTy(64);
+}
+
+uint64_t Executor::concretizeArgument(ExecutionState &state, ref<Expr> argument) {
+    ref<Expr> arg = state.toUnique(argument);
+    if (ConstantExpr *CE = dyn_cast<ConstantExpr>(arg)) {
+        return CE->getZExtValue();
+    }
+
+    auto concreteArg = dyn_cast<ConstantExpr>(state.concolics()->evaluate(arg));
+    assert(concreteArg && "Could not evaluate argument");
+
+    fork(state, EqExpr::create(concreteArg, arg), false, reexecuteCurrentInstructionInForkedState);
+    return concreteArg->getZExtValue();
 }
 
 void Executor::callExternalFunction(ExecutionState &state, KInstruction *target, Function *function,
@@ -1469,25 +1499,8 @@ void Executor::callExternalFunction(ExecutionState &state, KInstruction *target,
 
     ExternalDispatcher::Arguments cas;
 
-    unsigned i = 1;
-    for (std::vector<ref<Expr>>::iterator ai = arguments.begin(), ae = arguments.end(); ai != ae; ++ai, ++i) {
-        ref<Expr> arg = state.toUnique(*ai);
-        if (ConstantExpr *CE = dyn_cast<ConstantExpr>(arg)) {
-            // XXX kick toMemory functions from here
-            cas.push_back(CE->getZExtValue());
-        } else {
-            // Fork all possible concrete solutions
-            klee::ref<klee::ConstantExpr> concreteArg;
-            klee::ref<klee::Expr> ca = state.concolics()->evaluate(arg);
-            assert(dyn_cast<klee::ConstantExpr>(ca) && "Could not evaluate address");
-            concreteArg = dyn_cast<klee::ConstantExpr>(ca);
-
-            klee::ref<klee::Expr> condition = EqExpr::create(concreteArg, arg);
-
-            fork(state, condition, false, reexecuteCurrentInstructionInForkedState);
-
-            cas.push_back(concreteArg->getZExtValue());
-        }
+    for (const auto &argument : arguments) {
+        cas.push_back(concretizeArgument(state, argument));
     }
 
     if (!SuppressExternalWarnings) {
@@ -1503,8 +1516,9 @@ void Executor::callExternalFunction(ExecutionState &state, KInstruction *target,
         klee_warning_external(function, "%s", os.str().c_str());
     }
 
-    uint64_t result;
-    external_fcn_t targetFunction = (external_fcn_t) m_externalDispatcher->resolveSymbol(function->getName().str());
+    ExternalDispatcher::result_t result;
+    auto targetFunction =
+        (ExternalDispatcher::external_fcn_t) m_externalDispatcher->resolveSymbol(function->getName().str());
     if (!targetFunction) {
         std::stringstream ss;
         ss << "Could not find address of external function " << function->getName().str();
@@ -1541,7 +1555,12 @@ void Executor::callExternalFunction(ExecutionState &state, KInstruction *target,
                 resultExpr = ConstantExpr::create((uint64_t) result, resultWidth);
                 break;
             default:
-                abort();
+                if (!isInt128(resultType)) {
+                    throw LLVMExecutorException("Unsupported return type of external function " +
+                                                function->getName().str());
+                }
+                resultExpr = ConstantExpr::alloc(APInt(128, {(uint64_t) result, (uint64_t) (result >> 64)}));
+                break;
         }
 
         state.llvm.bindLocal(target, resultExpr);

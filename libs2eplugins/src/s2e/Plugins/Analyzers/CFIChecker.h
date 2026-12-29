@@ -100,6 +100,8 @@ public:
 private:
     void onTimer();
     void onStateKill(S2EExecutionState *state);
+    void onEngineShutdown();
+    void logStats(S2EExecutionState *state);
     void onMonitorLoad(S2EExecutionState *state);
     void onProcessUnload(S2EExecutionState *state, uint64_t cr3, uint64_t pid, uint64_t returnCode);
     void onThreadExit(S2EExecutionState *state, const ThreadDescriptor &thread);

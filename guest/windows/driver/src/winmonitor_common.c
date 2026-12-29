@@ -29,6 +29,8 @@
 
 #include "kernel_structs.h"
 #include "adt/strings.h"
+#include "rng_hook.h"
+#include "utils.h"
 #include "winmonitor.h"
 #include "crash.h"
 #include "log.h"
@@ -201,6 +203,24 @@ static BOOLEAN RegisterKernelDrivers(_In_ AUX_MODULE_EXTENDED_INFO *Info, _In_ U
     return Success;
 }
 
+/// Hooks cng.sys on Windows 7. rng_hook.c explains why.
+static VOID HookRandomNumberGenerator(_In_ AUX_MODULE_EXTENDED_INFO *Info, _In_ ULONG Count)
+{
+    ULONG i;
+
+    if (IsWindows8OrAbove(&g_kernelStructs.Version)) {
+        return;
+    }
+
+    for (i = 0; i < Count; ++i) {
+        const CHAR *BaseName = (const CHAR *)&Info[i].FullPathName[Info[i].FileNameOffset];
+        if (!_stricmp(BaseName, "cng.sys")) {
+            RngHookInstall(Info[i].BasicInfo.ImageBase, Info[i].ImageSize);
+            break;
+        }
+    }
+}
+
 NTSTATUS RegisterLoadedModules()
 {
     AUX_MODULE_EXTENDED_INFO *Info = NULL;
@@ -244,6 +264,8 @@ NTSTATUS RegisterLoadedModules()
         Status = STATUS_UNSUCCESSFUL;
         goto err;
     }
+
+    HookRandomNumberGenerator(Info, Count);
 
 err:
     if (Info) {

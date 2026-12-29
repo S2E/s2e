@@ -49,6 +49,14 @@ uint64_t do_ld_mmio_beN(CPUState *cpu, CPUTLBEntryFull *full, uint64_t ret_be, v
 uint64_t do_st_mmio_leN(CPUState *cpu, CPUTLBEntryFull *full, uint64_t val_le, vaddr addr, int size, int mmu_idx,
                         uintptr_t ra);
 
+/// The equivalent of do_ld_mmio_beN() for 9 to 16 bytes.
+Int128 do_ld16_mmio_beN(CPUState *cpu, CPUTLBEntryFull *full, uint64_t ret_be, vaddr addr, int size, int mmu_idx,
+                        uintptr_t ra);
+
+/// The equivalent of do_st_mmio_leN() for 9 to 16 bytes.
+uint64_t do_st16_mmio_leN(CPUState *cpu, CPUTLBEntryFull *full, Int128 val_le, vaddr addr, int size, int mmu_idx,
+                          uintptr_t ra);
+
 /// Raises a debug exception if the access hits a watchpoint.
 void cpu_check_watchpoint(CPUState *cpu, vaddr addr, vaddr len, MemTxAttrs attrs, int flags, uintptr_t ra);
 
@@ -56,6 +64,11 @@ void cpu_check_watchpoint(CPUState *cpu, vaddr addr, vaddr len, MemTxAttrs attrs
 /// faults and probe is false.
 bool x86_cpu_tlb_fill(CPUState *cs, vaddr addr, int size, MMUAccessType access_type, int mmu_idx, bool probe,
                       uintptr_t retaddr);
+
+/// Raises the guest exception for an access that violates the alignment that
+/// its instruction requires.
+G_NORETURN void x86_cpu_do_unaligned_access(CPUState *cs, vaddr addr, MMUAccessType access_type, int mmu_idx,
+                                            uintptr_t retaddr);
 
 /// The native guest memory accessors. ra is 0 when the caller is not
 /// generated code.

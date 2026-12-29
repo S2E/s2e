@@ -48,8 +48,6 @@ int page_unprotect(target_ulong address, uintptr_t pc, void *puc);
 
 #include <cpu/tlb.h>
 
-#include "softmmu-compat.h"
-
 /* Entry point of accel/cputlb.c that upstream declares in
    accel/tcg/internal-common.h. */
 void tlb_init(CPUState *cpu);

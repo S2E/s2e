@@ -1,5 +1,5 @@
-#ifndef __SVM_H
-#define __SVM_H
+#ifndef SVM_H
+#define SVM_H
 
 #define TLB_CONTROL_DO_NOTHING     0
 #define TLB_CONTROL_FLUSH_ALL_ASID 1
@@ -9,6 +9,12 @@
 #define V_IRQ_SHIFT 8
 #define V_IRQ_MASK  (1 << V_IRQ_SHIFT)
 
+#define V_GIF_ENABLED_SHIFT 25
+#define V_GIF_ENABLED_MASK  (1 << V_GIF_ENABLED_SHIFT)
+
+#define V_GIF_SHIFT 9
+#define V_GIF_MASK  (1 << V_GIF_SHIFT)
+
 #define V_INTR_PRIO_SHIFT 16
 #define V_INTR_PRIO_MASK  (0x0f << V_INTR_PRIO_SHIFT)
 
@@ -17,6 +23,8 @@
 
 #define V_INTR_MASKING_SHIFT 24
 #define V_INTR_MASKING_MASK  (1 << V_INTR_MASKING_SHIFT)
+
+#define V_VMLOAD_VMSAVE_ENABLED_MASK (1 << 1)
 
 #define SVM_INTERRUPT_SHADOW_MASK 1
 
@@ -124,16 +132,24 @@
 /* only included in documentation, maybe wrong */
 #define SVM_EXIT_MONITOR 0x08a
 #define SVM_EXIT_MWAIT   0x08b
+#define SVM_EXIT_XSETBV  0x08d
 #define SVM_EXIT_NPF     0x400
 
 #define SVM_EXIT_ERR -1
 
+#define SVM_CR0_SELECTIVE_MASK (1 << 3 | 1) /* TS and MP */
+
+#define SVM_NPT_ENABLED (1 << 0)
+
 #define SVM_NPTEXIT_GPA (1ULL << 32)
 #define SVM_NPTEXIT_GPT (1ULL << 33)
 
-#define SVM_CR0_SELECTIVE_MASK (1 << 3 | 1) /* TS and MP */
+#define SVM_CR0_RESERVED_MASK 0xffffffff00000000U
 
-struct LIBCPU_PACKED vmcb_control_area {
+#define SVM_MSRPM_SIZE (1ULL << 13)
+#define SVM_IOPM_SIZE  ((1ULL << 13) + 1)
+
+struct QEMU_PACKED vmcb_control_area {
     uint16_t intercept_cr_read;
     uint16_t intercept_cr_write;
     uint16_t intercept_dr_read;
@@ -165,14 +181,14 @@ struct LIBCPU_PACKED vmcb_control_area {
     uint8_t reserved_5[832];
 };
 
-struct LIBCPU_PACKED vmcb_seg {
+struct QEMU_PACKED vmcb_seg {
     uint16_t selector;
     uint16_t attrib;
     uint32_t limit;
     uint64_t base;
 };
 
-struct LIBCPU_PACKED vmcb_save_area {
+struct QEMU_PACKED vmcb_save_area {
     struct vmcb_seg es;
     struct vmcb_seg cs;
     struct vmcb_seg ss;
@@ -217,7 +233,7 @@ struct LIBCPU_PACKED vmcb_save_area {
     uint64_t last_excp_to;
 };
 
-struct LIBCPU_PACKED vmcb {
+struct QEMU_PACKED vmcb {
     struct vmcb_control_area control;
     struct vmcb_save_area save;
 };

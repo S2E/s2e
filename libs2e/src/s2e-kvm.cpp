@@ -131,10 +131,14 @@ static uint32_t s_cpuid_entries[][2] = {
     {4, 3},
     {5, (uint32_t) -1},
     {6, (uint32_t) -1},
-    {7, (uint32_t) -1},
+    {7, 0},
+    {7, 1},
+    {7, 2},
     {9, (uint32_t) -1},
     {0xa, (uint32_t) -1},
-    {0xd, (uint32_t) -1},
+    {0xd, 0},
+    {0xd, 1},
+    {0xd, 2},
     {KVM_CPUID_SIGNATURE, (uint32_t) -1},
     {KVM_CPUID_FEATURES, (uint32_t) -1},
     {0x80000000, (uint32_t) -1},
@@ -144,8 +148,10 @@ static uint32_t s_cpuid_entries[][2] = {
     {0x80000004, (uint32_t) -1},
     {0x80000005, (uint32_t) -1},
     {0x80000006, (uint32_t) -1},
+    {0x80000007, (uint32_t) -1},
     {0x80000008, (uint32_t) -1},
     {0x8000000a, (uint32_t) -1},
+    {0x80000021, (uint32_t) -1},
     {0xc0000000, (uint32_t) -1},
     {0xc0000001, (uint32_t) -1},
     {0xc0000002, (uint32_t) -1},
@@ -155,11 +161,9 @@ static uint32_t s_cpuid_entries[][2] = {
 // clang-format on
 
 #if defined(TARGET_X86_64)
-const char *S2EKVM::s_cpuModel = "qemu64-s2e";
-const bool S2EKVM::s_is64 = true;
+const char *S2EKVM::s_cpuModel = "qemu64";
 #elif defined(TARGET_I386)
-const char *S2EKVM::s_cpuModel = "qemu32-s2e";
-const bool S2EKVM::s_is64 = false;
+const char *S2EKVM::s_cpuModel = "qemu32";
 #else
 #error unknown architecture
 #endif
@@ -208,11 +212,10 @@ std::string S2EKVM::getBitcodeLibrary(const std::string &dir) {
 #endif
 
 void S2EKVM::init(void) {
-    x86_cpudef_setup();
     printf("Initializing %s cpu\n", s_cpuModel);
-    // cpu_x86_register() requires zero-initialized CPUID fields.
-    m_cpuid_model = std::make_unique<CPUX86State>();
-    if (cpu_x86_register(m_cpuid_model.get(), s_cpuModel, s_is64) < 0) {
+    // cpu_x86_register_all_features() requires a zero-initialized CPU.
+    m_supported_cpu = std::make_unique<X86CPU>();
+    if (cpu_x86_register_all_features(m_supported_cpu.get(), s_cpuModel) < 0) {
         fprintf(stderr, "Could not register CPUID for model %s\n", s_cpuModel);
         exit(-1);
     }
@@ -459,8 +462,12 @@ int S2EKVM::getSupportedCPUID(struct kvm_cpuid2 *cpuid) {
                 e->eax = 1 << KVM_FEATURE_CLOCKSOURCE;
                 break;
             default:
-                cpu_x86_cpuid(m_cpuid_model.get(), s_cpuid_entries[i][0], s_cpuid_entries[i][1], &e->eax, &e->ebx,
+                cpu_x86_cpuid(&m_supported_cpu->env, s_cpuid_entries[i][0], s_cpuid_entries[i][1], &e->eax, &e->ebx,
                               &e->ecx, &e->edx);
+                if (s_cpuid_entries[i][0] == 0x80000001) {
+                    // cpu_x86_cpuid() hides SYSCALL on Intel models outside long mode
+                    e->edx = m_supported_cpu->env.features[FEAT_8000_0001_EDX];
+                }
                 break;
         }
 

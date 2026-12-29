@@ -39,7 +39,7 @@ S2EExternalDispatcher::S2EExternalDispatcher() {
 S2EExternalDispatcher::~S2EExternalDispatcher() {
 }
 
-bool S2EExternalDispatcher::call(external_fcn_t targetFunction, const Arguments &args, uint64_t *result,
+bool S2EExternalDispatcher::call(external_fcn_t targetFunction, const Arguments &args, result_t *result,
                                  std::stringstream &err) {
     bool res;
 

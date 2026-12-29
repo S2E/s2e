@@ -276,22 +276,48 @@ int VCPU::getClock(kvm_clock_data *clock) {
     assert(false && "Not implemented");
 }
 
+/// Clears the features that a cpu without SSE or SSE2 cannot have.
+///
+/// The client may leave them set when it disables SSE. The cpu has XSAVE only for
+/// the vector registers, guest kernels do not expect it on a cpu that has no SSE.
+static void disable_sse_dependent_features(CPUX86State *env) {
+    const uint32_t sse = CPUID_SSE | CPUID_SSE2;
+    if ((env->features[FEAT_1_EDX] & sse) == sse) {
+        return;
+    }
+
+    if (!(env->features[FEAT_1_EDX] & CPUID_SSE)) {
+        env->features[FEAT_1_EDX] &= ~CPUID_SSE2;
+    }
+
+    env->features[FEAT_1_ECX] &=
+        ~(CPUID_EXT_SSE3 | CPUID_EXT_PCLMULQDQ | CPUID_EXT_SSSE3 | CPUID_EXT_FMA | CPUID_EXT_SSE41 | CPUID_EXT_SSE42 |
+          CPUID_EXT_AES | CPUID_EXT_XSAVE | CPUID_EXT_AVX | CPUID_EXT_F16C);
+    env->features[FEAT_7_0_EBX] &= ~(CPUID_7_0_EBX_AVX2 | CPUID_7_0_EBX_SHA_NI);
+    env->features[FEAT_7_0_ECX] &= ~CPUID_7_0_ECX_VAES;
+    env->features[FEAT_8000_0001_ECX] &= ~CPUID_EXT3_SSE4A;
+    env->features[FEAT_XSAVE] = 0;
+    env->features[FEAT_XSAVE_XCR0_LO] = 0;
+    env->features[FEAT_XSAVE_XCR0_HI] = 0;
+}
+
 int VCPU::setCPUID2(kvm_cpuid2 *cpuid) {
-/**
- * QEMU insists on using host cpuid flags when running in KVM mode.
- * We want to use those set in DBT mode instead.
- * TODO: for now, we have no way to configure custom flags.
- * Snapshots will not work if using anything other that defaults.
- */
+    // The number of entries depends on the CPU model, so check the long mode bit too.
+    bool longMode = false;
+    for (unsigned i = 0; i < cpuid->nent; ++i) {
+        if (cpuid->entries[i].function == 0x80000001) {
+            longMode = cpuid->entries[i].edx & CPUID_EXT2_LM;
+        }
+    }
 
 /// This check ensures that users don't mistakenly use the wrong build of libs2e.
 #if defined(TARGET_X86_64)
-    if (cpuid->nent == 15) {
+    if (!longMode && cpuid->nent == 15) {
         fprintf(stderr, "libs2e for 64-bit guests is used but the KVM client requested 32-bit features\n");
         exit(1);
     }
 #elif defined(TARGET_I386)
-    if (cpuid->nent == 21) {
+    if (longMode) {
         fprintf(stderr, "libs2e for 32-bit guests is used but the KVM client requested 64-bit features\n");
         exit(1);
     }
@@ -299,18 +325,10 @@ int VCPU::setCPUID2(kvm_cpuid2 *cpuid) {
 #error unknown architecture
 #endif
 
-    for (unsigned i = 0; i < cpuid->nent; ++i) {
-        const struct kvm_cpuid_entry2 *e = &cpuid->entries[i];
-        if (e->function == 1) {
-            // Allow the KVM client to disable MMX/SSE features.
-            // E.g., in QEMU, one could do -cpu pentium,-mmx.
-            // We don't let control all CPUID features yet.
-            uint32_t allowed_bits = CPUID_MMX | CPUID_SSE | CPUID_SSE2;
-            uint32_t mask = e->edx & allowed_bits;
-            m_env->features[FEAT_1_EDX] &= ~allowed_bits;
-            m_env->features[FEAT_1_EDX] |= mask;
-        }
-    }
+    // A ready snapshot needs the features that its guest detected at boot. The client
+    // must use the same cpu model as when it took the snapshot.
+    cpu_x86_set_cpuid(env_archcpu(m_env), cpuid);
+    disable_sse_dependent_features(m_env);
 
     return 0;
 }

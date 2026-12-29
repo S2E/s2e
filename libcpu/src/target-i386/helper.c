@@ -22,6 +22,7 @@
 
 #include <cpu/accel/cpu-ops.h>
 #include <cpu/memdbg.h>
+#include <utils/guest-random.h>
 
 ///
 /// \brief cpu_compute_hflags gathers info scattered across different
@@ -31,12 +32,15 @@
 /// - cpu_x86_load_seg_cache
 /// - cpu_x86_update_cr0
 /// - cpu_x86_update_cr4
+/// - cpu_x86_update_dr7
+/// - cpu_sync_avx_hflag
+/// - cpu_sync_bndcs_hflags
 
 /// \param env the cpu state
 /// \return the value for hflags
 ///
 uint32_t cpu_compute_hflags(const CPUX86State *env) {
-    uint32_t hflags = HF_SOFTMMU_MASK;
+    uint32_t hflags = 0;
 
     /* Update CR0 flags */
     target_ulong pe_state = (env->cr[0] & CR0_PE_MASK);
@@ -48,8 +52,12 @@ uint32_t cpu_compute_hflags(const CPUX86State *env) {
     /* Update CR4 flags */
     if (env->cr[4] & CR4_OSFXSR_MASK) {
         hflags |= HF_OSFXSR_MASK;
-    } else {
-        hflags &= ~HF_OSFXSR_MASK;
+    }
+    if (env->cr[4] & CR4_SMAP_MASK) {
+        hflags |= HF_SMAP_MASK;
+    }
+    if (env->cr[4] & CR4_UMIP_MASK) {
+        hflags |= HF_UMIP_MASK;
     }
 
     /* Update CPL */
@@ -92,69 +100,80 @@ uint32_t cpu_compute_hflags(const CPUX86State *env) {
 
     hflags = (hflags & ~(HF_SS32_MASK | HF_ADDSEG_MASK)) | hflags;
 
+    /* Update from XCR0 and CR4.OSXSAVE */
+    if (env->cr[4] & CR4_OSXSAVE_MASK) {
+        const uint64_t avx = XSTATE_SSE_MASK | XSTATE_YMM_MASK;
+        uint64_t bndcsr = (hflags & HF_CPL_MASK) == 3 ? env->bndcs_regs.cfgu : env->msr_bndcfgs;
+
+        if ((env->xcr0 & avx) == avx) {
+            hflags |= HF_AVX_EN_MASK;
+        }
+        if ((env->xcr0 & XSTATE_BNDCSR_MASK) && (bndcsr & BNDCFG_ENABLE)) {
+            hflags |= HF_MPX_EN_MASK;
+        }
+    }
+
+    /* Update from DR7: the I/O breakpoints */
+    for (int i = 0; i < DR7_MAX_BP; i++) {
+        bool enabled = (env->dr[7] >> (i * 2)) & 3;
+        int type = (env->dr[7] >> (DR7_TYPE_SHIFT + i * 4)) & 3;
+
+        if (enabled && type == DR7_TYPE_IO_RW) {
+            hflags |= HF_IOBPT_MASK;
+        }
+    }
+
     return hflags;
 }
 
-void cpu_restore_eflags(CPUX86State *env) {
-    WR_cpu(env, cc_src, cpu_cc_compute_all(env, CC_OP));
-    WR_cpu(env, cc_op, CC_OP_EFLAGS);
+void cpu_sync_avx_hflag(CPUX86State *env) {
+    if ((env->cr[4] & CR4_OSXSAVE_MASK) &&
+        (env->xcr0 & (XSTATE_SSE_MASK | XSTATE_YMM_MASK)) == (XSTATE_SSE_MASK | XSTATE_YMM_MASK)) {
+        env->hflags |= HF_AVX_EN_MASK;
+    } else {
+        env->hflags &= ~HF_AVX_EN_MASK;
+    }
+}
+
+void cpu_sync_bndcs_hflags(CPUX86State *env) {
+    uint32_t hflags = env->hflags;
+    uint32_t hflags2 = env->hflags2;
+    uint32_t bndcsr;
+
+    if ((hflags & HF_CPL_MASK) == 3) {
+        bndcsr = env->bndcs_regs.cfgu;
+    } else {
+        bndcsr = env->msr_bndcfgs;
+    }
+
+    if ((env->cr[4] & CR4_OSXSAVE_MASK) && (env->xcr0 & XSTATE_BNDCSR_MASK) && (bndcsr & BNDCFG_ENABLE)) {
+        hflags |= HF_MPX_EN_MASK;
+    } else {
+        hflags &= ~HF_MPX_EN_MASK;
+    }
+
+    if (bndcsr & BNDCFG_BNDPRESERVE) {
+        hflags2 |= HF2_MPX_PR_MASK;
+    } else {
+        hflags2 &= ~HF2_MPX_PR_MASK;
+    }
+
+    env->hflags = hflags;
+    env->hflags2 = hflags2;
+}
+
+target_ulong cpu_read_eflags(CPUX86State *env) {
+    return cpu_compute_eflags(env);
 }
 
 target_ulong cpu_get_eflags(CPUX86State *env) {
     assert(RR_cpu(env, cc_op) == CC_OP_EFLAGS);
-    return (cpu_get_eflags_dirty(env));
+    return cpu_compute_eflags(env);
 }
 
 // #define DEBUG_MMU
 
 /* NOTE: must be called outside the CPU execute loop */
-/*
- * Set up the float_status fields that describe baked-in hardware behaviour
- * rather than guest-visible control register state. Since QEMU 11.1 softfloat
- * asserts when it has to pick between NaNs and no rule was selected, so these
- * must be reapplied every time cpu_state_reset() zeroes the CPU state.
- *
- * This mirrors cpu_init_fp_statuses() in QEMU's target/i386/tcg/fpu_helper.c.
- */
-static void cpu_init_fp_statuses(CPUX86State *env) {
-    /*
-     * Use x87 NaN propagation rules:
-     * SNaN + QNaN => return the QNaN
-     * two SNaNs => return the one with the larger significand, silenced
-     * two QNaNs => return the one with the larger significand
-     * SNaN and a non-NaN => return the SNaN, silenced
-     * QNaN and a non-NaN => return the QNaN
-     *
-     * If we get down to comparing significands and they are the same,
-     * return the NaN with the positive sign bit (if any).
-     */
-    set_float_2nan_prop_rule(float_2nan_prop_x87, &env->fp_status);
-    set_float_2nan_prop_rule(float_2nan_prop_x87, &env->mmx_status);
-    set_float_2nan_prop_rule(float_2nan_prop_x87, &env->sse_status);
-
-    /*
-     * Only SSE has multiply-add instructions. For 0 * inf + NaN the input NaN
-     * is selected, and multiple input NaNs are selected in the order a, b, c.
-     * Invalid is not raised for the 0 * inf + (Q)NaN case.
-     */
-    set_float_infzeronan_rule(float_infzeronan_dnan_never | float_infzeronan_suppress_invalid, &env->sse_status);
-    set_float_3nan_prop_rule(float_3nan_prop_abc, &env->sse_status);
-
-    /* Default NaN: sign bit set, most significant frac bit set */
-    set_float_default_nan_pattern(0b11000000, &env->fp_status);
-    set_float_default_nan_pattern(0b11000000, &env->mmx_status);
-    set_float_default_nan_pattern(0b11000000, &env->sse_status);
-
-    /*
-     * x86 does flush-to-zero detection after rounding: the SDM section 10.2.3.3
-     * on the FTZ bit of MXCSR says that we flush when we detect underflow,
-     * which x86 does after rounding.
-     */
-    set_float_ftz_detection(float_ftz_after_rounding, &env->fp_status);
-    set_float_ftz_detection(float_ftz_after_rounding, &env->mmx_status);
-    set_float_ftz_detection(float_ftz_after_rounding, &env->sse_status);
-}
-
 void cpu_state_reset(CPUX86State *env) {
     int i;
 
@@ -174,10 +193,8 @@ void cpu_state_reset(CPUX86State *env) {
 
     /* init to reset state */
 
-#ifdef CONFIG_SOFTMMU
-    env->hflags |= HF_SOFTMMU_MASK;
-#endif
     env->hflags2 |= HF2_GIF_MASK;
+    env->hflags2 |= HF2_VGIF_MASK;
 
     cpu_x86_update_cr0(env, 0x60000010);
     env->a20_mask = ~0x0;
@@ -199,21 +216,21 @@ void cpu_state_reset(CPUX86State *env) {
     cpu_x86_load_seg_cache(env, R_GS, 0, 0, 0xffff, DESC_P_MASK | DESC_S_MASK | DESC_W_MASK | DESC_A_MASK);
 
     env->eip = 0xfff0;
-    WR_se_eip(env, 0xfff0);
     env->regs[R_EDX] = env->cpuid_version;
 
     WR_cpu(env, cc_op, CC_OP_EFLAGS);
     WR_cpu(env, cc_src, 0);
-    env->eflags = 0;
+    env->eflags = 0x2;
     env->df = 1;
-    // WR_cpu(env, eflags, 0x2);
 
     /* FPU init */
-    for (i = 0; i < 8; i++)
-        FPTAGS_W(i, 1);
-    FPUC_W(0x37f);
+    for (i = 0; i < 8; i++) {
+        env->fptags[i] = 1;
+    }
+    cpu_set_fpuc(env, 0x37f);
 
-    MXCSR_W(0x1f80);
+    env->xcr0 = XSTATE_FP_MASK;
+    cpu_set_mxcsr(env, 0x1f80);
 
     env->pat = 0x0007040600070406ULL;
     env->msr_ia32_misc_enable = MSR_IA32_MISC_ENABLE_DEFAULT;
@@ -221,8 +238,8 @@ void cpu_state_reset(CPUX86State *env) {
     memset(env->dr, 0, sizeof(env->dr));
     env->dr[6] = DR6_FIXED_1;
     env->dr[7] = DR7_FIXED_1;
-    cpu_breakpoint_remove_all(env, BP_CPU);
-    cpu_watchpoint_remove_all(env, BP_CPU);
+    cpu_breakpoint_remove_all(env_cpu(env), BP_CPU);
+    cpu_watchpoint_remove_all(env_cpu(env), BP_CPU);
 
     env->kvm_irq = -1;
 }
@@ -258,28 +275,36 @@ int cpu_x86_support_mca_broadcast(CPUX86State *env) {
 /***********************************************************/
 /* x86 debug */
 
-static const char *cc_op_str[] = {
-    "DYNAMIC", "EFLAGS",
+static const char *const cc_op_str[] = {
+    [CC_OP_DYNAMIC] = "DYNAMIC",
 
-    "MULB",    "MULW",   "MULL",   "MULQ",
+    [CC_OP_EFLAGS] = "EFLAGS",   [CC_OP_ADCX] = "ADCX",     [CC_OP_ADOX] = "ADOX",     [CC_OP_ADCOX] = "ADCOX",
 
-    "ADDB",    "ADDW",   "ADDL",   "ADDQ",
+    [CC_OP_MULB] = "MULB",       [CC_OP_MULW] = "MULW",     [CC_OP_MULL] = "MULL",     [CC_OP_MULQ] = "MULQ",
 
-    "ADCB",    "ADCW",   "ADCL",   "ADCQ",
+    [CC_OP_ADDB] = "ADDB",       [CC_OP_ADDW] = "ADDW",     [CC_OP_ADDL] = "ADDL",     [CC_OP_ADDQ] = "ADDQ",
 
-    "SUBB",    "SUBW",   "SUBL",   "SUBQ",
+    [CC_OP_ADCB] = "ADCB",       [CC_OP_ADCW] = "ADCW",     [CC_OP_ADCL] = "ADCL",     [CC_OP_ADCQ] = "ADCQ",
 
-    "SBBB",    "SBBW",   "SBBL",   "SBBQ",
+    [CC_OP_SUBB] = "SUBB",       [CC_OP_SUBW] = "SUBW",     [CC_OP_SUBL] = "SUBL",     [CC_OP_SUBQ] = "SUBQ",
 
-    "LOGICB",  "LOGICW", "LOGICL", "LOGICQ",
+    [CC_OP_SBBB] = "SBBB",       [CC_OP_SBBW] = "SBBW",     [CC_OP_SBBL] = "SBBL",     [CC_OP_SBBQ] = "SBBQ",
 
-    "INCB",    "INCW",   "INCL",   "INCQ",
+    [CC_OP_LOGICB] = "LOGICB",   [CC_OP_LOGICW] = "LOGICW", [CC_OP_LOGICL] = "LOGICL", [CC_OP_LOGICQ] = "LOGICQ",
 
-    "DECB",    "DECW",   "DECL",   "DECQ",
+    [CC_OP_INCB] = "INCB",       [CC_OP_INCW] = "INCW",     [CC_OP_INCL] = "INCL",     [CC_OP_INCQ] = "INCQ",
 
-    "SHLB",    "SHLW",   "SHLL",   "SHLQ",
+    [CC_OP_DECB] = "DECB",       [CC_OP_DECW] = "DECW",     [CC_OP_DECL] = "DECL",     [CC_OP_DECQ] = "DECQ",
 
-    "SARB",    "SARW",   "SARL",   "SARQ",
+    [CC_OP_SHLB] = "SHLB",       [CC_OP_SHLW] = "SHLW",     [CC_OP_SHLL] = "SHLL",     [CC_OP_SHLQ] = "SHLQ",
+
+    [CC_OP_SARB] = "SARB",       [CC_OP_SARW] = "SARW",     [CC_OP_SARL] = "SARL",     [CC_OP_SARQ] = "SARQ",
+
+    [CC_OP_BMILGB] = "BMILGB",   [CC_OP_BMILGW] = "BMILGW", [CC_OP_BMILGL] = "BMILGL", [CC_OP_BMILGQ] = "BMILGQ",
+
+    [CC_OP_POPCNT] = "POPCNT",
+
+    [CC_OP_SBB_SELF] = "SBBx,x",
 };
 
 static void cpu_x86_dump_seg_cache(CPUX86State *env, FILE *f, fprintf_function cpu_fprintf, const char *name,
@@ -345,7 +370,7 @@ void cpu_dump_state(CPUState *cpu, FILE *f, int flags) {
 #endif
 
     if (flags & X86_DUMP_GPREGS) {
-        eflags = cpu_get_eflags_dirty(env);
+        eflags = cpu_compute_eflags(env);
         assert(!(eflags & 0xffc08028));
 
 #ifdef TARGET_X86_64
@@ -416,7 +441,7 @@ void cpu_dump_state(CPUState *cpu, FILE *f, int flags) {
     }
 
     if (flags & X86_DUMP_CCOP) {
-        if ((unsigned) env->cc_op < CC_OP_NB)
+        if ((unsigned) env->cc_op <= CC_OP_DYNAMIC)
             snprintf(cc_op_name, sizeof(cc_op_name), "%s", cc_op_str[env->cc_op]);
         else
             snprintf(cc_op_name, sizeof(cc_op_name), "[%d]", (int) env->cc_op);
@@ -438,13 +463,13 @@ void cpu_dump_state(CPUState *cpu, FILE *f, int flags) {
         int fptag;
         fptag = 0;
         for (i = 0; i < 8; i++) {
-            fptag |= ((!FPTAGS(i)) << i);
+            fptag |= ((!env->fptags[i]) << i);
         }
-        cpu_fprintf(f, "FCW=%04x FSW=%04x [ST=%d] FTW=%02x MXCSR=%08x\n", FPUC, (FPUS & ~0x3800) | (FPSTT & 0x7) << 11,
-                    FPSTT, fptag, MXCSR);
+        cpu_fprintf(f, "FCW=%04x FSW=%04x [ST=%d] FTW=%02x MXCSR=%08x\n", env->fpuc,
+                    (env->fpus & ~0x3800) | (env->fpstt & 0x7) << 11, env->fpstt, fptag, env->mxcsr);
         for (i = 0; i < 8; i++) {
             CPU_LDoubleU u;
-            u.d = RR_cpu_fp80(env, fpregs[i].d);
+            u.d = env->fpregs[i].d;
             cpu_fprintf(f, "FPR%d=%016" PRIx64 " %04x", i, u.l.lower, u.l.upper);
             if ((i & 1) == 1)
                 cpu_fprintf(f, "\n");
@@ -563,25 +588,163 @@ void cpu_x86_update_cr3(CPUX86State *env, target_ulong new_cr3) {
 }
 
 void cpu_x86_update_cr4(CPUX86State *env, uint32_t new_cr4) {
+    uint32_t hflags;
+
 #if defined(DEBUG_MMU)
-    printf("CR4 update: CR4=%08x\n", (uint32_t) env->cr[4]);
+    printf("CR4 update: %08x -> %08x\n", (uint32_t) env->cr[4], new_cr4);
 #endif
-    if ((new_cr4 & (CR4_PGE_MASK | CR4_PAE_MASK | CR4_PSE_MASK)) !=
-        (env->cr[4] & (CR4_PGE_MASK | CR4_PAE_MASK | CR4_PSE_MASK))) {
+    if ((new_cr4 ^ env->cr[4]) &
+        (CR4_PGE_MASK | CR4_PAE_MASK | CR4_PSE_MASK | CR4_SMEP_MASK | CR4_SMAP_MASK | CR4_LA57_MASK)) {
         tlb_flush(env_cpu(env));
     }
+
+    /* Clear bits we're going to recompute.  */
+    hflags = env->hflags & ~(HF_OSFXSR_MASK | HF_SMAP_MASK | HF_UMIP_MASK);
+
     /* SSE handling */
-    if (!(env->features[FEAT_1_EDX] & CPUID_SSE))
+    if (!(env->features[FEAT_1_EDX] & CPUID_SSE)) {
         new_cr4 &= ~CR4_OSFXSR_MASK;
-    if (new_cr4 & CR4_OSFXSR_MASK)
-        env->hflags |= HF_OSFXSR_MASK;
-    else
-        env->hflags &= ~HF_OSFXSR_MASK;
+    }
+    if (new_cr4 & CR4_OSFXSR_MASK) {
+        hflags |= HF_OSFXSR_MASK;
+    }
+
+    if (!(env->features[FEAT_7_0_EBX] & CPUID_7_0_EBX_SMAP)) {
+        new_cr4 &= ~CR4_SMAP_MASK;
+    }
+    if (new_cr4 & CR4_SMAP_MASK) {
+        hflags |= HF_SMAP_MASK;
+    }
+    if (!(env->features[FEAT_7_0_ECX] & CPUID_7_0_ECX_UMIP)) {
+        new_cr4 &= ~CR4_UMIP_MASK;
+    }
+    if (new_cr4 & CR4_UMIP_MASK) {
+        hflags |= HF_UMIP_MASK;
+    }
+
+    if (!(env->features[FEAT_7_0_ECX] & CPUID_7_0_ECX_PKU)) {
+        new_cr4 &= ~CR4_PKE_MASK;
+    }
+    if (!(env->features[FEAT_7_0_ECX] & CPUID_7_0_ECX_PKS)) {
+        new_cr4 &= ~CR4_PKS_MASK;
+    }
+
+    if (!(env->features[FEAT_7_1_EAX] & CPUID_7_1_EAX_LAM)) {
+        new_cr4 &= ~CR4_LAM_SUP_MASK;
+    }
+
+    /*
+     * In fact, "CR4.CET can be set only if CR0.WP is set, and it must be
+     * clear before CR0.WP can be cleared". However, here we only check
+     * CR4.CET based on the supported CPUID CET bit, without checking the
+     * dependency on CR4.WP - the latter need to be determined by the
+     * underlying accelerators.
+     */
+    if (!(env->features[FEAT_7_0_ECX] & CPUID_7_0_ECX_CET_SHSTK) &&
+        !(env->features[FEAT_7_0_EDX] & CPUID_7_0_EDX_CET_IBT)) {
+        new_cr4 &= ~CR4_CET_MASK;
+    }
 
     env->cr[4] = new_cr4;
+    env->hflags = hflags;
+
+    cpu_sync_bndcs_hflags(env);
+    cpu_sync_avx_hflag(env);
 }
 
-/* S2E: libcpu has one physical address space, which stq_phys() writes. */
+uint64_t se_guest_random(void) {
+    uint64_t value;
+    qemu_guest_getrandom_nofail(&value, sizeof(value));
+    return value;
+}
+
+uint64_t se_cpuid_eax_ebx(CPUX86State *env, uint32_t index, uint32_t count) {
+    uint32_t eax, ebx, ecx, edx;
+
+    cpu_x86_cpuid(env, index, count, &eax, &ebx, &ecx, &edx);
+    return eax | (uint64_t) ebx << 32;
+}
+
+uint64_t se_cpuid_ecx_edx(CPUX86State *env, uint32_t index, uint32_t count) {
+    uint32_t eax, ebx, ecx, edx;
+
+    cpu_x86_cpuid(env, index, count, &eax, &ebx, &ecx, &edx);
+    return ecx | (uint64_t) edx << 32;
+}
+
+void cpu_load_efer(CPUX86State *env, uint64_t val) {
+    env->efer = val;
+    env->hflags &= ~(HF_LMA_MASK | HF_SVME_MASK);
+    if (env->efer & MSR_EFER_LMA) {
+        env->hflags |= HF_LMA_MASK;
+    }
+    if (env->efer & MSR_EFER_SVME) {
+        env->hflags |= HF_SVME_MASK;
+    }
+}
+
+int x86_cpu_pending_interrupt(CPUState *cs, int interrupt_request) {
+    X86CPU *cpu = X86_CPU(cs);
+    CPUX86State *env = &cpu->env;
+
+    if (interrupt_request & CPU_INTERRUPT_POLL) {
+        return CPU_INTERRUPT_POLL;
+    }
+    if (interrupt_request & CPU_INTERRUPT_SIPI) {
+        return CPU_INTERRUPT_SIPI;
+    }
+
+    if (env->hflags2 & HF2_GIF_MASK) {
+        if ((interrupt_request & CPU_INTERRUPT_SMI) && !(env->hflags & HF_SMM_MASK)) {
+            return CPU_INTERRUPT_SMI;
+        } else if ((interrupt_request & CPU_INTERRUPT_NMI) && !(env->hflags2 & HF2_NMI_MASK)) {
+            return CPU_INTERRUPT_NMI;
+        } else if (interrupt_request & CPU_INTERRUPT_MCE) {
+            return CPU_INTERRUPT_MCE;
+        } else if ((interrupt_request & CPU_INTERRUPT_HARD) &&
+                   (((env->hflags2 & HF2_VINTR_MASK) && (env->hflags2 & HF2_HIF_MASK)) ||
+                    (!(env->hflags2 & HF2_VINTR_MASK) && x86_cpu_interrupts_enabled(env)))) {
+            return CPU_INTERRUPT_HARD;
+        } else if (env->hflags2 & HF2_VGIF_MASK) {
+            if ((interrupt_request & CPU_INTERRUPT_VIRQ) && x86_cpu_interrupts_enabled(env)) {
+                return CPU_INTERRUPT_VIRQ;
+            }
+        }
+    }
+
+    return 0;
+}
+
+/* S2E: libcpu has one physical address space, which ldl_phys() and the similar
+   functions of exec.c access. */
+uint8_t x86_ldub_phys(CPUState *cs, hwaddr addr) {
+    return ldub_phys(addr);
+}
+
+uint32_t x86_lduw_phys(CPUState *cs, hwaddr addr) {
+    return lduw_phys(addr);
+}
+
+uint32_t x86_ldl_phys(CPUState *cs, hwaddr addr) {
+    return ldl_phys(addr);
+}
+
+uint64_t x86_ldq_phys(CPUState *cs, hwaddr addr) {
+    return ldq_phys(addr);
+}
+
+void x86_stb_phys(CPUState *cs, hwaddr addr, uint8_t val) {
+    stb_phys(addr, val);
+}
+
+void x86_stw_phys(CPUState *cs, hwaddr addr, uint32_t val) {
+    stw_phys(addr, val);
+}
+
+void x86_stl_phys(CPUState *cs, hwaddr addr, uint32_t val) {
+    stl_phys(addr, val);
+}
+
 void x86_stq_phys(CPUState *cs, hwaddr addr, uint64_t val) {
     stq_phys(addr, val);
 }
@@ -677,181 +840,7 @@ target_phys_addr_t cpu_get_phys_page_debug(CPUX86State *env, target_ulong addr) 
     return paddr;
 }
 
-void hw_breakpoint_insert(CPUX86State *env, int index) {
-    int type, err = 0;
-
-    switch (hw_breakpoint_type(env->dr[7], index)) {
-        case 0:
-            if (hw_breakpoint_enabled(env->dr[7], index))
-                err = cpu_breakpoint_insert(env, env->dr[index], BP_CPU, &env->cpu_breakpoint[index]);
-            break;
-        case 1:
-            type = BP_CPU | BP_MEM_WRITE;
-            goto insert_wp;
-        case 2:
-            /* No support for I/O watchpoints yet */
-            break;
-        case 3:
-            type = BP_CPU | BP_MEM_ACCESS;
-        insert_wp:
-            if (hw_breakpoint_enabled(env->dr[7], index)) {
-                err = cpu_watchpoint_insert(env, env->dr[index], hw_breakpoint_len(env->dr[7], index), type,
-                                            &env->cpu_watchpoint[index]);
-            }
-            break;
-    }
-    if (err)
-        env->cpu_breakpoint[index] = NULL;
-}
-
-void hw_breakpoint_remove(CPUX86State *env, int index) {
-    if (!env->cpu_breakpoint[index])
-        return;
-    switch (hw_breakpoint_type(env->dr[7], index)) {
-        case 0:
-            cpu_breakpoint_remove_by_ref(env, env->cpu_breakpoint[index]);
-            break;
-        case 1:
-        case 3:
-            cpu_watchpoint_remove_by_ref(env, env->cpu_watchpoint[index]);
-            break;
-        case 2:
-            /* No support for I/O watchpoints yet */
-            break;
-    }
-    env->cpu_breakpoint[index] = NULL;
-}
-
-/*
- * S2E: frees the breakpoint and watchpoint objects that the debug registers
- * armed. The slot pointers and watchpoint_hit keep their values, which
- * cpu_x86_arm_hw_breakpoints() compares but does not dereference.
- */
-void cpu_x86_free_hw_breakpoints(CPUX86State *env) {
-    cpu_breakpoint_remove_all(env, BP_CPU);
-    cpu_watchpoint_remove_all(env, BP_CPU);
-}
-
-/*
- * S2E: arms the breakpoints and watchpoints that DR7 enables. The objects that
- * the lists, the slots and watchpoint_hit point to may have been freed, so they
- * are replaced without being read. A watchpoint hit that the CPU loop has not
- * handled yet moves to the new watchpoint of the same slot.
- */
-void cpu_x86_arm_hw_breakpoints(CPUX86State *env) {
-    CPUState *cs = env_cpu(env);
-    int hit_slot = -1;
-
-    for (int i = 0; i < 4; i++) {
-        if (cs->watchpoint_hit && env->cpu_watchpoint[i] == cs->watchpoint_hit) {
-            hit_slot = i;
-        }
-    }
-
-    QTAILQ_INIT(&cs->breakpoints);
-    QTAILQ_INIT(&cs->watchpoints);
-    cs->watchpoint_hit = NULL;
-    for (int i = 0; i < 4; i++) {
-        env->cpu_breakpoint[i] = NULL;
-    }
-    for (int i = 0; i < 4; i++) {
-        hw_breakpoint_insert(env, i);
-    }
-
-    if (hit_slot >= 0 && (hw_breakpoint_type(env->dr[7], hit_slot) & 1) && env->cpu_watchpoint[hit_slot]) {
-        cs->watchpoint_hit = env->cpu_watchpoint[hit_slot];
-        cs->watchpoint_hit->flags |= BP_WATCHPOINT_HIT;
-    }
-}
-
-int check_hw_breakpoints(CPUX86State *env, int force_dr6_update) {
-    target_ulong dr6;
-    int reg, type;
-    int hit_enabled = 0;
-
-    dr6 = env->dr[6] & ~0xf;
-    for (reg = 0; reg < 4; reg++) {
-        type = hw_breakpoint_type(env->dr[7], reg);
-        if ((type == 0 && env->dr[reg] == env->eip) ||
-            ((type & 1) && env->cpu_watchpoint[reg] && (env->cpu_watchpoint[reg]->flags & BP_WATCHPOINT_HIT))) {
-            dr6 |= 1 << reg;
-            if (hw_breakpoint_enabled(env->dr[7], reg))
-                hit_enabled = 1;
-        }
-    }
-    if (hit_enabled || force_dr6_update)
-        env->dr[6] = dr6;
-    return hit_enabled;
-}
-
-void breakpoint_handler(CPUState *cs) {
-    CPUX86State *env = cpu_env(cs);
-    CPUBreakpoint *bp;
-    /*
-     * S2E: the DR6 bits of a #DB that waited for the last instruction to complete,
-     * see the HF_INHIBIT_IRQ_MASK case below. This function then runs through
-     * CPU_INTERRUPT_DEBUG, or before that instruction through an instruction
-     * breakpoint on it. In both cases it raises only the delayed #DB. An
-     * instruction breakpoint gets its own #DB when the CPU loop reaches it again.
-     */
-    target_ulong delayed_hits = env->delayed_db;
-
-    if (delayed_hits) {
-        env->delayed_db = 0;
-        cpu_reset_interrupt(cs, CPU_INTERRUPT_DEBUG);
-    }
-
-    if (cs->watchpoint_hit) {
-        if (cs->watchpoint_hit->flags & BP_CPU) {
-            target_ulong dr6 = env->dr[6];
-
-            cs->watchpoint_hit = NULL;
-            if (check_hw_breakpoints(env, 0)) {
-                /*
-                 * S2E: after mov ss or pop ss, the processor delays the #DB until
-                 * the next instruction completes, so that a stack switch made of mov
-                 * ss and mov esp cannot be interrupted. When that instruction is
-                 * syscall, sysenter or a software interrupt, the #DB arrives at the
-                 * first instruction of the handler. HF_INHIBIT_IRQ_MASK is set here
-                 * only if the instruction that just completed set it, because
-                 * gen_eob() clears the flag at the end of an instruction that starts
-                 * with it. Only mov ss, pop ss and sti set it, and sti does not
-                 * access memory. DR6 keeps its value until the #DB is raised. A data
-                 * breakpoint hit by the next instruction joins the delayed #DB.
-                 */
-                if (env->hflags & HF_INHIBIT_IRQ_MASK) {
-                    env->delayed_db = (env->dr[6] & 0xf) | delayed_hits;
-                    env->dr[6] = dr6;
-                    x86_cpu_delay_debug_excp(cs);
-                    cpu_loop_exit_noexc(cs);
-                }
-
-                env->dr[6] |= delayed_hits;
-                raise_exception(env, EXCP01_DB);
-            } else if (!delayed_hits) {
-                cpu_loop_exit_noexc(cs);
-            }
-        }
-    } else if (!delayed_hits) {
-        QTAILQ_FOREACH (bp, &cs->breakpoints, entry) {
-            if (bp->pc == env->eip) {
-                if (bp->flags & BP_CPU) {
-                    check_hw_breakpoints(env, 1);
-                    raise_exception(env, EXCP01_DB);
-                }
-                break;
-            }
-        }
-    }
-
-    /* S2E: raises the delayed #DB, see above. */
-    if (delayed_hits) {
-        env->dr[6] = (env->dr[6] & ~0xf) | delayed_hits;
-        raise_exception(env, EXCP01_DB);
-    }
-}
-
-static void mce_init(CPUX86State *cenv) {
+void cpu_x86_init_mce(CPUX86State *cenv) {
     unsigned int bank;
 
     if (((cenv->cpuid_version >> 8) & 0xf) >= 6 &&
@@ -861,6 +850,8 @@ static void mce_init(CPUX86State *cenv) {
         for (bank = 0; bank < MCE_BANKS_DEF; bank++) {
             cenv->mce_banks[bank * 4] = ~(uint64_t) 0;
         }
+    } else {
+        cenv->mcg_cap = 0;
     }
 }
 
@@ -890,32 +881,28 @@ int cpu_x86_get_descr_debug(CPUX86State *env, unsigned int selector, target_ulon
     return 1;
 }
 
-CPUX86State *cpu_x86_init(const char *cpu_model, int is64) {
+CPUX86State *cpu_x86_init(const char *cpu_model) {
     CPUX86State *env;
 
     /* The env must be embedded in an ArchCPU so that the caches in CPUState
        are reachable at negative offsets from it; see cpu/state.h. */
     ArchCPU *cpu = g_malloc0(sizeof(ArchCPU));
     env = &cpu->env;
-    if (cpu_x86_register(env, cpu_model, is64) < 0) {
+    if (cpu_x86_register(cpu, cpu_model) < 0) {
         g_free(cpu);
         return NULL;
     }
 
-    if (env->features[FEAT_8000_0001_EDX] & CPUID_EXT2_LM) {
-        cpu->phys_bits = TCG_PHYS_ADDR_BITS;
-    } else if (env->features[FEAT_1_EDX] & (CPUID_PSE36 | CPUID_PAE)) {
-        cpu->phys_bits = 36;
-    } else {
-        cpu->phys_bits = 32;
-    }
+    /* libcpu has one local APIC. The apic_state pointer identifies the CPU for the
+       functions of cpu/apic.h, see ioport.c. */
+    cpu->apic_state = (struct APICCommonState *) cpu;
 
     cpu_exec_init(env);
 
     tcg_exec_cpu_init(env_cpu(env));
 
-    env->cpuid_apic_id = env_cpu(env)->cpu_index;
-    mce_init(env);
+    cpu->apic_id = env_cpu(env)->cpu_index;
+    cpu_x86_init_mce(env);
 
     qemu_init_vcpu(env);
 
@@ -931,9 +918,9 @@ void do_cpu_init(CPUX86State *env1) {
     cpu_state_reset(env);
     env_cpu(env)->interrupt_request = sipi;
     env->pat = pat;
-    env_cpu(env)->halted = !cpu_is_bsp(env);
+    env_cpu(env)->halted = !cpu_is_bsp(env_archcpu(env));
 }
 
-int cpu_is_bsp(CPUX86State *env) {
-    return env_cpu(env)->cpu_index == 0;
+bool cpu_is_bsp(X86CPU *cpu) {
+    return CPU(cpu)->cpu_index == 0;
 }

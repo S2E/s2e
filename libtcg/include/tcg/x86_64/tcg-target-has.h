@@ -13,7 +13,12 @@
 #define have_popcnt (cpuinfo & CPUINFO_POPCNT)
 #define have_avx1   (cpuinfo & CPUINFO_AVX1)
 #define have_avx2   (cpuinfo & CPUINFO_AVX2)
-#define have_movbe  (cpuinfo & CPUINFO_MOVBE)
+#ifdef CONFIG_SYMBEX
+/* S2E: movbe leads to memory accesses with MO_BSWAP, which the KLEE handlers do not byte swap. */
+#define have_movbe 0
+#else
+#define have_movbe (cpuinfo & CPUINFO_MOVBE)
+#endif
 
 /*
  * There are interesting instructions in AVX512, so long as we have AVX512VL,
@@ -33,9 +38,16 @@
 #define TCG_TARGET_HAS_tst 1
 
 /* We do not support older SSE systems, only beginning with AVX1.  */
+#ifdef CONFIG_SYMBEX
+/* S2E: tcg-llvm.cpp does not translate vector ops. */
+#define TCG_TARGET_HAS_v64  (have_avx1 && !tcg_ctx->gen_llvm)
+#define TCG_TARGET_HAS_v128 (have_avx1 && !tcg_ctx->gen_llvm)
+#define TCG_TARGET_HAS_v256 (have_avx2 && !tcg_ctx->gen_llvm)
+#else
 #define TCG_TARGET_HAS_v64  have_avx1
 #define TCG_TARGET_HAS_v128 have_avx1
 #define TCG_TARGET_HAS_v256 have_avx2
+#endif
 
 #define TCG_TARGET_HAS_andc_vec   1
 #define TCG_TARGET_HAS_orc_vec    have_avx512vl

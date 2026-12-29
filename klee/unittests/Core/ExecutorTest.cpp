@@ -20,6 +20,8 @@
 /// SOFTWARE.
 ///
 
+#include <bit>
+#include <cmath>
 #include <functional>
 #include <memory>
 
@@ -32,6 +34,7 @@
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
+#include "llvm/Support/DynamicLibrary.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/MemoryBuffer.h"
 
@@ -51,6 +54,12 @@ using namespace llvm;
 /// address is a callable symbol the external dispatcher can invoke directly.
 extern "C" int native_triple(int x) {
     return x * 3;
+}
+
+/// Native function that takes and returns 128-bit integers. Like native_triple(),
+/// it is called by the external dispatcher.
+extern "C" unsigned __int128 native_add128(unsigned __int128 a, unsigned __int128 b) {
+    return a + b;
 }
 
 namespace {
@@ -1134,7 +1143,29 @@ static uint32_t evalSIToFP(uint32_t val) {
     return (uint32_t) dyn_cast<klee::ConstantExpr>(r)->getZExtValue();
 }
 
+/// FNeg: f64 → f64.
+static klee::ref<klee::Expr> evalFNeg(const klee::ref<klee::Expr> &value) {
+    llvm::LLVMContext ctx;
+    auto *f64Ty = llvm::Type::getDoubleTy(ctx);
+    TestExecutor executor(ctx);
+    auto *fn = llvm::Function::Create(llvm::FunctionType::get(f64Ty, {f64Ty}, false), llvm::Function::ExternalLinkage,
+                                      "f", executor.getLLVMModule());
+    llvm::IRBuilder<> builder(llvm::BasicBlock::Create(ctx, "entry", fn));
+    builder.CreateRet(builder.CreateFNeg(fn->getArg(0)));
+    ExecutionStatePtr s = executor.createState();
+    return executor.runFunction(*s, fn, {value});
+}
+
 // ── binary arithmetic ────────────────────────────────────────
+
+TEST(ExecutorTest, FNeg) {
+    auto neg = [](uint64_t v) {
+        return dyn_cast<klee::ConstantExpr>(evalFNeg(klee::ConstantExpr::create(v, Expr::Int64)))->getZExtValue();
+    };
+    EXPECT_EQ(neg(0x3FF0000000000000u), 0xBFF0000000000000u); // -(1) = -1
+    EXPECT_EQ(neg(0x0000000000000000u), 0x8000000000000000u); // -(+0) = -0
+    EXPECT_EQ(neg(0xFFF8000000000001u), 0x7FF8000000000001u); // only the sign of a NaN changes
+}
 
 TEST(ExecutorTest, FAdd) {
     EXPECT_EQ(evalFBinop(Instruction::FAdd, 0x3F800000u, 0x40000000u), 0x40400000u); // 1+2=3
@@ -1826,6 +1857,118 @@ TEST(ExecutorTest, MetadataOperandsAreNotInterned) {
     ASSERT_NE(ki, nullptr);
     // operands[0] is the callee, then one entry per argument.
     EXPECT_EQ(ki->operands[2], -1) << "the metadata operand must not have a constant table entry";
+}
+
+// ============================================================
+// memcpy, memmove and memset
+//
+// IntrinsicCleaner lowers the memory intrinsics to calls to these functions.
+// They must work on the local variables of the interpreted code.
+// ============================================================
+
+/// Run a function from memfuncs.bc on concrete arguments.
+static uint64_t evalMemFunction(const char *name, const std::vector<ref<Expr>> &args) {
+    llvm::LLVMContext ctx;
+    TestExecutor executor(ctx, MEMFUNCS_BC_PATH);
+    llvm::Function *fn = executor.getLLVMModule()->getFunction(name);
+    assert(fn && "function not found in memfuncs.bc");
+    ExecutionStatePtr s = executor.createState();
+    auto r = executor.runFunction(*s, fn, args);
+    return dyn_cast<klee::ConstantExpr>(r)->getZExtValue();
+}
+
+TEST(ExecutorTest, MemcpyBetweenLocals) {
+    const uint64_t a = 0x1122334455667788ull, b = 0x99aabbccddeeff00ull;
+    EXPECT_EQ(evalMemFunction("copy_local", {klee::ConstantExpr::create(a, 64), klee::ConstantExpr::create(b, 64)}),
+              a + 3 * b + 5 * (a ^ b));
+}
+
+TEST(ExecutorTest, MemmoveOverlapping) {
+    const uint64_t a = 0x1122334455667788ull;
+    EXPECT_EQ(evalMemFunction("move_overlapping", {klee::ConstantExpr::create(a, 64)}), a);
+}
+
+TEST(ExecutorTest, MemsetUsesLowByte) {
+    EXPECT_EQ(evalMemFunction("set_local", {klee::ConstantExpr::create(0x12345a7, 32)}), 0xa7a7a7a7a7ull);
+}
+
+// ============================================================
+// Math library functions
+//
+// They take their arguments in floating-point registers, which the external
+// dispatcher does not set.
+// ============================================================
+
+/// Run a function from mathfuncs.bc and return the raw bits of its result.
+static uint64_t evalMathFunction(const char *name, const ref<Expr> &arg) {
+    llvm::LLVMContext ctx;
+    TestExecutor executor(ctx, MATHFUNCS_BC_PATH);
+    llvm::Function *fn = executor.getLLVMModule()->getFunction(name);
+    assert(fn && "function not found in mathfuncs.bc");
+    ExecutionStatePtr s = executor.createState();
+    auto r = executor.runFunction(*s, fn, {arg});
+    return dyn_cast<klee::ConstantExpr>(r)->getZExtValue();
+}
+
+TEST(ExecutorTest, MathFunctions) {
+    const double x = 1.25;
+    auto arg = klee::ConstantExpr::create(std::bit_cast<uint64_t>(x), 64);
+
+    EXPECT_EQ(evalMathFunction("call_sqrtf", klee::ConstantExpr::create(std::bit_cast<uint32_t>(6.25f), 32)),
+              std::bit_cast<uint32_t>(2.5f));
+    EXPECT_EQ(evalMathFunction("call_sqrt", arg), std::bit_cast<uint64_t>(sqrt(x)));
+    EXPECT_EQ(evalMathFunction("call_sin", arg), std::bit_cast<uint64_t>(sin(x)));
+    EXPECT_EQ(evalMathFunction("call_cos", arg), std::bit_cast<uint64_t>(cos(x)));
+    EXPECT_EQ(evalMathFunction("call_tan", arg), std::bit_cast<uint64_t>(tan(x)));
+}
+
+// ============================================================
+// External functions with 128-bit return values
+// ============================================================
+
+/// Call native_add128() from interpreted code. Clang passes a 128-bit argument
+/// as two i64, low half first.
+///
+/// \param returnsStruct whether the declaration returns {i64, i64} or i128
+static APInt evalAdd128(bool returnsStruct, const APInt &a, const APInt &b) {
+    llvm::LLVMContext ctx;
+    TestExecutor executor(ctx);
+    llvm::sys::DynamicLibrary::AddSymbol("native_add128", (void *) native_add128);
+
+    auto i64 = llvm::Type::getInt64Ty(ctx);
+    llvm::Type *retTy = llvm::Type::getInt128Ty(ctx);
+    if (returnsStruct) {
+        retTy = llvm::StructType::get(i64, i64);
+    }
+
+    auto fnTy = llvm::FunctionType::get(retTy, {i64, i64, i64, i64}, false);
+    auto module = executor.getLLVMModule();
+    auto callee = llvm::Function::Create(fnTy, llvm::Function::ExternalLinkage, "native_add128", module);
+    auto caller = llvm::Function::Create(fnTy, llvm::Function::ExternalLinkage, "caller", module);
+
+    llvm::IRBuilder<> builder(llvm::BasicBlock::Create(ctx, "entry", caller));
+    std::vector<llvm::Value *> args;
+    for (auto &arg : caller->args()) {
+        args.push_back(&arg);
+    }
+    builder.CreateRet(builder.CreateCall(callee, args));
+
+    ExecutionStatePtr s = executor.createState();
+    auto r = executor.runFunction(*s, caller,
+                                  {klee::ConstantExpr::create(a.extractBitsAsZExtValue(64, 0), 64),
+                                   klee::ConstantExpr::create(a.extractBitsAsZExtValue(64, 64), 64),
+                                   klee::ConstantExpr::create(b.extractBitsAsZExtValue(64, 0), 64),
+                                   klee::ConstantExpr::create(b.extractBitsAsZExtValue(64, 64), 64)});
+    return dyn_cast<klee::ConstantExpr>(r)->getAPValue();
+}
+
+TEST(ExecutorTest, ExternalFunctionReturns128Bits) {
+    // The sum of the low halves carries into the high half.
+    const APInt a(128, {0xffffffffffffff00ull, 0x1122334455667788ull});
+    const APInt b(128, {0x0000000000000123ull, 0x0102030405060708ull});
+
+    EXPECT_EQ(evalAdd128(false, a, b), a + b);
+    EXPECT_EQ(evalAdd128(true, a, b), a + b);
 }
 
 } // namespace

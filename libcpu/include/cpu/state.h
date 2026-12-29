@@ -20,11 +20,11 @@
 #define S2E_CPU_STATE_H
 
 /*
- * Hand-written replacement for upstream's include/hw/core/cpu.h (PORTING.md,
- * decision 3.1). It carries upstream's layout contract: neg is the last
- * member of CPUState, and CPUArchState immediately follows CPUState inside
- * ArchCPU, so that cpu_env() / env_cpu() are pointer arithmetic and generated
- * code reaches the TLB at a fixed negative offset from env.
+ * Hand-written replacement for upstream's include/hw/core/cpu.h. It carries
+ * upstream's layout contract: neg is the last member of CPUState, and
+ * CPUArchState immediately follows CPUState inside ArchCPU, so that cpu_env() /
+ * env_cpu() are pointer arithmetic and generated code reaches the TLB at a fixed
+ * negative offset from env.
  *
  * CPUState holds the execution fields that upstream keeps there
  * (exception_index, interrupt_request, halted, jmp_env, the breakpoint and
@@ -42,7 +42,7 @@
  *    across the restore.
  *  - [offsetof(CPUState, neg), sizeof(CPUState)) holds the caches. Only the
  *    active state has a TLB; the region is never snapshotted and is flushed
- *    on every switch (tlb-update.md).
+ *    on every switch.
  *
  * Both objects are shared-concrete so that helpers and the softmmu fast path
  * can reach the fields as bitcode inside KLEE. Generated code addresses the
@@ -240,7 +240,7 @@ typedef struct CPUNegativeOffsetState {
     CPUTLB tlb;
 
 #if defined(SE_ENABLE_PHYSRAM_TLB)
-    /* The RAM TLB has no CPUTLBDescFast and keeps its own pinned size (PORTING.md 9.2). */
+    /* The RAM TLB has no CPUTLBDescFast and keeps its own pinned size. */
     CPUTLBRAMEntry se_ram_tlb[CPU_TLB_SIZE];
 #endif
 
@@ -328,9 +328,43 @@ typedef struct ArchCPU {
     /* Must immediately follow parent_obj: cpu_env() and env_cpu() depend on it. */
     CPUArchState env;
 
+    /* The fields below are set when the CPU is created and never change.
+       libs2ecore registers them as one read-only KLEE object, because helpers
+       read them as bitcode. */
     uint32_t phys_bits;
+    /* CPUID[0x80000008].EAX bits 16-23, 0 if it is the same as phys_bits */
+    uint32_t guest_phys_bits;
+    uint64_t ucode_rev;
+    uint32_t apic_id;
+    int32_t core_id;
 
-    /* Other target fields (cache info, ...) land here in phase 3 (PORTING.md 3.5). */
+    /* CPUID leaf 5 */
+    struct {
+        uint32_t eax;
+        uint32_t ebx;
+        uint32_t ecx;
+        uint32_t edx;
+    } mwait;
+
+    /* The upstream CPU properties that cpu_x86_cpuid() reads.
+       x86_cpu_init_properties() sets them to upstream's defaults. */
+    bool expose_tcg;
+    bool enable_pmu;
+    bool enable_l3_cache;
+    bool l1_cache_per_core;
+    bool legacy_cache;
+    bool consistent_cache;
+    bool legacy_multi_node;
+    bool enable_cpuid_0xb;
+    bool force_cpuid_0x1f;
+    bool vendor_cpuid_only;
+    bool vendor_cpuid_only_v2;
+    bool amd_topoext_features_only;
+    bool pdcm_on_even_without_pmu;
+
+    /* S2E: libcpu has no local APIC. The pointer identifies the CPU to the
+       functions of cpu/apic.h, which forward to the client. */
+    struct APICCommonState *apic_state;
 } ArchCPU;
 
 QEMU_BUILD_BUG_ON(offsetof(ArchCPU, parent_obj) != 0);
@@ -357,7 +391,7 @@ static inline CPUTLB *env_tlb(CPUArchState *env) {
 }
 
 /* f[] is indexed directly, without upstream's mmuidx_to_fast_index()
-   inversion; libtcg's tlb_mask_table_ofs() does the same (tlb-update.md). */
+   inversion; libtcg's tlb_mask_table_ofs() does the same. */
 static inline CPUTLBDescFast *cpu_tlb_fast(CPUState *cpu, int mmu_idx) {
     return &cpu->neg.tlb.f[mmu_idx];
 }

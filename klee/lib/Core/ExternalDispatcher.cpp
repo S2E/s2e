@@ -50,7 +50,7 @@ void *ExternalDispatcher::resolveSymbol(const std::string &name) {
     return addr;
 }
 
-bool ExternalDispatcher::call(external_fcn_t targetFunction, const Arguments &args, uint64_t *result,
+bool ExternalDispatcher::call(external_fcn_t targetFunction, const Arguments &args, result_t *result,
                               std::stringstream &err) {
 
     switch (args.size()) {

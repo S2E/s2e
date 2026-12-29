@@ -189,6 +189,25 @@ BitfieldSimplifier::ExprBitsInfo BitfieldSimplifier::doSimplifyBits(const ref<Ex
 
             break;
 
+        case Expr::Add: {
+            const APInt &zero0 = bits[0].knownZeroBits, &one0 = bits[0].knownOneBits;
+            const APInt &zero1 = bits[1].knownZeroBits, &one1 = bits[1].knownOneBits;
+
+            // The unknown bits are all zero in the smallest sum and all one in the largest sum
+            APInt minSum = one0 + one1;
+            APInt maxSum = ~zero0 + ~zero1;
+
+            // A carry into a bit is always 1 if the smallest sum has it, and always 0 if the largest sum
+            // does not have it
+            APInt carryOne = minSum ^ one0 ^ one1;
+            APInt carryZero = ~(maxSum ^ ~zero0 ^ ~zero1);
+
+            // A bit of the result is known if the carry into it and the same bit of both kids are known
+            APInt known = (zero0 | one0) & (zero1 | one1) & (carryZero | carryOne);
+            rbits.knownOneBits = minSum & known;
+            rbits.knownZeroBits = ~minSum & known;
+        } break;
+
         case Expr::Not:
             rbits.knownOneBits = bits[0].knownZeroBits;
             rbits.knownZeroBits = bits[0].knownOneBits;

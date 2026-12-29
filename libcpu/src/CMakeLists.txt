@@ -1,11 +1,25 @@
 # Copyright 2016 - Cyberhaven
 # This work is licensed under the terms of the GNU LGPL, version 2.1 or later.
 
+# The x86 helpers. In builds with symbolic execution, KLEE also needs them as
+# bitcode.
+set(TARGET_HELPERS
+    s2e/x86-helpers.c
+    target-i386/tcg/access.c target-i386/tcg/bpt_helper.c target-i386/tcg/cc_helper.c
+    target-i386/tcg/excp_helper.c target-i386/tcg/fpu_helper.c target-i386/tcg/int_helper.c
+    target-i386/tcg/mem_helper.c target-i386/tcg/misc_helper.c target-i386/tcg/mpx_helper.c
+    target-i386/tcg/seg_helper.c
+    target-i386/tcg/system/bpt_helper.c target-i386/tcg/system/misc_helper.c
+    target-i386/tcg/system/seg_helper.c target-i386/tcg/system/smm_helper.c
+    target-i386/tcg/system/svm_helper.c
+)
+
 add_library(
     cpu cpus.c exec.c exec-bp.c exec-memdbg.c exec-ram.c ioport.c memory.c timer.c
     accel/cpu-exec.c accel/cpu-exec-common.c accel/cputlb.c accel/tb-maint.c accel/translate-all.c accel/translator.c accel/watchpoint.c
     s2e/cpu-x86-exec.c s2e/tcg-init.c s2e/translate-events.c
-    target-i386/cpuid.c target-i386/excp_helper.c target-i386/helper.c target-i386/op_helper.c target-i386/tcg-cpu.c target-i386/translate.c disas.c
+    target-i386/cpu.c target-i386/helper.c target-i386/tcg-cpu.c target-i386/tcg/translate.c
+    target-i386/tcg/system/excp_helper.c ${TARGET_HELPERS} disas.c
 )
 
 
@@ -56,13 +70,34 @@ separate_arguments(BC_INC_DIRS)
 set(BC_OPT_FLAGS -Oz -mllvm -inline-threshold=50)
 set(BC_FLAGS ${CARGS_LIST} -Wno-unused-function ${BC_OPT_FLAGS} -DSYMBEX_LLVM_LIB -march=x86-64 -emit-llvm ${BC_INC_DIRS} -fno-slp-vectorize -fno-tree-vectorize)
 
+# The AES and carry-less multiplication helpers pass pointers to local variables
+# to libutils functions. Native code cannot access the variables of code that
+# runs in KLEE, so the bitcode library contains these functions too.
+get_filename_component(LIBUTILS_SRC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../libutils/src/utils ABSOLUTE)
+set(BC_SOURCES ${LIBUTILS_SRC_DIR}/aes.c ${LIBUTILS_SRC_DIR}/clmul.c)
+foreach(src ${TARGET_HELPERS} accel/cputlb.c)
+    list(APPEND BC_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/${src})
+endforeach()
+
+foreach(src ${BC_SOURCES})
+    file(RELATIVE_PATH name ${CMAKE_CURRENT_SOURCE_DIR} ${src})
+    string(REPLACE "../" "" name ${name})
+    string(REPLACE "/" "-" name ${name})
+    set(bc ${CMAKE_CURRENT_BINARY_DIR}/bc-${name}.bc)
+    add_custom_command(
+        OUTPUT ${bc}
+        COMMAND clang-19 ${src} -c ${BC_FLAGS} -MD -MF ${bc}.d -MT ${bc} -o ${bc}
+        DEPENDS ${src} ${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt
+        DEPFILE ${bc}.d
+    )
+    list(APPEND HELPERS_BC ${bc})
+endforeach()
+
 add_custom_target(
     op_helper_bc ALL
-    clang-19 ${CMAKE_CURRENT_SOURCE_DIR}/target-i386/op_helper.c -c ${BC_FLAGS} -o ${CMAKE_CURRENT_BINARY_DIR}/op_helper-org.bc
-    COMMAND clang-19 ${CMAKE_CURRENT_SOURCE_DIR}/accel/cputlb.c -c ${BC_FLAGS} -o ${CMAKE_CURRENT_BINARY_DIR}/cputlb.bc
-    COMMAND llvm-link-19 ${CMAKE_CURRENT_BINARY_DIR}/op_helper-org.bc ${CMAKE_CURRENT_BINARY_DIR}/cputlb.bc ${LIBTCG_DIR}/src/softfloat.bc ${LIBTCG_DIR}/src/tcg-runtime.bc ${LIBTCG_DIR}/src/tcg-runtime-gvec.bc -o ${CMAKE_CURRENT_BINARY_DIR}/op_helper.bc
+    COMMAND llvm-link-19 ${HELPERS_BC} ${LIBTCG_DIR}/src/softfloat.bc ${LIBTCG_DIR}/src/tcg-runtime.bc ${LIBTCG_DIR}/src/tcg-runtime-gvec.bc -o ${CMAKE_CURRENT_BINARY_DIR}/op_helper.bc
     COMMAND ${CMAKE_COMMAND} -DLLVM_DIS=llvm-dis-19 -DBITCODE=${CMAKE_CURRENT_BINARY_DIR}/op_helper.bc -P ${CMAKE_CURRENT_SOURCE_DIR}/check-no-inline-asm.cmake
-    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/target-i386/op_helper.c ${CMAKE_CURRENT_SOURCE_DIR}/accel/cputlb.c
+    DEPENDS ${HELPERS_BC}
 )
 
 endif (WITH_SYMBEX)

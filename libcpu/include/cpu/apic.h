@@ -54,8 +54,7 @@ bool is_x2apic_mode(APICCommonState *s);
 /* pc.c */
 APICCommonState *cpu_get_current_apic(void);
 
-/* S2E: the QEMU 1.0 code in target-i386/helper.c defines and calls cpu_is_bsp(). */
-int cpu_is_bsp(CPUX86State *env);
+bool cpu_is_bsp(X86CPU *cpu);
 
 #ifdef __cplusplus
 }

@@ -58,6 +58,12 @@ void se_tr_tb_start(SEDisasContext *se, target_ulong pc) {
 }
 
 void se_tr_insn_start(SEDisasContext *se, target_ulong pc) {
+    se->saved_tb_type = se->tb->se_tb_type;
+    se->saved_call_eip = se->tb->se_tb_call_eip;
+    se->saved_last_pc = se->tb->pcOfLastInstr;
+    se->saved_ins_pc = se->ins_pc;
+    se->saved_done_instr_end = se->done_instr_end;
+
     se->ins_pc = pc;
     se->done_instr_end = false;
     se->done_block_end = false;
@@ -70,14 +76,16 @@ void se_tr_insn_start(SEDisasContext *se, target_ulong pc) {
     se->tb->pcOfLastInstr = pc;
 }
 
-void se_tr_insn_checkpoint(SEDisasContext *se) {
-    se->saved_tb_type = se->tb->se_tb_type;
-    se->saved_call_eip = se->tb->se_tb_call_eip;
+void se_tr_insn_undo(SEDisasContext *se) {
+    se->tb->se_tb_type = se->saved_tb_type;
+    se->tb->se_tb_call_eip = se->saved_call_eip;
 }
 
 void se_tr_insn_rewind(SEDisasContext *se) {
-    se->tb->se_tb_type = se->saved_tb_type;
-    se->tb->se_tb_call_eip = se->saved_call_eip;
+    se_tr_insn_undo(se);
+    se->tb->pcOfLastInstr = se->saved_last_pc;
+    se->ins_pc = se->saved_ins_pc;
+    se->done_instr_end = se->saved_done_instr_end;
 }
 
 /// The helpers that the instrumentation of the S2E events calls. These calls are

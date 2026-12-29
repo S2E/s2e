@@ -20,8 +20,6 @@
 /* S2E: the include block is replaced, see accel-deps.h. */
 #include "s2e/accel-deps.h"
 
-bool tcg_allowed;
-
 bool tcg_cflags_has(CPUState *cpu, uint32_t flags) {
     return cpu->tcg_cflags & flags;
 }

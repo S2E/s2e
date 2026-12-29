@@ -1,0 +1,5 @@
+test:
+    description: "Checks that an iret instruction can load a symbolic stack pointer"
+
+    targets:
+        - linux64-basic28-iret

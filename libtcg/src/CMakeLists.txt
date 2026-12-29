@@ -33,6 +33,11 @@ endif (WITH_SYMBEX)
 
 add_library(tcg ${TCG_SOURCES})
 
+# clang applies QEMU_FLATTEN only to direct calls, while gcc inlines the whole
+# call tree. Without this limit, the paths of softfloat that do not use the host
+# FPU are about twice as slow.
+set_source_files_properties(fpu/softfloat.c PROPERTIES COMPILE_OPTIONS "-mllvm;-inline-threshold=1000")
+
 set (COMMON_FLAGS "-Wall -fPIC -Werror -Wno-zero-length-array -Wno-mismatched-tags -Wno-initializer-overrides")
 set (COMMON_FLAGS "${COMMON_FLAGS} -DCOMPILING_PER_TARGET -DCONFIG_SOFTMMU -DCPU_TEMP_BUF_NLONGS=128 -DTARGET_BIG_ENDIAN=0")
 
@@ -75,10 +80,11 @@ endforeach()
 separate_arguments(BC_INC_DIRS)
 
 # Optimized for size, as the rest of the bitcode library (see BC_OPT_FLAGS in
-# libcpu/src/CMakeLists.txt).
+# libcpu/src/CMakeLists.txt). __OPTIMIZE_SIZE__ is undefined because fpclassify()
+# would otherwise call a libm function, while KLEE can run the builtin version.
 add_custom_target(
     softfloat_bc ALL
-    clang-19 ${CMAKE_CURRENT_SOURCE_DIR}/fpu/softfloat.c -c ${CARGS_LIST} -I${LIBTCG_INCLUDE_DIR} ${BC_INC_DIRS} -Wno-unused-function -Oz -mllvm -inline-threshold=50 -DSYMBEX_LLVM_LIB -march=x86-64 -emit-llvm -o ${CMAKE_CURRENT_BINARY_DIR}/softfloat.bc ${BC_INC_DIRS} -fno-slp-vectorize -fno-tree-vectorize
+    clang-19 ${CMAKE_CURRENT_SOURCE_DIR}/fpu/softfloat.c -c ${CARGS_LIST} -I${LIBTCG_INCLUDE_DIR} ${BC_INC_DIRS} -Wno-unused-function -Oz -U__OPTIMIZE_SIZE__ -mllvm -inline-threshold=50 -DSYMBEX_LLVM_LIB -march=x86-64 -emit-llvm -o ${CMAKE_CURRENT_BINARY_DIR}/softfloat.bc ${BC_INC_DIRS} -fno-slp-vectorize -fno-tree-vectorize
     DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/fpu/softfloat.c
 )
 

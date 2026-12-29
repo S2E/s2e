@@ -23,6 +23,8 @@
 #include "llvm/ADT/Twine.h"
 #include "llvm/IR/Module.h"
 
+#include <bit>
+#include <cmath>
 #include <errno.h>
 
 using namespace llvm;
@@ -39,6 +41,20 @@ struct HandlerInfo {
 HandlerInfo handlerInfo[] = {
 #define add(name, handler, ret) {name, &SpecialFunctionHandler::handler, false, ret, false}
 #define addDNR(name, handler)   {name, &SpecialFunctionHandler::handler, true, false, false}
+    // IntrinsicCleanerPass lowers the LLVM intrinsics to calls to these
+    // functions. The native versions cannot access the memory objects of the
+    // execution state, such as the local variables of the interpreted code.
+    add("memcpy", handleMemMove, true),
+    add("memmove", handleMemMove, true),
+    add("memset", handleMemSet, true),
+
+    // The external dispatcher passes all arguments as integers, so it cannot call
+    // functions that take floating-point arguments.
+    add("sqrtf", handleSqrtf, true),
+    add("sqrt", handleSqrt, true),
+    add("sin", handleSin, true),
+    add("cos", handleCos, true),
+    add("tan", handleTan, true),
 #undef addDNR
 #undef add
 };
@@ -117,4 +133,68 @@ bool SpecialFunctionHandler::handle(ExecutionState &state, Function *f, KInstruc
     }
 
     return false;
+}
+
+void SpecialFunctionHandler::handleMemMove(ExecutionState &state, KInstruction *target,
+                                           std::vector<ref<Expr>> &arguments) {
+    assert(arguments.size() == 3);
+    auto dst = executor.concretizeArgument(state, arguments[0]);
+    auto src = executor.concretizeArgument(state, arguments[1]);
+    auto size = executor.concretizeArgument(state, arguments[2]);
+
+    // Read everything first, because the regions of memmove may overlap.
+    std::vector<ref<Expr>> data;
+    data.reserve(size);
+    for (uint64_t i = 0; i < size; ++i) {
+        data.push_back(state.executeMemoryRead(src + i, 1));
+    }
+
+    for (uint64_t i = 0; i < size; ++i) {
+        state.executeMemoryWrite(dst + i, data[i]);
+    }
+
+    state.llvm.bindLocal(target, ConstantExpr::create(dst, arguments[0]->getWidth()));
+}
+
+void SpecialFunctionHandler::handleMemSet(ExecutionState &state, KInstruction *target,
+                                          std::vector<ref<Expr>> &arguments) {
+    assert(arguments.size() == 3);
+    auto dst = executor.concretizeArgument(state, arguments[0]);
+    auto value = ExtractExpr::create(arguments[1], 0, Expr::Int8);
+    auto size = executor.concretizeArgument(state, arguments[2]);
+
+    for (uint64_t i = 0; i < size; ++i) {
+        state.executeMemoryWrite(dst + i, value);
+    }
+
+    state.llvm.bindLocal(target, ConstantExpr::create(dst, arguments[0]->getWidth()));
+}
+
+void SpecialFunctionHandler::handleSqrtf(ExecutionState &state, KInstruction *target,
+                                         std::vector<ref<Expr>> &arguments) {
+    auto value = std::bit_cast<float>((uint32_t) executor.concretizeArgument(state, arguments[0]));
+    state.llvm.bindLocal(target, ConstantExpr::create(std::bit_cast<uint32_t>(sqrtf(value)), Expr::Int32));
+}
+
+void SpecialFunctionHandler::callMathFunction(double (*function)(double), ExecutionState &state, KInstruction *target,
+                                              const std::vector<ref<Expr>> &arguments) {
+    auto value = std::bit_cast<double>(executor.concretizeArgument(state, arguments[0]));
+    state.llvm.bindLocal(target, ConstantExpr::create(std::bit_cast<uint64_t>(function(value)), Expr::Int64));
+}
+
+void SpecialFunctionHandler::handleSqrt(ExecutionState &state, KInstruction *target,
+                                        std::vector<ref<Expr>> &arguments) {
+    callMathFunction(sqrt, state, target, arguments);
+}
+
+void SpecialFunctionHandler::handleSin(ExecutionState &state, KInstruction *target, std::vector<ref<Expr>> &arguments) {
+    callMathFunction(sin, state, target, arguments);
+}
+
+void SpecialFunctionHandler::handleCos(ExecutionState &state, KInstruction *target, std::vector<ref<Expr>> &arguments) {
+    callMathFunction(cos, state, target, arguments);
+}
+
+void SpecialFunctionHandler::handleTan(ExecutionState &state, KInstruction *target, std::vector<ref<Expr>> &arguments) {
+    callMathFunction(tan, state, target, arguments);
 }

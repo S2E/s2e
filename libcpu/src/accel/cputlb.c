@@ -1560,6 +1560,22 @@ static bool mmu_lookup1(CPUState *cpu, MMULookupPageData *data, MemOp memop, int
     return maybe_resized;
 }
 
+#ifdef SYMBEX_LLVM_LIB
+/*
+ * S2E: the bitcode version of probe_access(). It checks the access and raises
+ * the guest exception if the access faults, but it never returns a host
+ * address. In KLEE, guest memory must be accessed through the softmmu
+ * functions, which handle symbolic data and call the plugins. A null result
+ * makes the callers use these functions, which also check the watchpoints.
+ */
+void *probe_access(CPUArchState *env, vaddr addr, int size, MMUAccessType access_type, int mmu_idx, uintptr_t retaddr) {
+    MMULookupPageData data = {.addr = addr, .size = size};
+
+    mmu_lookup1(env_cpu(env), &data, 0, mmu_idx, access_type, retaddr);
+    return NULL;
+}
+#endif
+
 /**
  * mmu_watch_or_dirty
  * @cpu: generic cpu state

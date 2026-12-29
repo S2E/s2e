@@ -44,6 +44,7 @@
 #include "cpu.h"
 
 #include <cpu/se_libcpu.h>
+#include <tcg/tb-s2e.h>
 
 /// The S2E part of the decoder's context. The decoder zero-initializes it,
 /// then calls se_tr_init().
@@ -74,10 +75,13 @@ typedef struct SEDisasContext {
     /// Set when the TB raises #UD. se_tr_tb_complete() then sets TB_EXCP.
     bool invalid_opcode;
 
-    /// The TB type and call target before the current instruction, which
-    /// se_tr_insn_rewind() restores.
+    /// The state before the current instruction, which se_tr_insn_start() saves.
+    /// se_tr_insn_undo() and se_tr_insn_rewind() restore it.
     enum ETranslationBlockType saved_tb_type;
     uint64_t saved_call_eip;
+    uint64_t saved_last_pc;
+    target_ulong saved_ins_pc;
+    bool saved_done_instr_end;
 } SEDisasContext;
 
 /// Generates the write of pc - cs_base to eip, then calls
@@ -99,17 +103,20 @@ void se_tr_init(SEDisasContext *se, void *context, TranslationBlock *tb);
 /// block start event. The decoder calls it before the first instruction.
 void se_tr_tb_start(SEDisasContext *se, target_ulong pc);
 
-/// Sends the instruction start event. The decoder calls it before it emits
-/// the insn_start op of the instruction, so that the instrumentation comes
-/// before the op.
+/// Saves the state of the previous instruction, then sends the instruction
+/// start event. The decoder calls it before it emits the insn_start
+/// op of the instruction, so that the instrumentation comes before the op.
 void se_tr_insn_start(SEDisasContext *se, target_ulong pc);
 
-/// Saves the TB type and call target, which the decoder may change while it
-/// reads the instruction. The decoder calls it before decoding.
-void se_tr_insn_checkpoint(SEDisasContext *se);
+/// Restores the TB type and call target, which the decoder may change while it
+/// reads the instruction. The decoder calls it when it removes the ops of the
+/// current instruction and emits other ops for the same instruction.
+void se_tr_insn_undo(SEDisasContext *se);
 
-/// Restores the TB type and call target that se_tr_insn_checkpoint() saved.
-/// The decoder calls it when it abandons the ops of the instruction.
+/// Makes the previous instruction the last one of the TB again. The decoder calls
+/// it when it removes the ops of the current instruction to end the TB before
+/// it. The instruction start event of the abandoned instruction has already
+/// been sent.
 void se_tr_insn_rewind(SEDisasContext *se);
 
 /// Sends the register access event, then, if the instruction does not end

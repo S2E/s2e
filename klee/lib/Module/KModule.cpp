@@ -797,6 +797,7 @@ klee::ref<klee::ConstantExpr> KModule::evalConstantExpr(const GlobalAddresses &g
         case Instruction::Select:
             return op1->isTrue() ? op2 : op3;
 
+        case Instruction::FNeg:
         case Instruction::FAdd:
         case Instruction::FSub:
         case Instruction::FMul:

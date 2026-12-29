@@ -34,6 +34,30 @@ TEST(ExprTest, BasicConstruction) {
               SubExpr::create(ConstantExpr::alloc(10, 32), ConstantExpr::alloc(10, 32)));
 }
 
+/// Builds an expression in which each level uses the previous one twice.
+static ref<Expr> getSharedChain(const ArrayPtr &array, unsigned depth, uint64_t last) {
+    ref<Expr> e = ReadExpr::createTempRead(array, Expr::Int32);
+    for (unsigned i = 0; i < depth; ++i) {
+        ref<Expr> rotated = OrExpr::alloc(ShlExpr::alloc(e, ConstantExpr::create(7, Expr::Int32)),
+                                          LShrExpr::alloc(e, ConstantExpr::create(25, Expr::Int32)));
+        e = AddExpr::alloc(rotated, ConstantExpr::create(i == depth - 1 ? last : i, Expr::Int32));
+    }
+    return e;
+}
+
+/// This does not finish if the comparison visits shared nodes more than once.
+TEST(ExprTest, CompareSharedNodes) {
+    auto array = Array::create("arr", 4);
+    auto a = getSharedChain(array, 200, 1);
+    auto b = getSharedChain(array, 200, 1);
+    auto c = getSharedChain(array, 200, 2);
+    EXPECT_NE(a.get(), b.get());
+    EXPECT_EQ(a->compare(*b), 0);
+    EXPECT_EQ(b->compare(*a), 0);
+    EXPECT_NE(a->compare(*c), 0);
+    EXPECT_EQ(a->compare(*c), -c->compare(*a));
+}
+
 /// \brief create an array read expressions for the given variable names
 static std::vector<ref<Expr>> GenerateLoads(const std::vector<std::string> &varNames, Expr::Width width = Expr::Int8) {
     std::vector<ref<Expr>> ret;
@@ -45,6 +69,39 @@ static std::vector<ref<Expr>> GenerateLoads(const std::vector<std::string> &varN
     }
 
     return ret;
+}
+
+/// The halves of a 128-bit value must not depend on each other.
+TEST(ExprTest, OrOfHalvesIsConcat) {
+    auto loads = GenerateLoads({"low", "high"}, Expr::Int64);
+    auto low = loads[0], high = loads[1];
+    auto cst = ConstantExpr::create(0x1122334455667788, Expr::Int64);
+    auto combine = [](const ref<Expr> &h, const ref<Expr> &l, unsigned shift) {
+        return OrExpr::create(
+            ShlExpr::create(ZExtExpr::create(h, Expr::Int128), ConstantExpr::create(shift, Expr::Int128)),
+            ZExtExpr::create(l, Expr::Int128));
+    };
+    auto check = [&](const ref<Expr> &h, const ref<Expr> &l) {
+        auto e = combine(h, l, 64);
+        EXPECT_EQ(ExtractExpr::create(e, 0, Expr::Int64), l);
+        EXPECT_EQ(ExtractExpr::create(e, 64, Expr::Int64), h);
+        EXPECT_EQ(ExtractExpr::create(e, 96, Expr::Int32), ExtractExpr::create(h, 32, Expr::Int32));
+    };
+    check(high, low);
+    check(cst, low);
+    check(high, cst);
+
+    // There is a gap between the values
+    auto low8 = ExtractExpr::create(low, 0, Expr::Int8);
+    auto gap = combine(high, low8, 64);
+    EXPECT_EQ(ExtractExpr::create(gap, 0, Expr::Int64), ZExtExpr::create(low8, Expr::Int64));
+    EXPECT_EQ(ExtractExpr::create(gap, 64, Expr::Int64), high);
+
+    // The shift drops the upper half of the value
+    EXPECT_EQ(ExtractExpr::create(combine(high, low, 96), 96, Expr::Int32), ExtractExpr::create(high, 0, Expr::Int32));
+
+    // The values overlap
+    EXPECT_TRUE(isa<OrExpr>(combine(high, low, 32)));
 }
 
 /// \brief Simulate an unaligned read from memory.

@@ -137,6 +137,11 @@ public:
 
     virtual const llvm::Module *setModule(llvm::Module *module);
 
+    /// Concretizes an argument of the current call instruction. For a symbolic
+    /// argument, this forks a state that executes the call again with the other
+    /// values.
+    uint64_t concretizeArgument(ExecutionState &state, ref<Expr> argument);
+
     static void reexecuteCurrentInstructionInForkedState(ExecutionStatePtr state, const StatePair &sp);
     static void skipCurrentInstructionInForkedState(ExecutionStatePtr state, const StatePair &sp);
 
