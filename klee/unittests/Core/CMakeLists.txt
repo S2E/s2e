@@ -8,7 +8,8 @@ target_link_libraries(CoreTest PRIVATE kleeCore kleeModule kleaverSolver kleaver
 target_link_libraries(InterpreterTest PRIVATE kleeCore kleeModule kleaverSolver kleaverExpr kleeSupport kleeBasic ${LLVM_INTERPRETER_LIBS})
 
 # Compile C sources to LLVM bitcode and expose their paths to the test.
-find_program(CLANG_EXECUTABLE NAMES clang-19 clang REQUIRED)
+get_filename_component(COMPILER_DIR ${CMAKE_CXX_COMPILER} DIRECTORY)
+find_program(CLANG_EXECUTABLE NAMES clang-19 clang HINTS ${COMPILER_DIR} REQUIRED)
 
 function(add_bitcode_fixture src)
     add_custom_command(
@@ -37,7 +38,9 @@ add_bitcode_fixture(noalias -O2 -ffp-contract=off)
 
 # The optimizer would remove the local variables and the copies.
 add_bitcode_fixture(memfuncs -O0)
-add_bitcode_fixture(mathfuncs -O0)
+# On macOS, clang replaces the calls to the math library with intrinsics, unless
+# these functions may set errno.
+add_bitcode_fixture(mathfuncs -O0 -fmath-errno)
 
 target_compile_definitions(InterpreterTest PRIVATE
     ADD_BC_PATH="${CMAKE_CURRENT_BINARY_DIR}/add.bc"
