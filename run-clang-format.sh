@@ -30,7 +30,12 @@
 
 set -e
 
-CLANG_FORMAT=${CLANG_FORMAT:-clang-format-19}
+if [ "$(uname)" = "Darwin" ]; then
+    # Homebrew does not add versioned LLVM packages to the PATH
+    CLANG_FORMAT=${CLANG_FORMAT:-$(brew --prefix)/opt/llvm@19/bin/clang-format}
+else
+    CLANG_FORMAT=${CLANG_FORMAT:-clang-format-19}
+fi
 
 if [ -z "${CLANG_FORMAT}" ]; then
     echo "Usage: CLANG_FORMAT=/path/to/clang-format ${0}"
@@ -43,7 +48,7 @@ FILE_EXTS=".c .h .cpp .hpp .cc .hh .cxx .c.inc"
 
 for EXT in ${FILE_EXTS}; do
     echo "Applying clang-format to ${EXT} files..."
-    find -type f -name "*${EXT}"                    \
+    find . -type f -name "*${EXT}"                  \
         -not -path "./guest/windows/*"              \
         -not -path "./lua/*"                        \
         -not -path "./scripts/*"                    \
