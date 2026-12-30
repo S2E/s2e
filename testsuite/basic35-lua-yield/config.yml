@@ -1,0 +1,9 @@
+test:
+    description: "Checks that a Lua script can yield a state many times"
+
+    targets:
+        - linux32-basic35-lua-yield
+        - linux64-basic35-lua-yield
+
+    build-options:
+        post-project-generation-script: fix-config.sh

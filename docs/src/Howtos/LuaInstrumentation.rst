@@ -220,6 +220,10 @@ An execution state object is a wrapper around the ``S2EExecutionState`` class. I
 **kill(status, message)**
     Kills the current state with the given status code (an integer) and message.
 
+**yield()**
+    Stops running the current state so that S2E can run another one. S2E resumes the state later. The Lua function
+    does not continue after this call.
+
 **getPluginProperty(plugin_name, property_name)**
     Retrieves a property from the given plugin and returns it as a string.
 

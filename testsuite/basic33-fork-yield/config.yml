@@ -1,0 +1,9 @@
+test:
+    description: "Checks that both paths of a fork finish the current instruction when a plugin yields during the fork"
+
+    targets:
+        - linux32-basic33-fork-yield
+        - linux64-basic33-fork-yield
+
+    build-options:
+        post-project-generation-script: fix-config.sh

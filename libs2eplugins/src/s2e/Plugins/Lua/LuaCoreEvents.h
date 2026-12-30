@@ -24,6 +24,7 @@
 #define S2E_PLUGINS_LuaCoreEvents_H
 
 #include <string>
+#include <vector>
 
 #include <s2e/CorePlugin.h>
 #include <s2e/Plugin.h>
@@ -45,6 +46,7 @@ public:
 private:
     std::string m_onStateKill;
     std::string m_onTimer;
+    std::string m_onStateFork;
     std::string m_onStateForkDecide;
 
     void registerCoreSignals(const std::string &cfgname);
@@ -52,6 +54,8 @@ private:
 
     void onTimer();
     void onStateKill(S2EExecutionState *state);
+    void onStateFork(S2EExecutionState *state, const std::vector<S2EExecutionState *> &newStates,
+                     const std::vector<klee::ref<klee::Expr>> &newConditions);
     void onStateForkDecide(S2EExecutionState *state, const klee::ref<klee::Expr> &condition, bool &allowForking);
 };
 

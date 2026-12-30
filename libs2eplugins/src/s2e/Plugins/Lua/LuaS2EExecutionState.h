@@ -58,6 +58,7 @@ public:
     int getPointerSize(lua_State *L);
     int createSymbolicValue(lua_State *L);
     int kill(lua_State *L);
+    int yield(lua_State *L);
     int setPluginProperty(lua_State *L);
     int getPluginProperty(lua_State *L);
     int debug(lua_State *L);
