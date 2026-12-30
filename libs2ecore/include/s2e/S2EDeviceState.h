@@ -27,7 +27,6 @@
 
 #include <llvm/ADT/SmallVector.h>
 #include <map>
-#include <set>
 #include <stdint.h>
 #include <vector>
 
@@ -45,10 +44,6 @@ private:
 
     /* Give 64GB of KLEE address space for each block device */
     static const uint64_t BLOCK_DEV_AS;
-
-    static std::vector<void *> s_devices;
-    static std::set<std::string> s_customDevices;
-    static bool s_devicesInited;
 
     std::vector<uint8_t> m_stateBuffer;
 
