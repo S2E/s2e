@@ -96,7 +96,6 @@ void libcpu_clock_notify(CPUClock *clock);
 int64_t libcpu_get_next_timer_delay_ns(void);
 void init_clocks(void);
 
-int64_t cpu_get_ticks(void);
 void cpu_enable_ticks(void);
 void cpu_disable_ticks(void);
 
@@ -106,6 +105,16 @@ struct CPUX86State;
 /// vCPU. It can be null.
 uint64_t cpu_get_tsc(struct CPUX86State *env);
 void cpu_set_tsc(uint64_t tsc);
+
+/// The TSC frequency when the KVM client does not set one: one tick per nanosecond.
+#define DEFAULT_TSC_KHZ 1000000
+
+/// Returns the frequency of the guest TSC in kHz.
+int64_t cpu_get_tsc_khz(void);
+
+/// Changes the frequency of the guest TSC, which continues from its current value.
+/// @param tsc_khz the new frequency, or 0 for the default one
+void cpu_set_tsc_khz(int64_t tsc_khz);
 
 static inline CPUTimer *libcpu_new_timer_ms(CPUClock *clock, CPUTimerCB *cb, void *opaque) {
     return libcpu_new_timer(clock, SCALE_MS, cb, opaque);
@@ -142,25 +151,6 @@ static inline int64_t get_clock(void) {
 }
 
 int64_t cpu_get_clock(void);
-
-/*******************************************/
-/* host CPU ticks (if available) */
-
-static inline int64_t cpu_get_real_ticks(void) {
-#if defined(__x86_64__) || defined(__i386__)
-    uint32_t low, high;
-    int64_t val;
-    asm volatile("rdtsc" : "=a"(low), "=d"(high));
-    val = high;
-    val <<= 32;
-    val |= low;
-    return val;
-#else
-    /* The host CPU doesn't have an easily accessible cycle counter.
-       Just return a monotonically increasing value. */
-    return get_clock();
-#endif
-}
 
 #ifdef __cplusplus
 }

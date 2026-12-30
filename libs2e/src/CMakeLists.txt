@@ -94,7 +94,7 @@ if(NOT APPLE)
     set(LIBS ${LIBS} bsd dl)
 endif()
 
-target_link_libraries(tests2e PUBLIC ${LIBUTILS_LIBRARY_DIR}/libutils.a pthread glib-2.0)
+target_link_libraries(tests2e PUBLIC ${LIBCPU_LIBRARY_DIR}/libcpu.a ${LIBUTILS_LIBRARY_DIR}/libutils.a pthread glib-2.0)
 target_link_libraries(s2e ${LIBS})
 
 

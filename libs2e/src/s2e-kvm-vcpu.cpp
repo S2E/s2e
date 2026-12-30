@@ -1077,6 +1077,21 @@ int VCPU::sys_ioctl(int fd, int request, uint64_t arg1) {
             ret = 0;
         } break;
 
+        // Snapshots contain the frequency of the TSC. The KVM client restores it, so
+        // that the guest clock runs at the same rate on any host.
+        case KVM_GET_TSC_KHZ: {
+            ret = cpu_get_tsc_khz();
+        } break;
+
+        case KVM_SET_TSC_KHZ: {
+            if (arg1 > INT32_MAX) {
+                errno = EINVAL;
+                break;
+            }
+            cpu_set_tsc_khz(arg1);
+            ret = 0;
+        } break;
+
         case KVM_GET_STATS_FD: {
             libcpu_log_mask(CPU_LOG_KVM, "Not implemented KVM_GET_STATS_FD\n");
             ret = open("/dev/null", O_RDWR);

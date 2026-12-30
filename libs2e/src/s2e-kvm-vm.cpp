@@ -214,7 +214,7 @@ int VM::setIdentityMapAddress(uint64_t *addr) {
     return 0;
 }
 
-/// Stops the cpu loop and takes the cpu lock, because reading the ticks updates
+/// Stops the cpu loop and takes the cpu lock, because reading the clock updates
 /// the timer state of the cpu loop. A call made while the process exits may come
 /// from the cpu loop, which already holds the lock (see getDirtyLog()).
 ///

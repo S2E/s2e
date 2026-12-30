@@ -34,8 +34,6 @@ void cpu_synchronize_all_post_reset(void);
 void cpu_synchronize_all_post_init(void);
 
 typedef struct TimersState {
-    int64_t cpu_ticks_prev;
-    int64_t cpu_ticks_offset;
     int64_t cpu_clock_offset;
     int32_t cpu_ticks_enabled;
     int64_t dummy;
@@ -46,11 +44,8 @@ typedef struct TimersState {
     int64_t cpu_clock_prev;
     int64_t cpu_clock_prev_scaled;
 
-    /* The counterparts of cpu_clock_prev and cpu_clock_prev_scaled for cpu_get_ticks() */
-    int64_t cpu_ticks_prev_unscaled;
-    int64_t cpu_ticks_prev_scaled;
-
-    /* cpu_get_tsc() returns cpu_get_ticks() plus this value, see cpu_set_tsc() */
+    /* cpu_get_tsc() returns cpu_get_clock() at this frequency, plus the base, see cpu_set_tsc() */
+    int64_t cpu_tsc_khz;
     uint64_t cpu_tsc_base;
 } TimersState;
 
