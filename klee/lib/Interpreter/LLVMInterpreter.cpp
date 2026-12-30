@@ -1162,6 +1162,13 @@ void LLVMInterpreter::executeInstruction(ExecutionState &state, LLVMInterpreterS
             break;
         }
 
+        case Instruction::Freeze: {
+            // Undefined values already evaluate to a fixed value (zero).
+            ref<Expr> result = eval(ki, 0, llvmState).value;
+            llvmState.bindLocal(ki, result);
+            break;
+        }
+
             // Floating point instructions
 
         case Instruction::FNeg: {
@@ -1505,7 +1512,16 @@ void LLVMInterpreter::callExternalFunction(ExecutionState &state, LLVMInterprete
     ExternalDispatcher::Arguments cas;
 
     for (const auto &argument : arguments) {
-        cas.push_back(forkAndConcretize(state, argument)->getZExtValue());
+        // Clang splits a 128-bit integer into two 64-bit arguments on x86-64, but not on AArch64.
+        // Functions get it in two consecutive registers in both cases, low half first.
+        // TODO: AArch64 hosts other than Apple's require the first register to be even.
+        if (argument->getWidth() == 2 * Expr::Int64) {
+            cas.push_back(forkAndConcretize(state, ExtractExpr::create(argument, 0, Expr::Int64))->getZExtValue());
+            cas.push_back(
+                forkAndConcretize(state, ExtractExpr::create(argument, Expr::Int64, Expr::Int64))->getZExtValue());
+        } else {
+            cas.push_back(forkAndConcretize(state, argument)->getZExtValue());
+        }
     }
 
     if (!SuppressExternalWarnings) {
