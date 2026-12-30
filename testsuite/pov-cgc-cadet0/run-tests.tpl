@@ -24,7 +24,10 @@ def on_exit(s2e_last):
 
 def send_signal_to_children_on_exit(sig):
     # Make sure that s2e would get killed if the parent process crashes
-    # 1 = PR_SET_PDEATHSIG
+    # 1 = PR_SET_PDEATHSIG. macOS has no equivalent.
+    if sys.platform == 'darwin':
+        return
+
     libc.prctl(1, sig, 0, 0, 0)
 
 
