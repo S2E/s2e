@@ -152,8 +152,9 @@ public:
             sp = ce->isTrue() ? StatePair(&current, nullptr) : StatePair(nullptr, &current);
         } else {
             ++m_forkCount;
-            bool added = current.symbolic().addConstraint(condition);
-            assert(added);
+            if (!current.symbolic().addConstraint(condition)) {
+                abort();
+            }
             sp = StatePair(&current, nullptr);
         }
         onBeforeNotify(&current, sp);

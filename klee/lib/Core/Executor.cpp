@@ -233,7 +233,7 @@ void Executor::initializeGlobals(ExecutionState &state) {
             }
 
             auto mo = ObjectState::allocate(0, size, false);
-            state.bindObject(mo, false);
+            state.symbolic().addressSpace().bindObject(mo);
             m_globalObjects.insert(std::make_pair(&*i, mo->getKey()));
             m_globalAddresses.insert(std::make_pair(&*i, mo->getBaseExpr()));
 
@@ -256,7 +256,7 @@ void Executor::initializeGlobals(ExecutionState &state) {
             auto mo = ObjectState::allocate(0, size, false);
 
             assert(mo && "out of memory");
-            state.bindObject(mo, false);
+            state.symbolic().addressSpace().bindObject(mo);
             m_globalObjects.insert(std::make_pair(&*i, mo->getKey()));
             m_globalAddresses.insert(std::make_pair(&*i, mo->getBaseExpr()));
         }
@@ -591,7 +591,7 @@ void Executor::executeCall(ExecutionState &state, KInstruction *ki, Function *f,
 
             sf.varargs.push_back(mo->getKey());
 
-            state.bindObject(mo, true);
+            llvmState.bindAlloca(mo);
             unsigned offset = 0;
             for (unsigned i = funcArgs; i < callingArgs; i++) {
                 // FIXME: This is really specific to the architecture, not the pointer
@@ -1075,7 +1075,7 @@ void Executor::executeInstruction(ExecutionState &state, KInstruction *ki) {
                 size = MulExpr::create(size, count);
             }
             bool isLocal = i->getOpcode() == Instruction::Alloca;
-            state.executeAlloc(size, isLocal, ki);
+            llvmState.executeAlloc(size, isLocal, ki);
             break;
         }
 

@@ -24,6 +24,10 @@
 #include <iomanip>
 
 #include "klee/LLVMInterpreterState.h"
+
+#include "klee/Common.h"
+#include "klee/Memory.h"
+
 #include "llvm/IR/Instructions.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/raw_ostream.h"
@@ -134,6 +138,38 @@ void LLVMInterpreterState::bindLocal(KInstruction *target, ref<Expr> value) {
 
 void LLVMInterpreterState::bindArgument(KFunction *kf, unsigned index, ref<Expr> value) {
     getArgumentCell(kf, index).value = m_symbolic.simplifyExpr(value);
+}
+
+void LLVMInterpreterState::bindAlloca(const ObjectStatePtr &os) {
+    m_symbolic.addressSpace().bindObject(os);
+
+    // Its possible that multiple bindings of the same mo in the state
+    // will put multiple copies on this list, but it doesn't really
+    // matter because all we use this list for is to unbind the object
+    // on function return.
+    stack.back().allocas.push_back(os->getKey());
+}
+
+void LLVMInterpreterState::executeAlloc(ref<Expr> size, bool isLocal, KInstruction *target) {
+    size = m_symbolic.toUnique(size);
+    auto ce = dyn_cast<ConstantExpr>(size);
+    if (!ce) {
+        pabort("S2E should not cause allocs with symbolic size");
+    }
+
+    auto mo = ObjectState::allocate(0, ce->getZExtValue(), false);
+    if (!mo) {
+        bindLocal(target, ConstantExpr::alloc(0, Context::get().getPointerWidth()));
+        return;
+    }
+
+    if (isLocal) {
+        bindAlloca(mo);
+    } else {
+        m_symbolic.addressSpace().bindObject(mo);
+    }
+
+    bindLocal(target, mo->getBaseExpr());
 }
 
 bool LLVMInterpreterState::mergeable(const LLVMInterpreterState &b) const {

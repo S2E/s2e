@@ -10,33 +10,17 @@
 #ifndef KLEE_EXECUTIONSTATE_H
 #define KLEE_EXECUTIONSTATE_H
 
-#include "klee/Constraints.h"
-#include "klee/Expr.h"
-
-#include "klee/AddressSpace.h"
-#include "klee/Internal/Module/Cell.h"
-#include "klee/Internal/Module/KInstIterator.h"
-#include "klee/Internal/Module/KModule.h"
-
-#include "klee/BitfieldSimplifier.h"
-#include "klee/Solver.h"
-#include "klee/util/Assignment.h"
-#include "IAddressSpaceListener.h"
-
-#include "LLVMInterpreterState.h"
+#include "klee/IAddressSpaceListener.h"
+#include "klee/LLVMInterpreterState.h"
+#include "klee/SymbolicState.h"
 
 #include <boost/intrusive_ptr.hpp>
 
-#include <map>
-#include <set>
-#include <unordered_set>
+#include <atomic>
+#include <string>
 #include <vector>
 
 namespace klee {
-class Array;
-struct Cell;
-struct KInstruction;
-
 llvm::raw_ostream &operator<<(llvm::raw_ostream &os, const MemoryMap &mm);
 
 class ExecutionState;
@@ -86,19 +70,6 @@ public:
     virtual ExecutionStatePtr clone();
 
     virtual bool merge(const ExecutionState &b);
-
-    void bindObject(const ObjectStatePtr &os, bool isLocal);
-
-    /// Allocate and bind a new object in a particular state. NOTE: This
-    /// function may fork.
-    ///
-    /// \param isLocal Flag to indicate if the object should be
-    /// automatically deallocated on function return (this also makes it
-    /// illegal to free directly).
-    ///
-    /// \param target Value at which to bind the base address of the new
-    /// object.
-    void executeAlloc(ref<Expr> size, bool isLocal, KInstruction *target);
 
     friend void intrusive_ptr_add_ref(ExecutionState *ptr);
     friend void intrusive_ptr_release(ExecutionState *ptr);

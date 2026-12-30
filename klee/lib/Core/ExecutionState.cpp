@@ -257,32 +257,4 @@ bool ExecutionState::merge(const ExecutionState &b) {
     return true;
 }
 
-void ExecutionState::bindObject(const ObjectStatePtr &os, bool isLocal) {
-    m_symbolic.addressSpace().bindObject(os);
-
-    // Its possible that multiple bindings of the same mo in the state
-    // will put multiple copies on this list, but it doesn't really
-    // matter because all we use this list for is to unbind the object
-    // on function return.
-    if (isLocal) {
-        llvm.stack.back().allocas.push_back(os->getKey());
-    }
-}
-
-void ExecutionState::executeAlloc(ref<Expr> size, bool isLocal, KInstruction *target) {
-    size = m_symbolic.toUnique(size);
-    if (ConstantExpr *CE = dyn_cast<ConstantExpr>(size)) {
-        auto mo = ObjectState::allocate(0, CE->getZExtValue(), false);
-        if (!mo) {
-            llvm.bindLocal(target, ConstantExpr::alloc(0, Context::get().getPointerWidth()));
-        } else {
-            bindObject(mo, isLocal);
-            llvm.bindLocal(target, mo->getBaseExpr());
-        }
-    } else {
-        pabort("S2E should not cause allocs with symbolic size");
-        abort();
-    }
-}
-
 } // namespace klee

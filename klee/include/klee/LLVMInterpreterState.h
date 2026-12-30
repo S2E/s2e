@@ -91,6 +91,17 @@ public:
     void popFrame();
     void bindLocal(KInstruction *target, ref<Expr> value);
     void bindArgument(KFunction *kf, unsigned index, ref<Expr> value);
+
+    /// Adds an object to the address space until the current function returns.
+    void bindAlloca(const ObjectStatePtr &os);
+
+    /// Allocates an object.
+    ///
+    /// @param size the size in bytes, which must have only one possible value
+    /// @param isLocal whether the object is freed when the current function returns
+    /// @param target the instruction that receives the address of the object
+    void executeAlloc(ref<Expr> size, bool isLocal, KInstruction *target);
+
     bool mergeable(const LLVMInterpreterState &b) const;
     void merge(const LLVMInterpreterState &b, const ref<Expr> &inA);
 };
