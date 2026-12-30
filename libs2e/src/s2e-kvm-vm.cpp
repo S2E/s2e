@@ -21,6 +21,7 @@
 ///
 
 #include <memory.h>
+#include <vector>
 
 #include <cpu/cpus.h>
 #include <cpu/exec.h>
@@ -30,6 +31,7 @@
 #include <cpu/cpu-common.h>
 #include <cpu/i386/cpu.h>
 #include <cpu/ioport.h>
+#include <utils/osdep.h>
 
 #ifdef CONFIG_SYMBEX
 #include <cpu/se_libcpu.h>
@@ -184,23 +186,40 @@ int VM::registerFixedRegion(kvm_fixed_region *region) {
     return 0;
 }
 
+///
+/// \brief Returns the pages of a memory slot that were written since the last call
+///
+/// As in KVM, a bit of the log covers a page of the host. It may cover several guest
+/// pages, because the engine tracks dirty memory in guest pages on all hosts.
+///
 int VM::getDirtyLog(kvm_dirty_log *log) {
     m_cpu->request_exit_cpu_loop();
 
     const MemoryDesc *r = mem_desc_get_slot(log->slot);
+    const uint64_t guest_pages_per_bit = qemu_real_host_page_size() >> TARGET_PAGE_BITS;
+    const uint64_t guest_pages = r->kvm.memory_size >> TARGET_PAGE_BITS;
+    const uint64_t log_size = ((guest_pages + guest_pages_per_bit - 1) / guest_pages_per_bit + 7) / 8;
 
     if (m_kvm->exiting()) {
         // This may happen if we are called from an exit handler, e.g., if
         // plugin code called exit() from the cpu loop. We don't want
         // to deadlock in this case, so return conservatively all dirty.
-        memset(log->dirty_bitmap, 0xff, (r->kvm.memory_size >> TARGET_PAGE_BITS) / 8);
+        memset(log->dirty_bitmap, 0xff, log_size);
         return 0;
     }
 
     m_cpu->lock();
 
-    cpu_physical_memory_get_dirty_bitmap((uint8_t *) log->dirty_bitmap, r->ram_addr, r->kvm.memory_size,
-                                         VGA_DIRTY_FLAG);
+    std::vector<uint8_t> guest_log((guest_pages + 7) / 8);
+    cpu_physical_memory_get_dirty_bitmap(guest_log.data(), r->ram_addr, r->kvm.memory_size, VGA_DIRTY_FLAG);
+
+    auto host_log = (uint8_t *) log->dirty_bitmap;
+    for (uint64_t page = 0; page < guest_pages; ++page) {
+        if (guest_log[page / 8] & (1 << (page % 8))) {
+            uint64_t bit = page / guest_pages_per_bit;
+            host_log[bit / 8] |= 1 << (bit % 8);
+        }
+    }
 
     cpu_physical_memory_reset_dirty(r->ram_addr, r->ram_addr + r->kvm.memory_size - 1, VGA_DIRTY_FLAG);
 
