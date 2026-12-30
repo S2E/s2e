@@ -27,6 +27,7 @@
 #include <cpu/kvm.h>
 #include <cpu/memory.h>
 #include <cpu/tb.h>
+#include <errno.h>
 #include <inttypes.h>
 
 #include <cpu/exec.h>
@@ -45,7 +46,9 @@ namespace kvm {
 static void signal_ioeventfd(int fd) {
     uint64_t val = 1;
     ssize_t ret = write(fd, &val, sizeof(val));
-    if (ret != sizeof(val)) {
+    // The kvm client may use a pipe instead of an eventfd. If it is full, the
+    // client has not handled the previous events yet and will wake up anyway.
+    if (ret != sizeof(val) && !(ret < 0 && errno == EAGAIN)) {
         fprintf(stderr, "ioeventfd: write to fd %d failed\n", fd);
     }
 }
