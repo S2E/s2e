@@ -66,8 +66,8 @@ s2e::kvm::FileDescriptorManagerPtr g_fdm = std::make_shared<s2e::kvm::FileDescri
 #ifdef __APPLE__
 // dyld replaces the functions listed in the __interpose section, see the end of this
 // file. The replacements must have other names. dyld does not apply them to the calls
-// that this library makes, so unlike on Linux, calls to e.g. exit() or printf() from
-// S2E itself are not intercepted.
+// that this library makes, so unlike on Linux, calls to e.g. printf() from S2E itself
+// are not intercepted. See utils/exit-hook.h for exit().
 #define HOOK(name)           s2e_hook_##name
 #define ORIGINAL(type, name) reinterpret_cast<type>(::name)
 
@@ -195,6 +195,12 @@ void HOOK(exit)(int code) {
     }
     g_original_exit(code);
 }
+
+#ifdef __APPLE__
+void s2e_exit(int code) {
+    HOOK(exit)(code);
+}
+#endif
 
 #undef mmap
 
