@@ -1278,14 +1278,26 @@ S2EExecutor::StatePair S2EExecutor::fork(ExecutionState &current, const klee::re
     ExecutionStatePtr newState;
     auto ret = doFork(current, condition, keepConditionTrueInCurrentState, newState);
     onBeforeNotify(&current, ret);
-    notifyFork(current, condition, ret);
 
-    if (newState) {
-        m_stateManager.addState(newState);
-        StateSet addedStates = {newState};
-        auto s2eState = static_cast<S2EExecutionState *>(&current);
-        m_s2e->getCorePlugin()->onUpdateStates.emit(s2eState, addedStates, StateSet());
+    auto addNewState = [&]() {
+        if (newState) {
+            m_stateManager.addState(newState);
+            StateSet addedStates = {newState};
+            auto s2eState = static_cast<S2EExecutionState *>(&current);
+            m_s2e->getCorePlugin()->onUpdateStates.emit(s2eState, addedStates, StateSet());
+        }
+    };
+
+    try {
+        notifyFork(current, condition, ret);
+    } catch (CpuExitException &) {
+        // A plugin yielded or terminated the current state. The new state is
+        // complete and must still run.
+        addNewState();
+        throw;
     }
+
+    addNewState();
 
     return ret;
 }
