@@ -141,6 +141,13 @@ public:
     /// values.
     uint64_t concretizeArgument(ExecutionState &state, ref<Expr> argument);
 
+    /// Forks on the condition. The new state executes the current instruction again.
+    ///
+    /// If fork() throws an exception, the given state also executes the instruction
+    /// again when it continues, because the exception interrupted the instruction. The
+    /// caller must not have changed anything yet.
+    StatePair forkAndRestart(ExecutionState &state, const ref<Expr> &condition);
+
     static void reexecuteCurrentInstructionInForkedState(ExecutionStatePtr state, const StatePair &sp);
     static void skipCurrentInstructionInForkedState(ExecutionStatePtr state, const StatePair &sp);
 

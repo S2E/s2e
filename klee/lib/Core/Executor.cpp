@@ -616,6 +616,15 @@ void Executor::executeCall(ExecutionState &state, KInstruction *ki, Function *f,
     }
 }
 
+Executor::StatePair Executor::forkAndRestart(ExecutionState &state, const ref<Expr> &condition) {
+    try {
+        return fork(state, condition, false, reexecuteCurrentInstructionInForkedState);
+    } catch (...) {
+        state.llvm.pc = state.llvm.prevPC;
+        throw;
+    }
+}
+
 void Executor::reexecuteCurrentInstructionInForkedState(ExecutionStatePtr state, const StatePair &sp) {
     assert(sp.first == state);
     if (sp.second) {
@@ -715,7 +724,7 @@ void Executor::executeInstruction(ExecutionState &state, KInstruction *ki) {
 
             klee::ref<klee::Expr> concreteCond = state.concolics()->evaluate(cond);
             klee::ref<klee::Expr> condition = EqExpr::create(concreteCond, cond);
-            StatePair sp = fork(state, condition, false, reexecuteCurrentInstructionInForkedState);
+            forkAndRestart(state, condition);
 
             cond = concreteCond;
 
@@ -1486,7 +1495,7 @@ uint64_t Executor::concretizeArgument(ExecutionState &state, ref<Expr> argument)
     auto concreteArg = dyn_cast<ConstantExpr>(state.concolics()->evaluate(arg));
     assert(concreteArg && "Could not evaluate argument");
 
-    fork(state, EqExpr::create(concreteArg, arg), false, reexecuteCurrentInstructionInForkedState);
+    forkAndRestart(state, EqExpr::create(concreteArg, arg));
     return concreteArg->getZExtValue();
 }
 
@@ -1638,7 +1647,7 @@ void Executor::executeMemoryOperation(ExecutionState &state, bool isWrite, ref<E
 
     assert(state.concolics()->evaluate(condition)->isTrue());
 
-    fork(state, condition, false, reexecuteCurrentInstructionInForkedState);
+    forkAndRestart(state, condition);
 
     if (isa<ConstantExpr>(address)) {
         auto ce = dyn_cast<ConstantExpr>(address)->getZExtValue();
