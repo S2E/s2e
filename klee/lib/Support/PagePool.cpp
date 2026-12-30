@@ -66,8 +66,8 @@ void Pages::free(uint8_t *addr) {
     m_pageStatus->set(page);
 }
 
-PagePool *PagePool::get() {
-    static PagePool *pool = new PagePool();
+PagePoolPtr PagePool::get() {
+    static PagePoolPtr pool = create();
     return pool;
 }
 

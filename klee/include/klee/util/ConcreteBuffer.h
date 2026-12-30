@@ -39,6 +39,7 @@
 
 #include <atomic>
 #include <boost/intrusive_ptr.hpp>
+#include <memory>
 #include <string.h>
 
 #include <klee/util/PtrUtils.h>
@@ -57,52 +58,38 @@ typedef boost::intrusive_ptr<ConcreteBuffer> ConcreteBufferPtr;
  * smaller ones).
  */
 class ConcreteBuffer : public RefCount {
-    uint8_t *m_buffer;
+    /// The deleter depends on how the buffer was allocated, see allocateBuffer().
+    std::shared_ptr<uint8_t[]> m_buffer;
     unsigned m_size;
 
-    uint8_t *osAlloc(unsigned size) const {
-        void *ret = (uint8_t *) mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    static uint8_t *osAlloc(size_t size) {
+        void *ret = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (ret == MAP_FAILED) {
             *klee_warning_stream << "Memory allocation failed: " << errno << "\n";
-            return nullptr;
+            exit(-1);
         }
-        return (uint8_t *) ret;
+        return static_cast<uint8_t *>(ret);
     }
 
-    void osFree(void *region, unsigned size) const {
-        munmap(region, size);
-    }
-
-    uint8_t *allocateBuffer(unsigned size) {
+    static std::shared_ptr<uint8_t[]> allocateBuffer(size_t size) {
         if (size == PAGE_SIZE) {
-            return PagePool::get()->alloc();
+            // The buffer keeps the pool alive. Buffers in global objects may be freed after
+            // the exit handlers release the reference that PagePool::get() holds.
+            auto pool = PagePool::get();
+            return std::shared_ptr<uint8_t[]>(pool->alloc(), [pool](uint8_t *buffer) { pool->free(buffer); });
         } else if ((size % PAGE_SIZE) == 0) {
-            uint8_t *ret = osAlloc(size);
-            if (!ret) {
-                exit(-1);
-            }
-            return ret;
+            return std::shared_ptr<uint8_t[]>(osAlloc(size), [size](uint8_t *buffer) { munmap(buffer, size); });
         } else {
-            return new uint8_t[size];
+            return std::make_unique_for_overwrite<uint8_t[]>(size);
         }
     }
 
     ConcreteBuffer(size_t size) : m_buffer(allocateBuffer(size)), m_size(size) {
-        memset(m_buffer, 0, size);
+        memset(get(), 0, size);
     }
 
     ConcreteBuffer(const ConcreteBufferPtr &b) : m_buffer(allocateBuffer(b->m_size)), m_size(b->m_size) {
-        memcpy(m_buffer, b->m_buffer, b->m_size);
-    }
-
-    ~ConcreteBuffer() {
-        if (m_size == PAGE_SIZE) {
-            PagePool::get()->free(m_buffer);
-        } else if ((m_size % PAGE_SIZE) == 0) {
-            osFree(m_buffer, m_size);
-        } else {
-            delete[] m_buffer;
-        }
+        memcpy(get(), b->get(), b->m_size);
     }
 
 public:
@@ -117,7 +104,7 @@ public:
     }
 
     inline uint8_t *get() const {
-        return m_buffer;
+        return m_buffer.get();
     }
 
     unsigned size() const {

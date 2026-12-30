@@ -117,9 +117,8 @@ public:
 
     void free(uint8_t *_ptr);
 
-    /// Returns the pool that ConcreteBuffer uses. It is never destroyed, because global
-    /// objects can free their pages while the process exits.
-    static PagePool *get();
+    /// Returns the pool that ConcreteBuffer uses.
+    static PagePoolPtr get();
 
     inline int getPoolCount() const {
         return m_map.size();
