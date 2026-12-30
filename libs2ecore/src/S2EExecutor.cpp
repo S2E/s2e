@@ -1271,18 +1271,6 @@ void S2EExecutor::notifyFork(ExecutionState &originalState, const klee::ref<Expr
     }
 }
 
-Executor::StatePair S2EExecutor::forkAndConcretize(S2EExecutionState *state, klee::ref<Expr> &value_) {
-    assert(!state->isRunningConcrete());
-
-    klee::ref<klee::Expr> value = value_;
-    klee::ref<klee::ConstantExpr> concreteValue = state->toConstantSilent(value);
-
-    klee::ref<klee::Expr> condition = EqExpr::create(concreteValue, value);
-    Executor::StatePair sp = fork(*state, condition, false, reexecuteCurrentInstructionInForkedState);
-    value_ = concreteValue;
-    return sp;
-}
-
 S2EExecutor::StatePair S2EExecutor::fork(ExecutionState &current, const klee::ref<Expr> &condition,
                                          bool keepConditionTrueInCurrentState,
                                          std::function<void(ExecutionStatePtr, const StatePair &)> onBeforeNotify) {

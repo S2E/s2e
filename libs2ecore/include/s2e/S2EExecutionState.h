@@ -158,9 +158,6 @@ protected:
     virtual void addressSpaceObjectSplit(const klee::ObjectStateConstPtr &oldObject,
                                          const std::vector<klee::ObjectStatePtr> &newObjects);
 
-    void addressSpaceChangeUpdateRegisters(const klee::ObjectStateConstPtr &oldState,
-                                           const klee::ObjectStatePtr &newState);
-
     std::string getUniqueVarName(const std::string &name, std::string &rawVar);
 
 public:
@@ -311,10 +308,6 @@ public:
     void enableForking();
     void disableForking();
 
-    bool isRunningExceptionEmulationCode() const {
-        return m_runningExceptionEmulationCode;
-    }
-
     inline void setRunningExceptionEmulationCode(bool val) {
         m_runningExceptionEmulationCode = val;
     }
@@ -415,10 +408,6 @@ public:
     bool disassemble(llvm::raw_ostream &os, uint64_t pc, unsigned size, unsigned pointerSize);
 
     bool getStaticBranchTargets(uint64_t *truePc, uint64_t *falsePc);
-    bool getStaticTarget(uint64_t *target);
-
-    void enumPossibleRanges(klee::ref<klee::Expr> e, klee::ref<klee::Expr> start, klee::ref<klee::Expr> end,
-                            std::vector<klee::Range> &ranges);
 
     friend void intrusive_ptr_add_ref(S2EExecutionState *ptr);
     friend void intrusive_ptr_release(S2EExecutionState *ptr);

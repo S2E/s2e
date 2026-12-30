@@ -50,8 +50,6 @@ struct S2ETranslationBlock;
 
 class CpuExitException {};
 
-typedef void (*StateManagerCb)(S2EExecutionState *s, bool killingState);
-
 class S2EExecutor : public klee::Executor {
 protected:
     S2E *m_s2e;
@@ -162,11 +160,6 @@ public:
     virtual void terminateState(klee::ExecutionStatePtr state, const std::string &message);
 
     void resetStateSwitchTimer();
-
-    /**
-     * To be called by plugin code
-     */
-    klee::Executor::StatePair forkAndConcretize(S2EExecutionState *state, klee::ref<klee::Expr> &value_);
 
 protected:
     void updateClockScaling();

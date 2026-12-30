@@ -44,10 +44,6 @@ protected:
     klee::IAddressSpaceNotification *m_notification;
     klee::IConcretizer *m_concretizer;
 
-    bool writeMemory8(uint64_t address, const klee::ref<klee::Expr> &value, AddressType addressType = VirtualAddress);
-
-    klee::ref<klee::Expr> readMemory8(uint64_t address, AddressType addressType = VirtualAddress);
-
 public:
     S2EExecutionStateMemory();
 
