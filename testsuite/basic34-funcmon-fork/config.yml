@@ -1,0 +1,9 @@
+test:
+    description: "Checks that plugins are notified once when a plugin forks a state"
+
+    targets:
+        - linux32-basic34-funcmon-fork
+        - linux64-basic34-funcmon-fork
+
+    build-options:
+        post-project-generation-script: fix-config.sh

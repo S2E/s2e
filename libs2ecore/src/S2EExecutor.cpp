@@ -1523,10 +1523,7 @@ S2EExecutor::StatePair S2EExecutor::doFork(ExecutionState &current, const klee::
 ///
 S2EExecutor::StatePair S2EExecutor::forkCondition(S2EExecutionState *state, klee::ref<Expr> condition,
                                                   bool keepConditionTrueInCurrentState) {
-    S2EExecutor::StatePair sp =
-        fork(*state, condition, keepConditionTrueInCurrentState, skipCurrentInstructionInForkedState);
-    notifyFork(*state, condition, sp);
-    return sp;
+    return fork(*state, condition, keepConditionTrueInCurrentState, skipCurrentInstructionInForkedState);
 }
 
 /// \brief Fork state for each value
