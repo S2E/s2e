@@ -30,12 +30,16 @@
 
 #include "llvm/Support/CommandLine.h"
 
+#include <algorithm>
 #include <cassert>
+#include <iterator>
 #include <sstream>
 
 using namespace llvm;
 
 namespace klee {
+
+cl::opt<bool> DebugLogStateMerge("debug-log-state-merge");
 
 cl::opt<bool> ValidateSimplifier("validate-expr-simplifier",
                                  cl::desc("Checks that the simplification algorithm produced correct expressions"),
@@ -277,6 +281,160 @@ void SymbolicState::executeMemoryWrite(uint64_t concreteAddress, const ref<Expr>
     if (!m_addressSpace.write(concreteAddress, value, concretizer)) {
         pabort("write failed");
     }
+}
+
+bool SymbolicState::getObjectsToMerge(const SymbolicState &b, std::vector<ObjectKey> &different) const {
+    auto &m = *klee_message_stream;
+
+    // We cannot merge if addresses would resolve differently in the
+    // states. This means:
+    //
+    // 1. Any objects created since the branch in either object must
+    // have been free'd.
+    //
+    // 2. We cannot have free'd any pre-existing object in one state
+    // and not the other
+    auto ai = m_addressSpace.objects.begin();
+    auto bi = b.m_addressSpace.objects.begin();
+    auto ae = m_addressSpace.objects.end();
+    auto be = b.m_addressSpace.objects.end();
+    for (; ai != ae && bi != be; ++ai, ++bi) {
+        if (ai->first != bi->first) {
+            if (DebugLogStateMerge) {
+                if (ai->first < bi->first) {
+                    m << "\t\tB misses binding for: " << hexval(ai->first.address) << "\n";
+                } else {
+                    m << "\t\tA misses binding for: " << hexval(bi->first.address) << "\n";
+                }
+            }
+            return false;
+        }
+
+        if (ai->second == bi->second || s_ignoredMergeObjects.count(ai->first)) {
+            continue;
+        }
+
+        const auto &os = ai->second;
+        if (DebugLogStateMerge) {
+            m << "\t\tmutated: " << hexval(ai->first.address) << " (" << os->getName() << ")\n";
+        }
+
+        if (os->isSharedConcrete()) {
+            if (DebugLogStateMerge) {
+                m << "merge failed: different shared-concrete objects\n";
+            }
+            return false;
+        }
+
+        different.push_back(ai->first);
+    }
+
+    if (ai != ae || bi != be) {
+        if (DebugLogStateMerge) {
+            m << "\t\tmappings differ\n";
+        }
+        return false;
+    }
+
+    return true;
+}
+
+/// Returns the constraints that are in a and not in b.
+static std::set<ref<Expr>> getConstraintDifference(const ConstraintManager &a, const ConstraintManager &b) {
+    auto aConstraints = a.getConstraintSet();
+    auto bConstraints = b.getConstraintSet();
+
+    std::set<ref<Expr>> ret;
+    std::set_difference(aConstraints.begin(), aConstraints.end(), bConstraints.begin(), bConstraints.end(),
+                        std::inserter(ret, ret.end()));
+    return ret;
+}
+
+std::pair<ref<Expr>, ref<Expr>> SymbolicState::getMergeConditions(const SymbolicState &b) const {
+    ref<Expr> inA = ConstantExpr::alloc(1, Expr::Bool);
+    ref<Expr> inB = ConstantExpr::alloc(1, Expr::Bool);
+
+    for (const auto &constraint : getConstraintDifference(m_constraints, b.m_constraints)) {
+        inA = AndExpr::create(inA, constraint);
+    }
+
+    for (const auto &constraint : getConstraintDifference(b.m_constraints, m_constraints)) {
+        inB = AndExpr::create(inB, constraint);
+    }
+
+    if (DebugLogStateMerge) {
+        *klee_message_stream << "\tcondition of A: " << inA << "\n\tcondition of B: " << inB << "\n";
+    }
+
+    return {inA, inB};
+}
+
+ref<Expr> SymbolicState::merge(const SymbolicState &b) {
+    // XXX is it even possible for these to differ? does it matter? probably
+    // implies difference in object states?
+    if (m_arrays != b.m_arrays) {
+        if (DebugLogStateMerge) {
+            auto &m = *klee_message_stream;
+            m << "merge failed: different symbolics\n";
+
+            for (const auto &it : m_arrays) {
+                m << it->getName() << "\n";
+            }
+            m << "\n";
+            for (const auto &it : b.m_arrays) {
+                m << it->getName() << "\n";
+            }
+        }
+        return nullptr;
+    }
+
+    std::vector<ObjectKey> different;
+    if (!getObjectsToMerge(b, different)) {
+        return nullptr;
+    }
+
+    auto [inA, inB] = getMergeConditions(b);
+
+    unsigned selectCount = 0;
+    for (const auto &mo : different) {
+        auto os = m_addressSpace.findObject(mo.address);
+        auto otherOS = b.m_addressSpace.findObject(mo.address);
+        assert(os && !os->isReadOnly() && "objects mutated but not writable in merging state");
+        assert(otherOS);
+
+        auto wos = m_addressSpace.getWriteable(os);
+        for (unsigned i = 0; i < mo.size; i++) {
+            ref<Expr> av = wos->read8(i);
+            ref<Expr> bv = otherOS->read8(i);
+            if (av != bv) {
+                wos->write(i, SelectExpr::create(inA, av, bv));
+                ++selectCount;
+            }
+        }
+    }
+
+    if (DebugLogStateMerge) {
+        *klee_message_stream << "\t\tcreated " << selectCount << " select expressions in memory\n";
+    }
+
+    // XXX: Need to roll back the state of the incremental solver to the last
+    // common constraint.
+    auto aConstraints = m_constraints.getConstraintSet();
+    auto bConstraints = b.m_constraints.getConstraintSet();
+    std::vector<ref<Expr>> common;
+    std::set_intersection(aConstraints.begin(), aConstraints.end(), bConstraints.begin(), bConstraints.end(),
+                          std::back_inserter(common));
+
+    auto constraints = ConstraintManager();
+    for (const auto &constraint : common) {
+        constraints.addConstraint(constraint);
+    }
+    constraints.addConstraint(OrExpr::create(inA, inB));
+    m_constraints = constraints;
+
+    // XXX: do we need to recompute concolic values?
+
+    return inA;
 }
 
 } // namespace klee

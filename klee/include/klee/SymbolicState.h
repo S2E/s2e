@@ -38,6 +38,7 @@
 
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace klee {
@@ -69,6 +70,20 @@ class SymbolicState : public IConcretizer {
     AssignmentPtr m_concolics;
 
     IConcretizationListener &m_listener;
+
+    /// Finds the objects whose content a merge must combine.
+    ///
+    /// @param b the other state
+    /// @param different receives the keys of the objects
+    /// @return false if the objects of the two states prevent a merge
+    bool getObjectsToMerge(const SymbolicState &b, std::vector<ObjectKey> &different) const;
+
+    /// Computes the conditions that tell the inputs of the two states apart.
+    ///
+    /// @param b the other state
+    /// @return the conjunction of the constraints that only this state has, and the
+    /// conjunction of the constraints that only the other state has
+    std::pair<ref<Expr>, ref<Expr>> getMergeConditions(const SymbolicState &b) const;
 
 public:
     /// Objects that a merge of two states does not handle. The owner of the state is
@@ -184,6 +199,13 @@ public:
 
     ref<Expr> executeMemoryRead(uint64_t concreteAddress, unsigned bytes);
     void executeMemoryWrite(uint64_t concreteAddress, const ref<Expr> &value);
+
+    /// Merges the other state into this one, if possible.
+    ///
+    /// @param b the other state
+    /// @return the condition for the inputs of this state, or null if the states cannot
+    /// be merged. In that case, this state does not change.
+    ref<Expr> merge(const SymbolicState &b);
 };
 
 } // namespace klee

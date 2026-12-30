@@ -347,7 +347,7 @@ public:
                                                            std::string *varName = nullptr);
 
     /** Attempt to merge two states */
-    bool merge(const ExecutionState &b);
+    bool merge(const S2EExecutionState &b);
 
     S2EExecutionStateTlb *getTlb() {
         return &m_tlb;

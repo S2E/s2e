@@ -63,6 +63,9 @@ public:
     void writeDirtyMask(uint64_t host_address, uint8_t val);
     void registerDirtyMask(uint64_t host_address, uint64_t size);
 
+    /// Combines the dirty mask with that of a state that is being merged into this one.
+    void mergeDirtyMask(const S2EExecutionStateMemory &b);
+
     static const klee::ObjectKey &getDirtyMask() {
         return s_dirtyMask;
     }

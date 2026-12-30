@@ -69,8 +69,6 @@ public:
 
     virtual ExecutionStatePtr clone();
 
-    virtual bool merge(const ExecutionState &b);
-
     friend void intrusive_ptr_add_ref(ExecutionState *ptr);
     friend void intrusive_ptr_release(ExecutionState *ptr);
 };

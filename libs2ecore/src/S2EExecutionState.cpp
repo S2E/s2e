@@ -482,10 +482,7 @@ void S2EExecutionState::yield() {
 
 /***/
 
-bool S2EExecutionState::merge(const ExecutionState &_b) {
-    assert(dynamic_cast<const S2EExecutionState *>(&_b));
-    const S2EExecutionState &b = static_cast<const S2EExecutionState &>(_b);
-
+bool S2EExecutionState::merge(const S2EExecutionState &b) {
     assert(!m_active && !b.m_active);
 
     llvm::raw_ostream &s = g_s2e->getInfoStream(this);
@@ -495,39 +492,24 @@ bool S2EExecutionState::merge(const ExecutionState &_b) {
     }
 
     // Check CPUX86State
-    {
-        if (m_registers.compareArchitecturalConcreteState(b.m_registers)) {
-            if (DebugLogStateMerge) {
-                s << "merge failed: different concrete cpu state" << '\n';
-            }
-            return false;
+    if (m_registers.compareArchitecturalConcreteState(b.m_registers)) {
+        if (DebugLogStateMerge) {
+            s << "merge failed: different concrete cpu state" << '\n';
         }
-    }
-
-    if (!ExecutionState::merge(b)) {
         return false;
     }
 
-    // Merge the dirty masks by clearing the bits that differ. A cleared bit
-    // sends the next write to that page through the slow path, which costs
-    // performance but never correctness. TLB entries cache the bit as
-    // TLB_NOTDIRTY, so a TLB filled from the old mask would be stale. This
-    // state is inactive here and has no TLB: doStateSwitch() flushes the
-    // TLB when the state is activated again, and every entry filled after
-    // that reads the merged mask.
-    {
-        auto &dirtyMask = S2EExecutionStateMemory::getDirtyMask();
-        auto os = symbolic().addressSpace().findObject(dirtyMask.address);
-        auto wos = symbolic().addressSpace().getWriteable(os);
-        uint8_t *dirtyMaskA = wos->getConcreteBuffer();
-        const uint8_t *dirtyMaskB = b.symbolic().addressSpace().findObject(dirtyMask.address)->getConcreteBuffer();
-
-        for (unsigned i = 0; i < dirtyMask.size; ++i) {
-            if (dirtyMaskA[i] != dirtyMaskB[i]) {
-                dirtyMaskA[i] = 0;
-            }
-        }
+    if (!llvm.mergeable(b.llvm)) {
+        return false;
     }
+
+    auto inA = symbolic().merge(b.symbolic());
+    if (!inA) {
+        return false;
+    }
+
+    llvm.merge(b.llvm, inA);
+    m_memory.mergeDirtyMask(b.m_memory);
 
     return true;
 }

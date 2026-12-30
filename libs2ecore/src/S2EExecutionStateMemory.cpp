@@ -297,6 +297,25 @@ void S2EExecutionStateMemory::writeDirtyMask(uint64_t host_address, uint8_t val)
     m_dirtyMask->write(host_address, val);
 }
 
+void S2EExecutionStateMemory::mergeDirtyMask(const S2EExecutionStateMemory &b) {
+    // Clear the bits that differ. A cleared bit sends the next write to that page
+    // through the slow path, which costs performance but never correctness. TLB
+    // entries cache the bit as TLB_NOTDIRTY, so a TLB filled from the old mask would
+    // be stale. This state is inactive here and has no TLB: doStateSwitch() flushes
+    // the TLB when the state is activated again, and every entry filled after that
+    // reads the merged mask.
+    assert(!*m_active && !*b.m_active);
+
+    uint8_t *dirtyMaskA = m_dirtyMask->getConcreteBuffer();
+    const uint8_t *dirtyMaskB = b.m_dirtyMask->getConcreteBuffer();
+
+    for (unsigned i = 0; i < s_dirtyMask.size; ++i) {
+        if (dirtyMaskA[i] != dirtyMaskB[i]) {
+            dirtyMaskA[i] = 0;
+        }
+    }
+}
+
 /** Read an ASCIIZ string from memory */
 bool S2EExecutionStateMemory::readString(uint64_t address, std::string &s, unsigned maxLen) {
     return readGenericString<uint8_t>(address, s, maxLen);
