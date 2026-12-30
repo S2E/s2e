@@ -16,7 +16,6 @@ namespace klee {
 namespace stats {
 
 extern StatisticPtr instructions;
-extern StatisticPtr forkTime;
 extern StatisticPtr solverTime;
 
 /// The number of process forks.

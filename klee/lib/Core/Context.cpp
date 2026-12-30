@@ -21,10 +21,6 @@ using namespace klee;
 static bool Initialized = false;
 static Context TheContext;
 
-bool Context::initialized() {
-    return Initialized;
-}
-
 void Context::initialize(bool IsLittleEndian, Expr::Width PointerWidth) {
     // TODO: get rid of context singleton.
     // assert(!Initialized && "Duplicate context initialization!");

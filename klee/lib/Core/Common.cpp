@@ -70,21 +70,6 @@ static void klee_vmessage(const char *pfx, bool onlyToFile, const char *msg, va_
     klee_vfmessage(pfx ? klee_warning_stream : klee_message_stream, pfx, msg, ap);
 }
 
-void klee::klee_message(const char *msg, ...) {
-    va_list ap;
-    va_start(ap, msg);
-    klee_vmessage(NULL, false, msg, ap);
-    va_end(ap);
-}
-
-/* Message to be written only to file */
-void klee::klee_message_to_file(const char *msg, ...) {
-    va_list ap;
-    va_start(ap, msg);
-    klee_vmessage(NULL, true, msg, ap);
-    va_end(ap);
-}
-
 void klee::klee_error(const char *msg, ...) {
     va_list ap;
     va_start(ap, msg);

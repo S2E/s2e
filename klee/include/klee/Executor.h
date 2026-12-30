@@ -37,7 +37,6 @@ class ConstantExpr;
 class Function;
 class GlobalValue;
 class Instruction;
-class TargetData;
 class Twine;
 class Value;
 class LLVMContext;
