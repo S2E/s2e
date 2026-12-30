@@ -83,7 +83,7 @@ void LuaCoreEvents::onStateForkDecide(S2EExecutionState *state, const klee::ref<
     Lunar<LuaS2EExecutionState>::push(L, &luaS2EState);
     Lunar<LuaInstrumentationState>::push(L, &luaInstrumentation);
 
-    lua_call(L, 2, 1);
+    callLuaFunction(L, 2, 1);
     allowForking = lua_toboolean(L, -1) != 0;
     lua_pop(L, 1);
 
@@ -101,7 +101,7 @@ void LuaCoreEvents::onStateKill(S2EExecutionState *state) {
     Lunar<LuaS2EExecutionState>::push(L, &luaS2EState);
     Lunar<LuaInstrumentationState>::push(L, &luaInstrumentation);
 
-    lua_call(L, 2, 0);
+    callLuaFunction(L, 2, 0);
 
     if (luaInstrumentation.exitCpuLoop()) {
         throw CpuExitException();
@@ -115,7 +115,7 @@ void LuaCoreEvents::onTimer() {
     lua_getglobal(L, m_onTimer.c_str());
     Lunar<LuaInstrumentationState>::push(L, &luaInstrumentation);
 
-    lua_call(L, 1, 0);
+    callLuaFunction(L, 1, 0);
 
     if (luaInstrumentation.exitCpuLoop()) {
         throw CpuExitException();

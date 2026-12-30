@@ -197,7 +197,7 @@ void LuaInstructionInstrumentation::onInstruction(S2EExecutionState *state, uint
     Lunar<LuaS2EExecutionState>::push(L, &luaS2EState);
     Lunar<LuaInstructionInstrumentationState>::push(L, &luaInstrumentation);
 
-    lua_call(L, 2, 0);
+    callLuaFunction(L, 2, 0);
 
     if (luaInstrumentation.exitCpuLoop()) {
         throw CpuExitException();

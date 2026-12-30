@@ -250,7 +250,7 @@ void LuaFunctionInstrumentation::invokeInstrumentation(S2EExecutionState *state,
         lua_pushinteger(L, address);
     }
 
-    lua_call(L, 3 + entry.paramCount, 0);
+    callLuaFunction(L, 3 + entry.paramCount, 0);
 
     if (luaInstrumentation.exitCpuLoop()) {
         throw CpuExitException();
