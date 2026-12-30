@@ -737,7 +737,7 @@ void BaseInstructions::forkCount(S2EExecutionState *state) {
     getDebugStream(state) << "s2e_fork: will fork " << count << " time(s)\n";
 
     for (unsigned i = 0; i < count; ++i) {
-        S2EExecutor::StatePair sp = s2e()->getExecutor()->fork(*state);
+        klee::StatePair sp = s2e()->getExecutor()->fork(*state);
         assert(sp.first == state);
         assert(sp.second && sp.second != sp.first);
     }

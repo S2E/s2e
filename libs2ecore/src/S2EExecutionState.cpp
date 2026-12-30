@@ -80,10 +80,11 @@ using namespace klee;
 
 unsigned S2EExecutionState::s_lastSymbolicId = 0;
 
-S2EExecutionState::S2EExecutionState(klee::Executor &executor)
+S2EExecutionState::S2EExecutionState(LLVMInterpreter &interpreter)
     : m_stateID(g_s2e->fetchAndIncrementStateId()), m_guid(m_stateID), m_active(true), m_needFinalizeTBExec(false),
-      m_symbolic(*this, *this), m_llvm(m_symbolic, executor), m_interpreters({&m_llvm}), m_inherited(InitialStateTag()),
-      m_asCache(m_symbolic.addressSpace()), m_registers(m_active, m_inherited.m_runningConcrete, *this, m_symbolic),
+      m_symbolic(*this, *this), m_llvm(m_symbolic, interpreter), m_interpreters({&m_llvm}),
+      m_inherited(InitialStateTag()), m_asCache(m_symbolic.addressSpace()),
+      m_registers(m_active, m_inherited.m_runningConcrete, *this, m_symbolic),
       m_memory(m_symbolic.addressSpace(), m_asCache, m_active, m_symbolic), m_deviceState(InitialStateTag()),
       m_pluginState(InitialStateTag()), m_tlb(m_asCache, m_registers, m_active) {
 }

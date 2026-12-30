@@ -42,7 +42,7 @@ InterpreterStack::InterpreterStack(std::initializer_list<IInterpreterState *> st
 InterpreterStack::InterpreterStack(const InterpreterStack &o, std::initializer_list<IInterpreterState *> states)
     : m_interpreters(states), m_activeIndexes(o.m_activeIndexes), m_result(o.m_result) {
     assert(std::equal(m_interpreters.begin(), m_interpreters.end(), o.m_interpreters.begin(), o.m_interpreters.end(),
-                      [](auto a, auto b) { return &a->executor() == &b->executor(); }));
+                      [](auto a, auto b) { return &a->interpreter() == &b->interpreter(); }));
 }
 
 void InterpreterStack::push(IInterpreterState &state) {
@@ -82,6 +82,12 @@ ref<Expr> InterpreterStack::takeResult() {
     ref<Expr> result = m_result;
     m_result = nullptr;
     return result;
+}
+
+void InterpreterStack::print(llvm::raw_ostream &os) const {
+    for (auto it = m_activeIndexes.rbegin(); it != m_activeIndexes.rend(); ++it) {
+        m_interpreters[*it]->printStack(os);
+    }
 }
 
 bool InterpreterStack::mergeable(const InterpreterStack &b) const {

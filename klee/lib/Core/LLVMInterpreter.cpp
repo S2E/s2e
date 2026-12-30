@@ -1,4 +1,4 @@
-//===-- Executor.cpp ------------------------------------------------------===//
+//===-- LLVMInterpreter.cpp --------------------------------------------------===//
 //
 //                     The KLEE Symbolic Virtual Machine
 //
@@ -9,7 +9,7 @@
 
 #include "klee/Common.h"
 
-#include "klee/Executor.h"
+#include "klee/LLVMInterpreter.h"
 
 #include "klee/BitfieldSimplifier.h"
 #include "klee/Context.h"
@@ -79,10 +79,11 @@ namespace klee {
 extern cl::opt<bool> UseExprSimplifier;
 } // namespace klee
 
-Executor::Executor(LLVMContext &context) : m_kmodule(0), m_externalDispatcher(std::make_unique<ExternalDispatcher>()) {
+LLVMInterpreter::LLVMInterpreter(IStateForker &forker, ExternalDispatcher &dispatcher)
+    : Interpreter(forker, dispatcher) {
 }
 
-const Module *Executor::setModule(llvm::Module *module) {
+const Module *LLVMInterpreter::setModule(llvm::Module *module) {
     assert(!m_kmodule && module && "can only register one module"); // XXX gross
 
     m_kmodule = KModule::create(module);
@@ -102,13 +103,13 @@ const Module *Executor::setModule(llvm::Module *module) {
     return module;
 }
 
-Executor::~Executor() {
+LLVMInterpreter::~LLVMInterpreter() {
 }
 
 /***/
 
-void Executor::initializeGlobalObject(ExecutionState &state, const ObjectStatePtr &os, const Constant *c,
-                                      unsigned offset) {
+void LLVMInterpreter::initializeGlobalObject(ExecutionState &state, const ObjectStatePtr &os, const Constant *c,
+                                             unsigned offset) {
     auto targetData = m_kmodule->getDataLayout();
     if (const ConstantVector *cp = dyn_cast<ConstantVector>(c)) {
         unsigned elementSize = targetData->getTypeStoreSize(cp->getType()->getElementType());
@@ -143,7 +144,7 @@ void Executor::initializeGlobalObject(ExecutionState &state, const ObjectStatePt
     }
 }
 
-void Executor::initializeGlobals(ExecutionState &state) {
+void LLVMInterpreter::initializeGlobals(ExecutionState &state) {
     auto m = m_kmodule->getModule();
 
     if (m->getModuleInlineAsm() != "")
@@ -160,7 +161,7 @@ void Executor::initializeGlobals(ExecutionState &state) {
         // If the symbol has external weak linkage then it is implicitly
         // not defined in this module; if it isn't resolvable then it
         // should be null.
-        if (f->hasExternalWeakLinkage() && !m_externalDispatcher->resolveSymbol(f->getName().str())) {
+        if (f->hasExternalWeakLinkage() && !m_externalDispatcher.resolveSymbol(f->getName().str())) {
             addr = Expr::createPointer(0);
         } else {
             addr = Expr::createPointer((uintptr_t) (void *) f);
@@ -241,7 +242,7 @@ void Executor::initializeGlobals(ExecutionState &state) {
             // concrete value and write it to our copy.
             if (size) {
                 void *addr;
-                addr = m_externalDispatcher->resolveSymbol(i->getName().str());
+                addr = m_externalDispatcher.resolveSymbol(i->getName().str());
 
                 if (!addr)
                     klee_error("unable to load symbol(%s) while initializing globals.", i->getName().data());
@@ -285,9 +286,11 @@ void Executor::initializeGlobals(ExecutionState &state) {
             // if(i->isConstant()) os->setReadOnly(true);
         }
     }
+
+    m_kmodule->bindModuleConstants(m_globalAddresses);
 }
 
-const Cell &Executor::eval(KInstruction *ki, unsigned index, LLVMInterpreterState &state) const {
+const Cell &LLVMInterpreter::eval(KInstruction *ki, unsigned index, LLVMInterpreterState &state) const {
     assert(index < ki->inst->getNumOperands());
     int vnumber = ki->operands[index];
 
@@ -351,8 +354,8 @@ static Function *getTargetFunction(Value *calledVal) {
     }
 }
 
-void Executor::executeCall(ExecutionState &state, LLVMInterpreterState &llvmState, KInstruction *ki, Function *f,
-                           std::vector<ref<Expr>> &arguments) {
+void LLVMInterpreter::executeCall(ExecutionState &state, LLVMInterpreterState &llvmState, KInstruction *ki, Function *f,
+                                  std::vector<ref<Expr>> &arguments) {
     Instruction *i = ki->inst;
 
     if (f && m_overridenInternalFunctions.find(f) != m_overridenInternalFunctions.end()) {
@@ -367,7 +370,7 @@ void Executor::executeCall(ExecutionState &state, LLVMInterpreterState &llvmStat
             case Intrinsic::fabs: {
                 ref<ConstantExpr> arg = state.symbolic().toConstant(arguments[0], "floating point");
                 if (!fpWidthToSemantics(arg->getWidth())) {
-                    throw LLVMExecutorException("Unsupported intrinsic llvm.fabs call");
+                    throw InterpreterException("Unsupported intrinsic llvm.fabs call");
                 }
 
                 llvm::APFloat Res(*fpWidthToSemantics(arg->getWidth()), arg->getAPValue());
@@ -383,7 +386,7 @@ void Executor::executeCall(ExecutionState &state, LLVMInterpreterState &llvmStat
                 ref<ConstantExpr> c = state.symbolic().toConstant(arguments[2], "floating point");
                 auto semantics = fpWidthToSemantics(a->getWidth());
                 if (!semantics) {
-                    throw LLVMExecutorException("Unsupported intrinsic llvm.fma call");
+                    throw InterpreterException("Unsupported intrinsic llvm.fma call");
                 }
 
                 llvm::APFloat Res(*semantics, a->getAPValue());
@@ -399,7 +402,7 @@ void Executor::executeCall(ExecutionState &state, LLVMInterpreterState &llvmStat
                 ref<ConstantExpr> arg = state.symbolic().toConstant(arguments[0], "floating point");
                 auto semantics = fpWidthToSemantics(arg->getWidth());
                 if (!semantics) {
-                    throw LLVMExecutorException("Unsupported intrinsic llvm.rint call");
+                    throw InterpreterException("Unsupported intrinsic llvm.rint call");
                 }
 
                 // The guest rounding mode is emulated by softfloat, the host one
@@ -413,7 +416,7 @@ void Executor::executeCall(ExecutionState &state, LLVMInterpreterState &llvmStat
 
             case Intrinsic::abs: {
                 if (isa<VectorType>(i->getOperand(0)->getType())) {
-                    throw LLVMExecutorException("llvm.abs with vectors is not supported");
+                    throw InterpreterException("llvm.abs with vectors is not supported");
                 }
 
                 ref<Expr> op = eval(ki, 1, llvmState).value;
@@ -432,7 +435,7 @@ void Executor::executeCall(ExecutionState &state, LLVMInterpreterState &llvmStat
                 if (poison->isTrue()) {
                     ref<Expr> issmin = EqExpr::create(op, smin);
                     if (issmin->isTrue()) {
-                        throw LLVMExecutorException("llvm.abs called with poison and INT_MIN");
+                        throw InterpreterException("llvm.abs called with poison and INT_MIN");
                     }
                 }
 
@@ -454,7 +457,7 @@ void Executor::executeCall(ExecutionState &state, LLVMInterpreterState &llvmStat
             case Intrinsic::umax:
             case Intrinsic::umin: {
                 if (isa<VectorType>(i->getOperand(0)->getType()) || isa<VectorType>(i->getOperand(1)->getType())) {
-                    throw LLVMExecutorException("llvm.{s,u}{max,min} with vectors is not supported");
+                    throw InterpreterException("llvm.{s,u}{max,min} with vectors is not supported");
                 }
 
                 ref<Expr> op1 = eval(ki, 1, llvmState).value;
@@ -568,11 +571,11 @@ void Executor::executeCall(ExecutionState &state, LLVMInterpreterState &llvmStat
             if (callingArgs > funcArgs) {
                 klee_warning_once(f, "calling %s with extra arguments.", f->getName().data());
             } else if (callingArgs < funcArgs) {
-                throw LLVMExecutorException("calling function with too few arguments");
+                throw InterpreterException("calling function with too few arguments");
             }
         } else {
             if (callingArgs < funcArgs) {
-                throw LLVMExecutorException("calling function with too few arguments");
+                throw InterpreterException("calling function with too few arguments");
             }
 
             StackFrame &sf = llvmState.stack.back();
@@ -590,7 +593,7 @@ void Executor::executeCall(ExecutionState &state, LLVMInterpreterState &llvmStat
 
             auto mo = ObjectState::allocate(0, size, false);
             if (!mo) {
-                throw LLVMExecutorException("out of memory (varargs)");
+                throw InterpreterException("out of memory (varargs)");
             }
 
             sf.varargs.push_back(mo->getKey());
@@ -619,33 +622,28 @@ void Executor::executeCall(ExecutionState &state, LLVMInterpreterState &llvmStat
     }
 }
 
-Executor::StatePair Executor::forkAndRestart(ExecutionState &state, const ref<Expr> &condition) {
-    try {
-        return fork(state, condition, false, reexecuteCurrentInstructionInForkedState);
-    } catch (...) {
-        state.interpreters().top().restartInstruction();
-        throw;
-    }
-}
-
-void Executor::reexecuteCurrentInstructionInForkedState(ExecutionStatePtr state, const StatePair &sp) {
-    assert(sp.first == state);
-    if (sp.second) {
-        sp.second->interpreters().top().restartInstruction();
-    }
-}
-
-void Executor::skipCurrentInstructionInForkedState(ExecutionStatePtr state, const StatePair &sp) {
-    // This is a noop for llvm.
-}
-
 /// Returns the LLVM state, which must be at the top of the stack.
 static LLVMInterpreterState &getLLVMState(ExecutionState &state) {
     assert(dynamic_cast<LLVMInterpreterState *>(&state.interpreters().top()));
     return static_cast<LLVMInterpreterState &>(state.interpreters().top());
 }
 
-void Executor::run(ExecutionState &state) {
+void LLVMInterpreter::pushFunction(ExecutionState &state, LLVMInterpreterState &llvmState, Function *function,
+                                   const std::vector<ref<Expr>> &args) {
+    assert(llvmState.stack.empty() && !llvmState.pc && !llvmState.prevPC);
+
+    auto kf = m_kmodule->bindFunctionConstants(m_globalAddresses, function);
+    llvmState.pushFrame(KInstIterator(), kf);
+    llvmState.pc = kf->getInstructions();
+
+    for (unsigned i = 0; i < args.size(); ++i) {
+        llvmState.bindArgument(kf, i, args[i]);
+    }
+
+    state.interpreters().push(llvmState);
+}
+
+void LLVMInterpreter::run(ExecutionState &state) {
     auto &llvmState = getLLVMState(state);
 
     // The return from the first function removes the last frame.
@@ -661,7 +659,7 @@ void Executor::run(ExecutionState &state) {
     }
 }
 
-void Executor::executeInstruction(ExecutionState &state, LLVMInterpreterState &llvmState, KInstruction *ki) {
+void LLVMInterpreter::executeInstruction(ExecutionState &state, LLVMInterpreterState &llvmState, KInstruction *ki) {
     Instruction *i = ki->inst;
     switch (i->getOpcode()) {
         // Control flow
@@ -716,7 +714,7 @@ void Executor::executeInstruction(ExecutionState &state, LLVMInterpreterState &l
                 // checking the type, since C defaults to returning int for
                 // undeclared functions.
                 if (!caller->use_empty()) {
-                    throw LLVMExecutorException("return void when caller expected a result");
+                    throw InterpreterException("return void when caller expected a result");
                 }
             }
             break;
@@ -729,7 +727,7 @@ void Executor::executeInstruction(ExecutionState &state, LLVMInterpreterState &l
                 // FIXME: Find a way that we don't have this hidden dependency.
                 assert(bi->getCondition() == bi->getOperand(0) && "Wrong operand index!");
                 ref<Expr> cond = eval(ki, 0, llvmState).value;
-                fork(state, cond, false, [&](ExecutionStatePtr state, const StatePair &sp) {
+                m_forker.fork(state, cond, false, [&](ExecutionStatePtr state, const StatePair &sp) {
                     if (sp.first) {
                         getLLVMState(*sp.first).transferToBasicBlock(bi->getSuccessor(0), bi->getParent());
                     }
@@ -742,27 +740,13 @@ void Executor::executeInstruction(ExecutionState &state, LLVMInterpreterState &l
         }
         case Instruction::Switch: {
             SwitchInst *si = cast<SwitchInst>(i);
-            ref<Expr> cond = eval(ki, 0, llvmState).value;
+            auto value = forkAndConcretize(state, eval(ki, 0, llvmState).value);
 
-            cond = state.symbolic().simplifyExpr(state.symbolic().toUnique(cond));
-
-            klee::ref<klee::Expr> concreteCond = state.symbolic().concolics()->evaluate(cond);
-            klee::ref<klee::Expr> condition = EqExpr::create(concreteCond, cond);
-            forkAndRestart(state, condition);
-
-            cond = concreteCond;
-
-            if (ConstantExpr *CE = dyn_cast<ConstantExpr>(cond)) {
-                // Somewhat gross to create these all the time, but fine till we
-                // switch to an internal rep.
-                llvm::IntegerType *Ty = cast<IntegerType>(si->getCondition()->getType());
-                ConstantInt *ci = ConstantInt::get(Ty, CE->getZExtValue());
-                SwitchInst::CaseIt cit = si->findCaseValue(ci);
-                llvmState.transferToBasicBlock(cit->getCaseSuccessor(), si->getParent());
-            } else {
-                pabort("Cannot get here in concolic mode");
-                abort();
-            }
+            // Somewhat gross to create these all the time, but fine till we
+            // switch to an internal rep.
+            auto ci = ConstantInt::get(si->getContext(), value->getAPValue());
+            SwitchInst::CaseIt cit = si->findCaseValue(ci);
+            llvmState.transferToBasicBlock(cit->getCaseSuccessor(), si->getParent());
             break;
         }
         case Instruction::Unreachable:
@@ -770,7 +754,7 @@ void Executor::executeInstruction(ExecutionState &state, LLVMInterpreterState &l
             // generate unreachable instructions in cases where it knows the
             // program will crash. So it is effectively a SEGV or internal
             // error.
-            throw LLVMExecutorException("reached \"unreachable\" instruction");
+            throw InterpreterException("reached \"unreachable\" instruction");
             break;
 
         case Instruction::Invoke:
@@ -829,9 +813,9 @@ void Executor::executeInstruction(ExecutionState &state, LLVMInterpreterState &l
                         i++;
                     }
                 } else if (isa<InlineAsm>(fp)) {
-                    throw LLVMExecutorException("inline assembly is unsupported: \"" +
-                                                cast<InlineAsm>(fp)->getAsmString() + "\" in function " +
-                                                i->getFunction()->getName().str());
+                    throw InterpreterException("inline assembly is unsupported: \"" +
+                                               cast<InlineAsm>(fp)->getAsmString() + "\" in function " +
+                                               i->getFunction()->getName().str());
                     break;
                 }
             }
@@ -842,13 +826,13 @@ void Executor::executeInstruction(ExecutionState &state, LLVMInterpreterState &l
                 ref<Expr> v = eval(ki, 0, llvmState).value;
                 ref<ConstantExpr> constantTarget = dyn_cast<ConstantExpr>(v);
                 if (!constantTarget) {
-                    throw LLVMExecutorException("the engine encountered a symbolic function pointer");
+                    throw InterpreterException("the engine encountered a symbolic function pointer");
                 }
 
                 uint64_t addr = constantTarget->getZExtValue();
                 CallInst *ci = dyn_cast<CallInst>(i);
                 if (!ci) {
-                    throw LLVMExecutorException("could not cast call inst");
+                    throw InterpreterException("could not cast call inst");
                 }
 
                 Module *m = i->getParent()->getParent()->getParent();
@@ -885,7 +869,7 @@ void Executor::executeInstruction(ExecutionState &state, LLVMInterpreterState &l
         }
 
         case Instruction::VAArg:
-            throw LLVMExecutorException("unexpected VAArg instruction");
+            throw InterpreterException("unexpected VAArg instruction");
             break;
 
             // Arithmetic / logical
@@ -1079,7 +1063,7 @@ void Executor::executeInstruction(ExecutionState &state, LLVMInterpreterState &l
                 }
 
                 default:
-                    throw LLVMExecutorException("invalid ICmp predicate");
+                    throw InterpreterException("invalid ICmp predicate");
             }
             break;
         }
@@ -1241,7 +1225,7 @@ void Executor::executeInstruction(ExecutionState &state, LLVMInterpreterState &l
             Expr::Width resultType = m_kmodule->getWidthForLLVMType(fi->getType());
             ref<ConstantExpr> arg = state.symbolic().toConstant(eval(ki, 0, llvmState).value, "floating point");
             if (arg->getWidth() > 64)
-                throw LLVMExecutorException("Unsupported FPTrunc operation");
+                throw InterpreterException("Unsupported FPTrunc operation");
             uint64_t value = floats::trunc(arg->getZExtValue(), resultType, arg->getWidth());
             llvmState.bindLocal(ki, ConstantExpr::alloc(value, resultType));
             break;
@@ -1252,7 +1236,7 @@ void Executor::executeInstruction(ExecutionState &state, LLVMInterpreterState &l
             Expr::Width resultType = m_kmodule->getWidthForLLVMType(fi->getType());
             ref<ConstantExpr> arg = state.symbolic().toConstant(eval(ki, 0, llvmState).value, "floating point");
             if (arg->getWidth() > 64)
-                throw LLVMExecutorException("Unsupported FPExt operation");
+                throw InterpreterException("Unsupported FPExt operation");
             uint64_t value = floats::ext(arg->getZExtValue(), resultType, arg->getWidth());
             llvmState.bindLocal(ki, ConstantExpr::alloc(value, resultType));
             break;
@@ -1263,7 +1247,7 @@ void Executor::executeInstruction(ExecutionState &state, LLVMInterpreterState &l
             Expr::Width resultType = m_kmodule->getWidthForLLVMType(fi->getType());
             ref<ConstantExpr> arg = state.symbolic().toConstant(eval(ki, 0, llvmState).value, "floating point");
             if (arg->getWidth() > 64)
-                throw LLVMExecutorException("Unsupported FPToUI operation");
+                throw InterpreterException("Unsupported FPToUI operation");
             uint64_t value = floats::toUnsignedInt(arg->getZExtValue(), resultType, arg->getWidth());
             llvmState.bindLocal(ki, ConstantExpr::alloc(value, resultType));
             break;
@@ -1274,7 +1258,7 @@ void Executor::executeInstruction(ExecutionState &state, LLVMInterpreterState &l
             Expr::Width resultType = m_kmodule->getWidthForLLVMType(fi->getType());
             ref<ConstantExpr> arg = state.symbolic().toConstant(eval(ki, 0, llvmState).value, "floating point");
             if (arg->getWidth() > 64)
-                throw LLVMExecutorException("Unsupported FPToSI operation");
+                throw InterpreterException("Unsupported FPToSI operation");
             uint64_t value = floats::toSignedInt(arg->getZExtValue(), resultType, arg->getWidth());
             llvmState.bindLocal(ki, ConstantExpr::alloc(value, resultType));
             break;
@@ -1285,7 +1269,7 @@ void Executor::executeInstruction(ExecutionState &state, LLVMInterpreterState &l
             Expr::Width resultType = m_kmodule->getWidthForLLVMType(fi->getType());
             ref<ConstantExpr> arg = state.symbolic().toConstant(eval(ki, 0, llvmState).value, "floating point");
             if (arg->getWidth() > 64)
-                throw LLVMExecutorException("Unsupported UIToFP operation");
+                throw InterpreterException("Unsupported UIToFP operation");
             uint64_t value = floats::UnsignedIntToFP(arg->getZExtValue(), resultType);
             llvmState.bindLocal(ki, ConstantExpr::alloc(value, resultType));
             break;
@@ -1296,7 +1280,7 @@ void Executor::executeInstruction(ExecutionState &state, LLVMInterpreterState &l
             Expr::Width resultType = m_kmodule->getWidthForLLVMType(fi->getType());
             ref<ConstantExpr> arg = state.symbolic().toConstant(eval(ki, 0, llvmState).value, "floating point");
             if (arg->getWidth() > 64)
-                throw LLVMExecutorException("Unsupported SIToFP operation");
+                throw InterpreterException("Unsupported SIToFP operation");
             uint64_t value = floats::SignedIntToFP(arg->getZExtValue(), resultType, arg->getWidth());
             llvmState.bindLocal(ki, ConstantExpr::alloc(value, resultType));
             break;
@@ -1431,7 +1415,7 @@ void Executor::executeInstruction(ExecutionState &state, LLVMInterpreterState &l
 
             ConstantExpr *cIdx = dyn_cast<ConstantExpr>(idx);
             if (cIdx == NULL) {
-                throw LLVMExecutorException("InsertElement, support for symbolic index not implemented");
+                throw InterpreterException("InsertElement, support for symbolic index not implemented");
             }
             uint64_t iIdx = cIdx->getZExtValue();
             const auto *vt = cast<llvm::FixedVectorType>(iei->getType());
@@ -1439,7 +1423,7 @@ void Executor::executeInstruction(ExecutionState &state, LLVMInterpreterState &l
 
             if (iIdx >= vt->getNumElements()) {
                 // Out of bounds write
-                throw LLVMExecutorException("Out of bounds write when inserting element");
+                throw InterpreterException("Out of bounds write when inserting element");
             }
 
             const unsigned elementCount = vt->getNumElements();
@@ -1463,7 +1447,7 @@ void Executor::executeInstruction(ExecutionState &state, LLVMInterpreterState &l
 
             ConstantExpr *cIdx = dyn_cast<ConstantExpr>(idx);
             if (cIdx == NULL) {
-                throw LLVMExecutorException("ExtractElement, support for symbolic index not implemented");
+                throw InterpreterException("ExtractElement, support for symbolic index not implemented");
             }
             uint64_t iIdx = cIdx->getZExtValue();
             const auto *vt = cast<llvm::FixedVectorType>(eei->getVectorOperandType());
@@ -1471,7 +1455,7 @@ void Executor::executeInstruction(ExecutionState &state, LLVMInterpreterState &l
 
             if (iIdx >= vt->getNumElements()) {
                 // Out of bounds read
-                throw LLVMExecutorException("Out of bounds read when extracting element");
+                throw InterpreterException("Out of bounds read when extracting element");
             }
 
             unsigned bitOffset = EltBits * iIdx;
@@ -1482,7 +1466,7 @@ void Executor::executeInstruction(ExecutionState &state, LLVMInterpreterState &l
         case Instruction::ShuffleVector:
             // Should never happen due to Scalarizer pass removing ShuffleVector
             // instructions.
-            throw LLVMExecutorException("Unexpected ShuffleVector instruction");
+            throw InterpreterException("Unexpected ShuffleVector instruction");
             break;
 
         // Other instructions...
@@ -1491,7 +1475,7 @@ void Executor::executeInstruction(ExecutionState &state, LLVMInterpreterState &l
             std::string errstr;
             llvm::raw_string_ostream err(errstr);
             err << *i;
-            throw LLVMExecutorException("illegal instruction " + errstr);
+            throw InterpreterException("illegal instruction " + errstr);
         }
 
         break;
@@ -1510,21 +1494,8 @@ static bool isInt128(Type *type) {
            structType->getElementType(1)->isIntegerTy(64);
 }
 
-uint64_t Executor::concretizeArgument(ExecutionState &state, ref<Expr> argument) {
-    ref<Expr> arg = state.symbolic().toUnique(argument);
-    if (ConstantExpr *CE = dyn_cast<ConstantExpr>(arg)) {
-        return CE->getZExtValue();
-    }
-
-    auto concreteArg = dyn_cast<ConstantExpr>(state.symbolic().concolics()->evaluate(arg));
-    assert(concreteArg && "Could not evaluate argument");
-
-    forkAndRestart(state, EqExpr::create(concreteArg, arg));
-    return concreteArg->getZExtValue();
-}
-
-void Executor::callExternalFunction(ExecutionState &state, LLVMInterpreterState &llvmState, KInstruction *target,
-                                    Function *function, std::vector<ref<Expr>> &arguments) {
+void LLVMInterpreter::callExternalFunction(ExecutionState &state, LLVMInterpreterState &llvmState, KInstruction *target,
+                                           Function *function, std::vector<ref<Expr>> &arguments) {
     // check if specialFunctionHandler wants it
     if (m_specialFunctionHandler->handle(state, llvmState, function, target, arguments)) {
         return;
@@ -1533,7 +1504,7 @@ void Executor::callExternalFunction(ExecutionState &state, LLVMInterpreterState 
     ExternalDispatcher::Arguments cas;
 
     for (const auto &argument : arguments) {
-        cas.push_back(concretizeArgument(state, argument));
+        cas.push_back(forkAndConcretize(state, argument)->getZExtValue());
     }
 
     if (!SuppressExternalWarnings) {
@@ -1551,18 +1522,18 @@ void Executor::callExternalFunction(ExecutionState &state, LLVMInterpreterState 
 
     ExternalDispatcher::result_t result;
     auto targetFunction =
-        (ExternalDispatcher::external_fcn_t) m_externalDispatcher->resolveSymbol(function->getName().str());
+        (ExternalDispatcher::external_fcn_t) m_externalDispatcher.resolveSymbol(function->getName().str());
     if (!targetFunction) {
         std::stringstream ss;
         ss << "Could not find address of external function " << function->getName().str();
-        throw LLVMExecutorException(ss.str());
+        throw InterpreterException(ss.str());
         return;
     }
 
     std::stringstream ss;
-    if (!m_externalDispatcher->call(targetFunction, cas, &result, ss)) {
+    if (!m_externalDispatcher.call(targetFunction, cas, &result, ss)) {
         ss << ": " << function->getName().str();
-        throw LLVMExecutorException(ss.str());
+        throw InterpreterException(ss.str());
         return;
     }
 
@@ -1589,8 +1560,8 @@ void Executor::callExternalFunction(ExecutionState &state, LLVMInterpreterState 
                 break;
             default:
                 if (!isInt128(resultType)) {
-                    throw LLVMExecutorException("Unsupported return type of external function " +
-                                                function->getName().str());
+                    throw InterpreterException("Unsupported return type of external function " +
+                                               function->getName().str());
                 }
                 resultExpr = ConstantExpr::alloc(APInt(128, {(uint64_t) result, (uint64_t) (result >> 64)}));
                 break;
@@ -1602,9 +1573,9 @@ void Executor::callExternalFunction(ExecutionState &state, LLVMInterpreterState 
 
 /***/
 
-void Executor::executeMemoryOperation(ExecutionState &state, LLVMInterpreterState &llvmState, bool isWrite,
-                                      ref<Expr> address, ref<Expr> value /* undef if read */,
-                                      KInstruction *target /* undef if write */) {
+void LLVMInterpreter::executeMemoryOperation(ExecutionState &state, LLVMInterpreterState &llvmState, bool isWrite,
+                                             ref<Expr> address, ref<Expr> value /* undef if read */,
+                                             KInstruction *target /* undef if write */) {
     Expr::Width type = (isWrite ? value->getWidth() : m_kmodule->getWidthForLLVMType(target->inst->getType()));
     unsigned bytes = Expr::getMinBytesForWidth(type);
 
@@ -1697,6 +1668,6 @@ void Executor::executeMemoryOperation(ExecutionState &state, LLVMInterpreterStat
     }
 }
 
-void Executor::addSpecialFunctionHandler(Function *function, FunctionHandler handler) {
+void LLVMInterpreter::addSpecialFunctionHandler(Function *function, FunctionHandler handler) {
     m_specialFunctionHandler->addUHandler(function, handler);
 }

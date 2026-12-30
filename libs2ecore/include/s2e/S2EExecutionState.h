@@ -152,7 +152,7 @@ class S2EExecutionState final : public klee::ExecutionState,
     std::string getUniqueVarName(const std::string &name, std::string &rawVar);
 
 public:
-    explicit S2EExecutionState(klee::Executor &executor);
+    explicit S2EExecutionState(klee::LLVMInterpreter &interpreter);
     ~S2EExecutionState();
 
     klee::SymbolicState &symbolic() override {

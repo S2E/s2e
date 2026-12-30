@@ -21,11 +21,10 @@
 /// SOFTWARE.
 ///
 
-#include <iomanip>
-
 #include "klee/LLVMInterpreterState.h"
 
 #include "klee/Common.h"
+#include "klee/LLVMInterpreter.h"
 #include "klee/Memory.h"
 
 #include "llvm/IR/Instructions.h"
@@ -42,8 +41,12 @@ cl::opt<bool> DebugPrintInstructions("debug-print-instructions", cl::desc("Print
 extern cl::opt<bool> DebugLogStateMerge;
 
 LLVMInterpreterState::LLVMInterpreterState(const LLVMInterpreterState &o, SymbolicState &symbolic)
-    : m_symbolic(symbolic), m_executor(o.m_executor), pc(o.pc), prevPC(o.prevPC), stack(o.stack),
+    : m_symbolic(symbolic), m_interpreter(o.m_interpreter), pc(o.pc), prevPC(o.prevPC), stack(o.stack),
       incomingBBIndex(o.incomingBBIndex) {
+}
+
+Interpreter &LLVMInterpreterState::interpreter() const {
+    return m_interpreter;
 }
 
 void LLVMInterpreterState::reset() {
@@ -53,17 +56,6 @@ void LLVMInterpreterState::reset() {
 
     pc = nullptr;
     prevPC = nullptr;
-}
-
-void LLVMInterpreterState::prepareFunction(KFunction *kf, const std::vector<ref<Expr>> &args) {
-    assert(stack.empty() && !pc && !prevPC);
-
-    pushFrame(KInstIterator(), kf);
-    pc = kf->getInstructions();
-
-    for (unsigned i = 0; i < args.size(); ++i) {
-        bindArgument(kf, i, args[i]);
-    }
 }
 
 void LLVMInterpreterState::setResult(const ref<Expr> &result) {
@@ -121,29 +113,29 @@ void LLVMInterpreterState::transferToBasicBlock(BasicBlock *dst, BasicBlock *src
     }
 }
 
-void LLVMInterpreterState::printStack(std::stringstream &msg) const {
-    msg << "Stack: \n";
+void LLVMInterpreterState::printStack(llvm::raw_ostream &os) const {
+    os << "Stack: \n";
     unsigned idx = 0;
     for (stack_ty::const_reverse_iterator it = stack.rbegin(), ie = stack.rend(); it != ie; ++it) {
         const StackFrame &sf = *it;
         Function *f = sf.kf->getFunction();
 
-        msg << "\t#" << idx++ << " " << std::setw(8) << std::setfill('0') << " in " << f->getName().str() << " (";
+        os << "\t#" << idx++ << " in " << f->getName().str() << " (";
 
         // Yawn, we could go up and print varargs if we wanted to.
         unsigned index = 0;
         for (Function::arg_iterator ai = f->arg_begin(), ae = f->arg_end(); ai != ae; ++ai) {
             if (ai != f->arg_begin())
-                msg << ", ";
+                os << ", ";
 
-            msg << ai->getName().str();
+            os << ai->getName().str();
             // XXX should go through function
             ref<Expr> value = sf.locals[sf.kf->getArgRegister(index++)].value;
-            msg << " [" << m_symbolic.concolics()->evaluate(value) << "]";
+            os << " [" << m_symbolic.concolics()->evaluate(value) << "]";
         }
-        msg << ")";
+        os << ")";
 
-        msg << "\n";
+        os << "\n";
     }
 }
 
@@ -208,10 +200,9 @@ bool LLVMInterpreterState::mergeable(const IInterpreterState &o) const {
         if (DebugLogStateMerge) {
             m << "merge failed: different KLEE pc\n" << *(*pc).inst << "\n" << *(*b.pc).inst << "\n";
 
-            std::stringstream ss;
-            printStack(ss);
-            b.printStack(ss);
-            m << ss.str() << "\n";
+            printStack(m);
+            b.printStack(m);
+            m << "\n";
         }
         return false;
     }

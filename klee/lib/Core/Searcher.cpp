@@ -9,8 +9,6 @@
 
 #include "klee/Common.h"
 
-#include "klee/Executor.h"
-
 #include "klee/ExecutionState.h"
 #include "klee/Internal/Module/KInstruction.h"
 #include "klee/Internal/Module/KModule.h"

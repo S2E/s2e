@@ -242,7 +242,7 @@ void KModule::prepare() {
     legacy::PassManager pm;
     pm.add(new RaiseAsmPass());
 
-    // This pass will scalarize as much code as possible so that the Executor
+    // This pass will scalarize as much code as possible so that the Interpreter
     // does not need to handle operands of vector type for most instructions
     // other than InsertElementInst and ExtractElementInst.
     //
@@ -305,7 +305,7 @@ void KModule::prepare() {
     pm3.add(operandTypeCheckPass);
     pm3.run(*module);
 
-    // Enforce the operand type invariants that the Executor expects.  This
+    // Enforce the operand type invariants that the Interpreter expects.  This
     // implicitly depends on the "Scalarizer" pass to be run in order to succeed
     // in the presence of vector instructions.
     if (!operandTypeCheckPass->checkPassed()) {

@@ -36,7 +36,7 @@
 
 namespace klee {
 
-class Executor;
+class Interpreter;
 
 /// The state of one interpreter, as InterpreterStack and the loop that runs the stack
 /// see it.
@@ -45,7 +45,7 @@ public:
     virtual ~IInterpreterState() = default;
 
     /// Returns the interpreter that runs the code.
-    virtual Executor &executor() const = 0;
+    virtual Interpreter &interpreter() const = 0;
 
     /// Receives the result of the code that this one called. The result is null if
     /// that code returns nothing.
@@ -59,6 +59,9 @@ public:
 
     /// Prints the current instruction.
     virtual void printInstruction(llvm::raw_ostream &os) const = 0;
+
+    /// Prints the functions or the blocks that are running, one per line.
+    virtual void printStack(llvm::raw_ostream &os) const = 0;
 
     /// Checks whether merge() can combine the two states.
     virtual bool mergeable(const IInterpreterState &b) const = 0;
@@ -141,6 +144,9 @@ public:
 
     /// Returns the result of the last code and forgets it. The stack must be empty.
     ref<Expr> takeResult();
+
+    /// Prints what the active interpreters are running, from the top to the bottom.
+    void print(llvm::raw_ostream &os) const;
 
     /// Checks whether merge() can combine the two stacks. This requires that the same
     /// interpreters are active in the same order.

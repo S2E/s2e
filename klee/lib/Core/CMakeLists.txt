@@ -13,8 +13,9 @@ klee_add_component(kleeCore
 	CoreStats.cpp
 	InterpreterStack.cpp
 	LLVMInterpreterState.cpp
-	Executor.cpp
+	Interpreter.cpp
 	ExternalDispatcher.cpp
+	LLVMInterpreter.cpp
 	Memory.cpp
 	Searcher.cpp
 	SpecialFunctionHandler.cpp

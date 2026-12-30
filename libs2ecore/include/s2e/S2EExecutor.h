@@ -26,21 +26,20 @@
 
 #include <unordered_map>
 
-#include <klee/Executor.h>
+#include <klee/IStateForker.h>
+#include <klee/StateManager.h>
 #include <llvm/Support/raw_ostream.h>
 #include <s2e/s2e_libcpu.h>
 #include <timer.h>
 
 #include "S2EExecutionState.h"
+#include "S2EExternalDispatcher.h"
+#include "S2ELLVMInterpreter.h"
 #include "S2ETranslationBlock.h"
 
 struct TranslationBlock;
 struct CPUX86State;
 class TCGLLVMTranslator;
-
-namespace klee {
-struct Query;
-}
 
 namespace s2e {
 
@@ -50,10 +49,19 @@ struct S2ETranslationBlock;
 
 class CpuExitException {};
 
-class S2EExecutor : public klee::Executor {
+/// Owns the states and the interpreters, and decides which one runs a translation block.
+class S2EExecutor : public klee::IStateForker {
 protected:
     S2E *m_s2e;
-    TCGLLVMTranslator *m_llvmTranslator;
+
+    S2EExternalDispatcher m_externalDispatcher;
+
+    // The destructor of a translation block removes its function from the module of the
+    // LLVM interpreter. The states and m_s2eTbs refer to translation blocks, so they must be
+    // declared after the interpreter.
+    S2ELLVMInterpreter m_llvmInterpreter;
+
+    klee::StateManager m_stateManager;
 
     bool m_executeAlwaysKlee;
 
@@ -69,9 +77,8 @@ public:
     virtual ~S2EExecutor();
 
     /** Called on fork, used to trace forks */
-    StatePair fork(klee::ExecutionState &current, const klee::ref<klee::Expr> &condition,
-                   bool keepConditionTrueInCurrentState,
-                   std::function<void(klee::ExecutionStatePtr, const StatePair &)> onBeforeNotify) override;
+    klee::StatePair fork(klee::ExecutionState &current, const klee::ref<klee::Expr> &condition,
+                         bool keepConditionTrueInCurrentState, klee::ForkCallback onBeforeNotify) override;
 
     // A special version of fork() which does not take any symbolic condition,
     // so internally it will just work like the regular fork method
@@ -81,13 +88,21 @@ public:
     // in their plugin code and switch back to the cloned state later.
     // Note that `current` state must be running in symbolic mode before it is
     // passed to this method. To make sure your state is running in symbolic mode,
-    // do this before calling Executor::fork().
+    // do this before calling fork().
     // ```
     // if (state->needToJumpToSymbolic()) {
     //     state->jumpToSymbolic();
     // }
     // ```
-    StatePair fork(klee::ExecutionState &current);
+    klee::StatePair fork(klee::ExecutionState &current);
+
+    const klee::StateSet &states() const {
+        return m_stateManager.states();
+    }
+
+    S2ELLVMInterpreter &getLLVMInterpreter() {
+        return m_llvmInterpreter;
+    }
 
     void flushTb();
 
@@ -135,8 +150,8 @@ public:
         m_stateManager.setSearcher(s);
     }
 
-    StatePair forkCondition(S2EExecutionState *state, klee::ref<klee::Expr> condition,
-                            bool keepConditionTrueInCurrentState = false);
+    klee::StatePair forkCondition(S2EExecutionState *state, klee::ref<klee::Expr> condition,
+                                  bool keepConditionTrueInCurrentState = false);
 
     std::vector<klee::ExecutionStatePtr> forkValues(S2EExecutionState *state, bool isSeedState,
                                                     klee::ref<klee::Expr> expr,
@@ -161,15 +176,11 @@ public:
 
     /// Prints each LLVM instruction that runs to the debug log.
     void setTraceInstructions(bool enable) {
-        m_traceInstructions = enable;
+        m_llvmInterpreter.setTraceInstructions(enable);
     }
 
 protected:
     void updateClockScaling();
-
-    /// Pushes an LLVM function on the stack of the state.
-    void prepareFunctionExecution(S2EExecutionState *state, llvm::Function *function,
-                                  const std::vector<klee::ref<klee::Expr>> &args);
 
     /// Runs the interpreters on the stack of the state until the stack is empty.
     ///
@@ -178,8 +189,6 @@ protected:
     ///
     /// @return the result of the last code, or null if it returns nothing
     klee::ref<klee::Expr> runStack(S2EExecutionState *state);
-
-    void traceInstruction(klee::ExecutionState &state, klee::KInstruction *ki) override;
 
     uintptr_t executeTranslationBlockKlee(S2EExecutionState *state, TranslationBlock *tb);
 
@@ -197,26 +206,22 @@ protected:
     void initializeStateSwitchTimer();
     static void stateSwitchTimerCallback(void *opaque);
 
-    void registerFunctionHandlers(llvm::Module &module);
-
-    void replaceExternalFunctionsWithSpecialHandlers();
-    void disableConcreteLLVMHelpers();
-
 private:
     // If `condition` is a nullptr, then no path constraints will be added.
-    StatePair doFork(S2EExecutionState &current, const klee::ref<klee::Expr> &condition,
-                     bool keepConditionTrueInCurrentState, klee::ExecutionStatePtr &newState);
+    klee::StatePair doFork(S2EExecutionState &current, const klee::ref<klee::Expr> &condition,
+                           bool keepConditionTrueInCurrentState, klee::ExecutionStatePtr &newState);
 
-    StatePair unconditionalFork(S2EExecutionState &current, klee::ExecutionStatePtr &newState);
+    klee::StatePair unconditionalFork(S2EExecutionState &current, klee::ExecutionStatePtr &newState);
 
-    StatePair conditionalFork(S2EExecutionState &current, const klee::ref<klee::Expr> &condition_,
-                              bool keepConditionTrueInCurrentState, klee::ExecutionStatePtr &newState);
+    klee::StatePair conditionalFork(S2EExecutionState &current, const klee::ref<klee::Expr> &condition_,
+                                    bool keepConditionTrueInCurrentState, klee::ExecutionStatePtr &newState);
 
     /// When the fork is complete and state properly updated,
     /// notify the S2EExecutor, so that it can generate an onFork event.
     /// Sending notification after the fork completed
     /// allows plugins to kill states and exit to the CPU loop safely.
-    void notifyFork(klee::ExecutionState &originalState, const klee::ref<klee::Expr> &condition, StatePair &targets);
+    void notifyFork(klee::ExecutionState &originalState, const klee::ref<klee::Expr> &condition,
+                    klee::StatePair &targets);
 };
 
 } // namespace s2e

@@ -18,7 +18,7 @@
 #include "klee/Internal/Module/KInstruction.h"
 #include "klee/Internal/Module/KModule.h"
 
-#include "klee/Executor.h"
+#include "klee/LLVMInterpreter.h"
 
 #include "llvm/ADT/Twine.h"
 #include "llvm/IR/Module.h"
@@ -59,7 +59,7 @@ HandlerInfo handlerInfo[] = {
 #undef add
 };
 
-SpecialFunctionHandler::SpecialFunctionHandler(Executor &_executor) : executor(_executor) {
+SpecialFunctionHandler::SpecialFunctionHandler(LLVMInterpreter &_interpreter) : interpreter(_interpreter) {
 }
 
 void SpecialFunctionHandler::prepare(const llvm::Module &mod) {
@@ -112,7 +112,7 @@ bool SpecialFunctionHandler::handle(ExecutionState &state, LLVMInterpreterState 
         bool hasReturnValue = it->second.second;
         // FIXME: Check this... add test?
         if (!hasReturnValue && !target->inst->use_empty()) {
-            throw LLVMExecutorException("expected return value from void special function");
+            throw InterpreterException("expected return value from void special function");
         } else {
             (this->*h)(state, llvmState, target, arguments);
         }
@@ -125,9 +125,9 @@ bool SpecialFunctionHandler::handle(ExecutionState &state, LLVMInterpreterState 
         bool hasReturnValue = uit->second.second;
         // FIXME: Check this... add test?
         if (!hasReturnValue && !target->inst->use_empty()) {
-            throw LLVMExecutorException("expected return value from void special function");
+            throw InterpreterException("expected return value from void special function");
         } else {
-            h(&executor, &state, llvmState, target, arguments);
+            h(&interpreter, &state, llvmState, target, arguments);
         }
         return true;
     }
@@ -138,9 +138,9 @@ bool SpecialFunctionHandler::handle(ExecutionState &state, LLVMInterpreterState 
 void SpecialFunctionHandler::handleMemMove(ExecutionState &state, LLVMInterpreterState &llvmState, KInstruction *target,
                                            std::vector<ref<Expr>> &arguments) {
     assert(arguments.size() == 3);
-    auto dst = executor.concretizeArgument(state, arguments[0]);
-    auto src = executor.concretizeArgument(state, arguments[1]);
-    auto size = executor.concretizeArgument(state, arguments[2]);
+    auto dst = interpreter.forkAndConcretize(state, arguments[0])->getZExtValue();
+    auto src = interpreter.forkAndConcretize(state, arguments[1])->getZExtValue();
+    auto size = interpreter.forkAndConcretize(state, arguments[2])->getZExtValue();
 
     // Read everything first, because the regions of memmove may overlap.
     std::vector<ref<Expr>> data;
@@ -159,9 +159,9 @@ void SpecialFunctionHandler::handleMemMove(ExecutionState &state, LLVMInterprete
 void SpecialFunctionHandler::handleMemSet(ExecutionState &state, LLVMInterpreterState &llvmState, KInstruction *target,
                                           std::vector<ref<Expr>> &arguments) {
     assert(arguments.size() == 3);
-    auto dst = executor.concretizeArgument(state, arguments[0]);
+    auto dst = interpreter.forkAndConcretize(state, arguments[0])->getZExtValue();
     auto value = ExtractExpr::create(arguments[1], 0, Expr::Int8);
-    auto size = executor.concretizeArgument(state, arguments[2]);
+    auto size = interpreter.forkAndConcretize(state, arguments[2])->getZExtValue();
 
     for (uint64_t i = 0; i < size; ++i) {
         state.symbolic().executeMemoryWrite(dst + i, value);
@@ -172,14 +172,14 @@ void SpecialFunctionHandler::handleMemSet(ExecutionState &state, LLVMInterpreter
 
 void SpecialFunctionHandler::handleSqrtf(ExecutionState &state, LLVMInterpreterState &llvmState, KInstruction *target,
                                          std::vector<ref<Expr>> &arguments) {
-    auto value = std::bit_cast<float>((uint32_t) executor.concretizeArgument(state, arguments[0]));
+    auto value = std::bit_cast<float>((uint32_t) interpreter.forkAndConcretize(state, arguments[0])->getZExtValue());
     llvmState.bindLocal(target, ConstantExpr::create(std::bit_cast<uint32_t>(sqrtf(value)), Expr::Int32));
 }
 
 void SpecialFunctionHandler::callMathFunction(double (*function)(double), ExecutionState &state,
                                               LLVMInterpreterState &llvmState, KInstruction *target,
                                               const std::vector<ref<Expr>> &arguments) {
-    auto value = std::bit_cast<double>(executor.concretizeArgument(state, arguments[0]));
+    auto value = std::bit_cast<double>(interpreter.forkAndConcretize(state, arguments[0])->getZExtValue());
     llvmState.bindLocal(target, ConstantExpr::create(std::bit_cast<uint64_t>(function(value)), Expr::Int64));
 }
 

@@ -56,7 +56,7 @@ void *int_to_ptr(unsigned long x) {
 /// Instruction::Call where the callee is a non-constant SSA value.
 ///
 /// The caller must supply a concrete (non-symbolic) function pointer so
-/// that the executor can resolve the callee at interpretation time.
+/// that the interpreter can resolve the callee at interpretation time.
 int apply(int (*fn)(int), int x) {
     return fn(x);
 }

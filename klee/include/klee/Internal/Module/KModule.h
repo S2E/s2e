@@ -34,7 +34,6 @@ class GlobalValue;
 
 namespace klee {
 struct Cell;
-class Executor;
 class Expr;
 struct KInstruction;
 struct KGEPInstruction;

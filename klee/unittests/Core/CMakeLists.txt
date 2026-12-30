@@ -1,11 +1,11 @@
 add_klee_unit_test(CoreTest AddressSpaceTest.cpp ConcreteBufferTest.cpp SymbolicStateTest.cpp)
-add_klee_unit_test(ExecutorTest ExecutorTest.cpp)
+add_klee_unit_test(InterpreterTest InterpreterTest.cpp)
 
 llvm_map_components_to_libnames(LLVM_LIBS core support transformutils scalaropts codegen passes analysis)
-llvm_map_components_to_libnames(LLVM_EXECUTOR_LIBS core support transformutils scalaropts codegen passes analysis ipo bitreader)
+llvm_map_components_to_libnames(LLVM_INTERPRETER_LIBS core support transformutils scalaropts codegen passes analysis ipo bitreader)
 
 target_link_libraries(CoreTest PRIVATE kleeCore kleeModule kleaverSolver kleaverExpr kleeSupport kleeBasic ${LLVM_LIBS})
-target_link_libraries(ExecutorTest PRIVATE kleeCore kleeModule kleaverSolver kleaverExpr kleeSupport kleeBasic ${LLVM_EXECUTOR_LIBS})
+target_link_libraries(InterpreterTest PRIVATE kleeCore kleeModule kleaverSolver kleaverExpr kleeSupport kleeBasic ${LLVM_INTERPRETER_LIBS})
 
 # Compile C sources to LLVM bitcode and expose their paths to the test.
 find_program(CLANG_EXECUTABLE NAMES clang-19 clang REQUIRED)
@@ -20,7 +20,7 @@ function(add_bitcode_fixture src)
         COMMENT "Compiling ${src}.c to LLVM bitcode"
     )
     add_custom_target(${src}_bc DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/${src}.bc)
-    add_dependencies(ExecutorTest ${src}_bc)
+    add_dependencies(InterpreterTest ${src}_bc)
 endfunction()
 
 foreach(src add compute function)
@@ -39,7 +39,7 @@ add_bitcode_fixture(noalias -O2 -ffp-contract=off)
 add_bitcode_fixture(memfuncs -O0)
 add_bitcode_fixture(mathfuncs -O0)
 
-target_compile_definitions(ExecutorTest PRIVATE
+target_compile_definitions(InterpreterTest PRIVATE
     ADD_BC_PATH="${CMAKE_CURRENT_BINARY_DIR}/add.bc"
     COMPUTE_BC_PATH="${CMAKE_CURRENT_BINARY_DIR}/compute.bc"
     FUNCTION_BC_PATH="${CMAKE_CURRENT_BINARY_DIR}/function.bc"

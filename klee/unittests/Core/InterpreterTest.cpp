@@ -39,10 +39,11 @@
 #include "llvm/Support/MemoryBuffer.h"
 
 #include <klee/ExecutionState.h>
-#include <klee/Executor.h>
 #include <klee/Expr.h>
+#include <klee/ExternalDispatcher.h>
 #include <klee/Internal/Module/KInstruction.h>
 #include <klee/Internal/Module/KModule.h>
+#include <klee/LLVMInterpreter.h>
 #include <klee/LLVMInterpreterState.h>
 #include <klee/Stats/CoreStats.h>
 
@@ -65,15 +66,66 @@ extern "C" unsigned __int128 native_add128(unsigned __int128 a, unsigned __int12
 
 namespace {
 
-/// The exception that TestExecutor::fork() throws after interruptNextFork().
+/// The exception that TestInterpreter::fork() throws after interruptNextFork().
 class ForkInterrupted {};
 
-/// A state that has only what the interpreter of LLVM code needs.
+/// The state of CallerInterpreter, which calls an LLVM function.
+class CallerState : public IInterpreterState {
+    Interpreter &m_interpreter;
+
+public:
+    llvm::Function *function = nullptr;
+    ref<Expr> argument;
+    ref<Expr> result;
+    bool called = false;
+
+    explicit CallerState(Interpreter &interpreter) : m_interpreter(interpreter) {
+    }
+
+    Interpreter &interpreter() const override {
+        return m_interpreter;
+    }
+
+    void setResult(const ref<Expr> &r) override {
+        result = r;
+    }
+
+    void restartInstruction() override {
+        called = false;
+    }
+
+    void reset() override {
+        function = nullptr;
+        argument = nullptr;
+        result = nullptr;
+        called = false;
+    }
+
+    void printInstruction(llvm::raw_ostream &os) const override {
+        os << "caller";
+    }
+
+    bool mergeable(const IInterpreterState &b) const override {
+        const auto &other = static_cast<const CallerState &>(b);
+        return function == other.function && called == other.called;
+    }
+
+    void printStack(llvm::raw_ostream &os) const override {
+        os << "caller\n";
+    }
+
+    void merge(const IInterpreterState &b, const ref<Expr> &inA) override {
+        argument = SelectExpr::create(inA, argument, static_cast<const CallerState &>(b).argument);
+    }
+};
+
+/// A state that has what the interpreter of LLVM code and CallerInterpreter need.
 class TestExecutionState : public ExecutionState, private IAddressSpaceListener, private IConcretizationListener {
     SymbolicState m_symbolic;
 
 public:
     LLVMInterpreterState m_llvm;
+    CallerState m_caller;
 
 private:
     InterpreterStack m_interpreters;
@@ -93,13 +145,14 @@ private:
     }
 
 public:
-    explicit TestExecutionState(Executor &executor)
-        : m_symbolic(*this, *this), m_llvm(m_symbolic, executor), m_interpreters({&m_llvm}) {
+    TestExecutionState(LLVMInterpreter &interpreter, Interpreter &callerInterpreter)
+        : m_symbolic(*this, *this), m_llvm(m_symbolic, interpreter), m_caller(callerInterpreter),
+          m_interpreters({&m_llvm, &m_caller}) {
     }
 
     TestExecutionState(const TestExecutionState &o)
         : m_symbolic(o.m_symbolic, Assignment::create(o.m_symbolic.concolics()), *this, *this),
-          m_llvm(o.m_llvm, m_symbolic), m_interpreters(o.m_interpreters, {&m_llvm}) {
+          m_llvm(o.m_llvm, m_symbolic), m_caller(o.m_caller), m_interpreters(o.m_interpreters, {&m_llvm, &m_caller}) {
     }
 
     SymbolicState &symbolic() override {
@@ -121,14 +174,15 @@ public:
 
 using TestExecutionStatePtr = boost::intrusive_ptr<TestExecutionState>;
 
-/// Minimal Executor subclass for unit testing.
+/// Minimal LLVMInterpreter subclass for unit testing.
 ///
 /// Implements fork() without creating new states.
 ///
 /// The constructor either creates an empty module (with a standard x86-64 data
 /// layout) or loads one from a bitcode file.  In both cases the module is owned
-/// by the executor and activated automatically; callers cannot replace it.
-class TestExecutor : public Executor {
+/// by the interpreter and activated automatically; callers cannot replace it.
+class TestInterpreter : public IStateForker, public LLVMInterpreter {
+    ExternalDispatcher m_dispatcher;
     bool m_interruptNextFork = false;
     unsigned m_forkCount = 0;
 
@@ -153,10 +207,11 @@ class TestExecutor : public Executor {
     }
 
 public:
-    /// Construct an executor backed by an empty module (no bitcodeFile) or by
+    /// Construct an interpreter backed by an empty module (no bitcodeFile) or by
     /// the module loaded from \p bitcodeFile.  The module is owned and
     /// activated by the constructor; setModule() is not accessible to callers.
-    explicit TestExecutor(llvm::LLVMContext &ctx, const char *bitcodeFile = nullptr) : Executor(ctx), m_ctx(ctx) {
+    explicit TestInterpreter(llvm::LLVMContext &ctx, const char *bitcodeFile = nullptr)
+        : LLVMInterpreter(*this, m_dispatcher), m_ctx(ctx) {
         if (bitcodeFile) {
             initFromBitcode(bitcodeFile);
         } else {
@@ -178,7 +233,7 @@ public:
     /// Does not create a new state. On a symbolic condition, the current state gets
     /// the condition as a constraint.
     StatePair fork(ExecutionState &current, const ref<Expr> &condition, bool keepConditionTrueInCurrentState,
-                   std::function<void(ExecutionStatePtr, const StatePair &)> onBeforeNotify) override {
+                   ForkCallback onBeforeNotify) override {
         StatePair sp;
         if (auto *ce = dyn_cast<klee::ConstantExpr>(condition)) {
             sp = ce->isTrue() ? StatePair(&current, nullptr) : StatePair(nullptr, &current);
@@ -209,31 +264,28 @@ public:
     /// Create an execution state that runs no code.
     ///
     /// Globals are initialized and module constants bound before returning.
-    TestExecutionStatePtr createState() {
-        auto state = TestExecutionStatePtr(new TestExecutionState(*this));
+    ///
+    /// \p callerInterpreter runs the CallerState of the state. Tests that do not use it
+    /// can leave it out.
+    TestExecutionStatePtr createState(Interpreter *callerInterpreter = nullptr) {
+        auto state =
+            TestExecutionStatePtr(new TestExecutionState(*this, callerInterpreter ? *callerInterpreter : *this));
         initializeGlobals(*state);
-        m_kmodule->bindModuleConstants(m_globalAddresses);
         return state;
     }
 
     /// Run \p fn and return its return-value expression.  nullptr is returned for
     /// void functions.
     ref<Expr> runFunction(TestExecutionState &state, llvm::Function *fn, const std::vector<ref<Expr>> &args) {
-        startFunction(state, fn, args);
+        pushFunction(state, state.m_llvm, fn, args);
         return runStack(state);
-    }
-
-    /// Set up the execution of \p fn.
-    void startFunction(TestExecutionState &state, llvm::Function *fn, const std::vector<ref<Expr>> &args) {
-        state.m_llvm.prepareFunction(m_kmodule->bindFunctionConstants(m_globalAddresses, fn), args);
-        state.interpreters().push(state.m_llvm);
     }
 
     /// Run the interpreters of the state until none is active, and return the result
     /// of the last one.
     ref<Expr> runStack(ExecutionState &state) {
         while (!state.interpreters().empty()) {
-            state.interpreters().top().executor().run(state);
+            state.interpreters().top().interpreter().run(state);
         }
         return state.interpreters().takeResult();
     }
@@ -243,8 +295,33 @@ public:
     /// Constructing a KFunction is what walks the operands of every
     /// instruction and interns the constant ones, so this is enough to
     /// exercise the operand classification on its own.
-    KFunction *prepareFunction(llvm::Function *fn) {
+    KFunction *bindFunction(llvm::Function *fn) {
         return m_kmodule->bindFunctionConstants(m_globalAddresses, fn);
+    }
+};
+
+/// An interpreter with a single instruction. It calls the LLVM function of the
+/// CallerState and returns the result plus 1000.
+class CallerInterpreter : public Interpreter {
+    LLVMInterpreter &m_llvmInterpreter;
+
+public:
+    CallerInterpreter(IStateForker &forker, ExternalDispatcher &dispatcher, LLVMInterpreter &llvmInterpreter)
+        : Interpreter(forker, dispatcher), m_llvmInterpreter(llvmInterpreter) {
+    }
+
+    void run(ExecutionState &s) override {
+        auto &state = static_cast<TestExecutionState &>(s);
+        auto &caller = state.m_caller;
+        ASSERT_EQ(&state.interpreters().top(), &caller);
+
+        if (caller.called) {
+            state.interpreters().finish(AddExpr::create(caller.result, klee::ConstantExpr::create(1000, Expr::Int32)));
+            return;
+        }
+
+        caller.called = true;
+        m_llvmInterpreter.pushFunction(state, state.m_llvm, caller.function, {caller.argument});
     }
 };
 
@@ -252,16 +329,16 @@ public:
 // Test: add(int, int) - simple two-value addition
 // ============================================================
 
-TEST(ExecutorTest, ConcreteAddReturnsCorrectValue) {
+TEST(InterpreterTest, ConcreteAddReturnsCorrectValue) {
     llvm::LLVMContext ctx;
-    TestExecutor executor(ctx, ADD_BC_PATH);
+    TestInterpreter interpreter(ctx, ADD_BC_PATH);
 
-    llvm::Function *fn = executor.getLLVMModule()->getFunction("add");
+    llvm::Function *fn = interpreter.getLLVMModule()->getFunction("add");
     ASSERT_NE(fn, nullptr) << "Function 'add' not found in module";
 
-    auto state = executor.createState();
+    auto state = interpreter.createState();
 
-    auto result = executor.runFunction(
+    auto result = interpreter.runFunction(
         *state, fn, {klee::ConstantExpr::create(5, Expr::Int32), klee::ConstantExpr::create(3, Expr::Int32)});
 
     ASSERT_NE(result.get(), nullptr);
@@ -272,14 +349,14 @@ TEST(ExecutorTest, ConcreteAddReturnsCorrectValue) {
 
 /// Checks that the statistics count each instruction once. The two functions differ
 /// by three instructions.
-TEST(ExecutorTest, InstructionsAreCountedOnce) {
+TEST(InterpreterTest, InstructionsAreCountedOnce) {
     llvm::LLVMContext ctx;
-    TestExecutor executor(ctx);
+    TestInterpreter interpreter(ctx);
     auto i32 = llvm::Type::getInt32Ty(ctx);
 
     auto countInstructions = [&](const char *name, unsigned addCount) {
         auto fn = llvm::Function::Create(llvm::FunctionType::get(i32, {i32}, false), llvm::Function::ExternalLinkage,
-                                         name, executor.getLLVMModule());
+                                         name, interpreter.getLLVMModule());
         llvm::IRBuilder<> builder(llvm::BasicBlock::Create(ctx, "entry", fn));
         llvm::Value *value = fn->getArg(0);
         for (unsigned i = 0; i < addCount; ++i) {
@@ -287,9 +364,9 @@ TEST(ExecutorTest, InstructionsAreCountedOnce) {
         }
         builder.CreateRet(value);
 
-        auto state = executor.createState();
+        auto state = interpreter.createState();
         auto before = klee::stats::instructions->getValue();
-        executor.runFunction(*state, fn, {klee::ConstantExpr::create(5, Expr::Int32)});
+        interpreter.runFunction(*state, fn, {klee::ConstantExpr::create(5, Expr::Int32)});
         return klee::stats::instructions->getValue() - before;
     };
 
@@ -311,7 +388,7 @@ TEST(ExecutorTest, InstructionsAreCountedOnce) {
 // The test asserts that the returned address equals the base + 32.
 // ============================================================
 
-TEST(ExecutorTest, GEPStructFieldReturnsCorrectOffset) {
+TEST(InterpreterTest, GEPStructFieldReturnsCorrectOffset) {
     llvm::LLVMContext ctx;
 
     auto *i32Ty = llvm::Type::getInt32Ty(ctx);
@@ -321,8 +398,8 @@ TEST(ExecutorTest, GEPStructFieldReturnsCorrectOffset) {
     auto *ptrTy = llvm::PointerType::getUnqual(ctx);
     auto *fnTy = llvm::FunctionType::get(ptrTy, {ptrTy}, /*isVarArg=*/false);
 
-    TestExecutor executor(ctx);
-    auto *mod = executor.getLLVMModule();
+    TestInterpreter interpreter(ctx);
+    auto *mod = interpreter.getLLVMModule();
 
     auto *fn = llvm::Function::Create(fnTy, llvm::Function::ExternalLinkage, "gep_field", mod);
     auto *bb = llvm::BasicBlock::Create(ctx, "entry", fn);
@@ -330,11 +407,11 @@ TEST(ExecutorTest, GEPStructFieldReturnsCorrectOffset) {
     auto *gep = builder.CreateStructGEP(structTy, fn->getArg(0), 1);
     builder.CreateRet(gep);
 
-    auto state = executor.createState();
+    auto state = interpreter.createState();
 
     constexpr uint64_t fakeBase = 0x1000;
-    unsigned ptrWidth = executor.getModule()->getDataLayout()->getPointerSizeInBits();
-    auto result = executor.runFunction(*state, fn, {klee::ConstantExpr::create(fakeBase, ptrWidth)});
+    unsigned ptrWidth = interpreter.getModule()->getDataLayout()->getPointerSizeInBits();
+    auto result = interpreter.runFunction(*state, fn, {klee::ConstantExpr::create(fakeBase, ptrWidth)});
 
     ASSERT_NE(result.get(), nullptr);
     auto *ce = dyn_cast<klee::ConstantExpr>(result);
@@ -364,11 +441,11 @@ struct Output {
     int dot_self;
 };
 
-TEST(ExecutorTest, ComputeAggregateStatistics) {
+TEST(InterpreterTest, ComputeAggregateStatistics) {
     llvm::LLVMContext ctx;
-    TestExecutor executor(ctx, COMPUTE_BC_PATH);
+    TestInterpreter interpreter(ctx, COMPUTE_BC_PATH);
 
-    llvm::Function *fn = executor.getLLVMModule()->getFunction("compute");
+    llvm::Function *fn = interpreter.getLLVMModule()->getFunction("compute");
     ASSERT_NE(fn, nullptr) << "Function 'compute' not found in module";
 
     // Set up concrete input/output in host memory and expose them to KLEE.
@@ -383,7 +460,7 @@ TEST(ExecutorTest, ComputeAggregateStatistics) {
 
     Output out = {};
 
-    auto state = executor.createState();
+    auto state = interpreter.createState();
 
     // Register host structs in the KLEE address space.
     // isSharedConcrete=false: KLEE copies `in` into its own concrete buffer
@@ -394,8 +471,8 @@ TEST(ExecutorTest, ComputeAggregateStatistics) {
 
     // Pass pointer arguments as concrete addresses matching the host addresses
     // that were registered with the address space above.
-    unsigned ptrWidth = executor.getModule()->getDataLayout()->getPointerSizeInBits();
-    executor.runFunction(
+    unsigned ptrWidth = interpreter.getModule()->getDataLayout()->getPointerSizeInBits();
+    interpreter.runFunction(
         *state, fn,
         {klee::ConstantExpr::create((uint64_t) &in, ptrWidth), klee::ConstantExpr::create((uint64_t) &out, ptrWidth)});
 
@@ -442,24 +519,24 @@ TEST(ExecutorTest, ComputeAggregateStatistics) {
 //   bits [32,64) = field 1
 // ============================================================
 
-TEST(ExecutorTest, ExtractValueStructFirstField) {
+TEST(InterpreterTest, ExtractValueStructFirstField) {
     llvm::LLVMContext ctx;
 
     auto *i32Ty = llvm::Type::getInt32Ty(ctx);
     auto *structTy = llvm::StructType::get(ctx, {i32Ty, i32Ty});
 
-    TestExecutor executor(ctx);
-    auto *mod = executor.getLLVMModule();
+    TestInterpreter interpreter(ctx);
+    auto *mod = interpreter.getLLVMModule();
     auto *fn = llvm::Function::Create(llvm::FunctionType::get(i32Ty, {structTy}, false),
                                       llvm::Function::ExternalLinkage, "f", mod);
     llvm::IRBuilder<> b(llvm::BasicBlock::Create(ctx, "entry", fn));
     b.CreateRet(b.CreateExtractValue(fn->getArg(0), {0u}));
 
-    auto state = executor.createState();
+    auto state = interpreter.createState();
 
     // { field0=0x1234, field1=0x5678 } packed little-endian into 64 bits.
     uint64_t agg = (0x5678ULL << 32) | 0x1234ULL;
-    auto result = executor.runFunction(*state, fn, {klee::ConstantExpr::create(agg, Expr::Int64)});
+    auto result = interpreter.runFunction(*state, fn, {klee::ConstantExpr::create(agg, Expr::Int64)});
 
     ASSERT_NE(result.get(), nullptr);
     auto *ce = dyn_cast<klee::ConstantExpr>(result);
@@ -467,24 +544,24 @@ TEST(ExecutorTest, ExtractValueStructFirstField) {
     EXPECT_EQ(ce->getZExtValue(), 0x1234u);
 }
 
-TEST(ExecutorTest, ExtractValueStructSecondField) {
+TEST(InterpreterTest, ExtractValueStructSecondField) {
     llvm::LLVMContext ctx;
 
     auto *i32Ty = llvm::Type::getInt32Ty(ctx);
     auto *structTy = llvm::StructType::get(ctx, {i32Ty, i32Ty});
 
-    TestExecutor executor(ctx);
-    auto *mod = executor.getLLVMModule();
+    TestInterpreter interpreter(ctx);
+    auto *mod = interpreter.getLLVMModule();
     auto *fn = llvm::Function::Create(llvm::FunctionType::get(i32Ty, {structTy}, false),
                                       llvm::Function::ExternalLinkage, "f", mod);
     llvm::IRBuilder<> b(llvm::BasicBlock::Create(ctx, "entry", fn));
     b.CreateRet(b.CreateExtractValue(fn->getArg(0), {1u}));
 
-    auto state = executor.createState();
+    auto state = interpreter.createState();
 
     // Field 1 is at byte offset 4 → bits [32,64). Expected: 0x5678.
     uint64_t agg = (0x5678ULL << 32) | 0x1234ULL;
-    auto result = executor.runFunction(*state, fn, {klee::ConstantExpr::create(agg, Expr::Int64)});
+    auto result = interpreter.runFunction(*state, fn, {klee::ConstantExpr::create(agg, Expr::Int64)});
 
     ASSERT_NE(result.get(), nullptr);
     auto *ce = dyn_cast<klee::ConstantExpr>(result);
@@ -492,25 +569,25 @@ TEST(ExecutorTest, ExtractValueStructSecondField) {
     EXPECT_EQ(ce->getZExtValue(), 0x5678u);
 }
 
-TEST(ExecutorTest, ExtractValueArrayElement) {
+TEST(InterpreterTest, ExtractValueArrayElement) {
     llvm::LLVMContext ctx;
 
     // [4 x i8] bitvector (32-bit): bits [16,24) = element 2.
     auto *i8Ty = llvm::Type::getInt8Ty(ctx);
     auto *arrTy = llvm::ArrayType::get(i8Ty, 4);
 
-    TestExecutor executor(ctx);
-    auto *mod = executor.getLLVMModule();
+    TestInterpreter interpreter(ctx);
+    auto *mod = interpreter.getLLVMModule();
     auto *fn = llvm::Function::Create(llvm::FunctionType::get(i8Ty, {arrTy}, false), llvm::Function::ExternalLinkage,
                                       "f", mod);
     llvm::IRBuilder<> b(llvm::BasicBlock::Create(ctx, "entry", fn));
     b.CreateRet(b.CreateExtractValue(fn->getArg(0), {2u}));
 
-    auto state = executor.createState();
+    auto state = interpreter.createState();
 
     // [0x01, 0x02, 0x03, 0x04] packed little-endian into 32 bits.
     uint64_t arr = (0x04u << 24) | (0x03u << 16) | (0x02u << 8) | 0x01u;
-    auto result = executor.runFunction(*state, fn, {klee::ConstantExpr::create(arr, Expr::Int32)});
+    auto result = interpreter.runFunction(*state, fn, {klee::ConstantExpr::create(arr, Expr::Int32)});
 
     ASSERT_NE(result.get(), nullptr);
     auto *ce = dyn_cast<klee::ConstantExpr>(result);
@@ -529,22 +606,22 @@ TEST(ExecutorTest, ExtractValueArrayElement) {
 // ============================================================
 
 // Path 1: only field – { i32 }. Entire aggregate is replaced.
-TEST(ExecutorTest, InsertValueOnlyField) {
+TEST(InterpreterTest, InsertValueOnlyField) {
     llvm::LLVMContext ctx;
 
     auto *i32Ty = llvm::Type::getInt32Ty(ctx);
     auto *structTy = llvm::StructType::get(ctx, llvm::ArrayRef<llvm::Type *>({i32Ty}));
 
-    TestExecutor executor(ctx);
-    auto *mod = executor.getLLVMModule();
+    TestInterpreter interpreter(ctx);
+    auto *mod = interpreter.getLLVMModule();
     auto *fn = llvm::Function::Create(llvm::FunctionType::get(structTy, {structTy, i32Ty}, false),
                                       llvm::Function::ExternalLinkage, "f", mod);
     llvm::IRBuilder<> b(llvm::BasicBlock::Create(ctx, "entry", fn));
     b.CreateRet(b.CreateInsertValue(fn->getArg(0), fn->getArg(1), {0u}));
 
-    auto state = executor.createState();
+    auto state = interpreter.createState();
 
-    auto result = executor.runFunction(
+    auto result = interpreter.runFunction(
         *state, fn,
         {klee::ConstantExpr::create(0xDEADBEEFu, Expr::Int32), klee::ConstantExpr::create(0xCAFEBABEu, Expr::Int32)});
 
@@ -555,24 +632,24 @@ TEST(ExecutorTest, InsertValueOnlyField) {
 }
 
 // Path 2: first field of { i32, i32 } – right remainder (field1) preserved.
-TEST(ExecutorTest, InsertValueFirstField) {
+TEST(InterpreterTest, InsertValueFirstField) {
     llvm::LLVMContext ctx;
 
     auto *i32Ty = llvm::Type::getInt32Ty(ctx);
     auto *structTy = llvm::StructType::get(ctx, {i32Ty, i32Ty});
 
-    TestExecutor executor(ctx);
-    auto *mod = executor.getLLVMModule();
+    TestInterpreter interpreter(ctx);
+    auto *mod = interpreter.getLLVMModule();
     auto *fn = llvm::Function::Create(llvm::FunctionType::get(structTy, {structTy, i32Ty}, false),
                                       llvm::Function::ExternalLinkage, "f", mod);
     llvm::IRBuilder<> b(llvm::BasicBlock::Create(ctx, "entry", fn));
     b.CreateRet(b.CreateInsertValue(fn->getArg(0), fn->getArg(1), {0u}));
 
-    auto state = executor.createState();
+    auto state = interpreter.createState();
 
     // agg = { field0=0xAAAA, field1=0xBBBB }, replace field0 with 0x1234.
     uint64_t agg = (0xBBBBULL << 32) | 0xAAAAULL;
-    auto result = executor.runFunction(
+    auto result = interpreter.runFunction(
         *state, fn, {klee::ConstantExpr::create(agg, Expr::Int64), klee::ConstantExpr::create(0x1234u, Expr::Int32)});
 
     ASSERT_NE(result.get(), nullptr);
@@ -582,24 +659,24 @@ TEST(ExecutorTest, InsertValueFirstField) {
 }
 
 // Path 3: last field of { i32, i32 } – left remainder (field0) preserved.
-TEST(ExecutorTest, InsertValueLastField) {
+TEST(InterpreterTest, InsertValueLastField) {
     llvm::LLVMContext ctx;
 
     auto *i32Ty = llvm::Type::getInt32Ty(ctx);
     auto *structTy = llvm::StructType::get(ctx, {i32Ty, i32Ty});
 
-    TestExecutor executor(ctx);
-    auto *mod = executor.getLLVMModule();
+    TestInterpreter interpreter(ctx);
+    auto *mod = interpreter.getLLVMModule();
     auto *fn = llvm::Function::Create(llvm::FunctionType::get(structTy, {structTy, i32Ty}, false),
                                       llvm::Function::ExternalLinkage, "f", mod);
     llvm::IRBuilder<> b(llvm::BasicBlock::Create(ctx, "entry", fn));
     b.CreateRet(b.CreateInsertValue(fn->getArg(0), fn->getArg(1), {1u}));
 
-    auto state = executor.createState();
+    auto state = interpreter.createState();
 
     // agg = { field0=0xAAAA, field1=0xBBBB }, replace field1 with 0x5678.
     uint64_t agg = (0xBBBBULL << 32) | 0xAAAAULL;
-    auto result = executor.runFunction(
+    auto result = interpreter.runFunction(
         *state, fn, {klee::ConstantExpr::create(agg, Expr::Int64), klee::ConstantExpr::create(0x5678u, Expr::Int32)});
 
     ASSERT_NE(result.get(), nullptr);
@@ -614,24 +691,24 @@ TEST(ExecutorTest, InsertValueLastField) {
 //   bits [ 0,16) = field0, [16,32) = field1, [32,48) = field2, [48,64) = field3
 // Insert field1 (byte offset 2): lOffset=16, rOffset=32.
 //   l = bits [0,16), r = bits [32,64)
-TEST(ExecutorTest, InsertValueMiddleField) {
+TEST(InterpreterTest, InsertValueMiddleField) {
     llvm::LLVMContext ctx;
 
     auto *i16Ty = llvm::Type::getInt16Ty(ctx);
     auto *structTy = llvm::StructType::get(ctx, {i16Ty, i16Ty, i16Ty, i16Ty});
 
-    TestExecutor executor(ctx);
-    auto *mod = executor.getLLVMModule();
+    TestInterpreter interpreter(ctx);
+    auto *mod = interpreter.getLLVMModule();
     auto *fn = llvm::Function::Create(llvm::FunctionType::get(structTy, {structTy, i16Ty}, false),
                                       llvm::Function::ExternalLinkage, "f", mod);
     llvm::IRBuilder<> b(llvm::BasicBlock::Create(ctx, "entry", fn));
     b.CreateRet(b.CreateInsertValue(fn->getArg(0), fn->getArg(1), {1u}));
 
-    auto state = executor.createState();
+    auto state = interpreter.createState();
 
     // { 0x1111, 0x2222, 0x3333, 0x4444 } packed little-endian into 64 bits.
     uint64_t agg = (0x4444ULL << 48) | (0x3333ULL << 32) | (0x2222ULL << 16) | 0x1111ULL;
-    auto result = executor.runFunction(
+    auto result = interpreter.runFunction(
         *state, fn, {klee::ConstantExpr::create(agg, Expr::Int64), klee::ConstantExpr::create(0xBBBBu, Expr::Int16)});
 
     ASSERT_NE(result.get(), nullptr);
@@ -654,24 +731,24 @@ TEST(ExecutorTest, InsertValueMiddleField) {
 // ============================================================
 
 // Extract element 0 from <2 x i32> → bits [0,32) = 0x1234.
-TEST(ExecutorTest, ExtractElementFirstElement) {
+TEST(InterpreterTest, ExtractElementFirstElement) {
     llvm::LLVMContext ctx;
 
     auto *i32Ty = llvm::Type::getInt32Ty(ctx);
     auto *vecTy = llvm::FixedVectorType::get(i32Ty, 2);
 
-    TestExecutor executor(ctx);
-    auto *mod = executor.getLLVMModule();
+    TestInterpreter interpreter(ctx);
+    auto *mod = interpreter.getLLVMModule();
     auto *fn = llvm::Function::Create(llvm::FunctionType::get(i32Ty, {vecTy}, false), llvm::Function::ExternalLinkage,
                                       "f", mod);
     llvm::IRBuilder<> b(llvm::BasicBlock::Create(ctx, "entry", fn));
     b.CreateRet(b.CreateExtractElement(fn->getArg(0), b.getInt32(0)));
 
-    auto state = executor.createState();
+    auto state = interpreter.createState();
 
     // <2 x i32> [0x1234, 0x5678] packed little-endian into 64 bits.
     uint64_t vec = (0x5678ULL << 32) | 0x1234ULL;
-    auto result = executor.runFunction(*state, fn, {klee::ConstantExpr::create(vec, Expr::Int64)});
+    auto result = interpreter.runFunction(*state, fn, {klee::ConstantExpr::create(vec, Expr::Int64)});
 
     ASSERT_NE(result.get(), nullptr);
     auto *ce = dyn_cast<klee::ConstantExpr>(result);
@@ -680,24 +757,24 @@ TEST(ExecutorTest, ExtractElementFirstElement) {
 }
 
 // Extract element 1 from <2 x i32> → bits [32,64) = 0x5678.
-TEST(ExecutorTest, ExtractElementLastElement) {
+TEST(InterpreterTest, ExtractElementLastElement) {
     llvm::LLVMContext ctx;
 
     auto *i32Ty = llvm::Type::getInt32Ty(ctx);
     auto *vecTy = llvm::FixedVectorType::get(i32Ty, 2);
 
-    TestExecutor executor(ctx);
-    auto *mod = executor.getLLVMModule();
+    TestInterpreter interpreter(ctx);
+    auto *mod = interpreter.getLLVMModule();
     auto *fn = llvm::Function::Create(llvm::FunctionType::get(i32Ty, {vecTy}, false), llvm::Function::ExternalLinkage,
                                       "f", mod);
     llvm::IRBuilder<> b(llvm::BasicBlock::Create(ctx, "entry", fn));
     b.CreateRet(b.CreateExtractElement(fn->getArg(0), b.getInt32(1)));
 
-    auto state = executor.createState();
+    auto state = interpreter.createState();
 
     // <2 x i32> [0x1234, 0x5678] packed little-endian into 64 bits.
     uint64_t vec = (0x5678ULL << 32) | 0x1234ULL;
-    auto result = executor.runFunction(*state, fn, {klee::ConstantExpr::create(vec, Expr::Int64)});
+    auto result = interpreter.runFunction(*state, fn, {klee::ConstantExpr::create(vec, Expr::Int64)});
 
     ASSERT_NE(result.get(), nullptr);
     auto *ce = dyn_cast<klee::ConstantExpr>(result);
@@ -709,24 +786,24 @@ TEST(ExecutorTest, ExtractElementLastElement) {
 //
 // <4 x i8> [0x01, 0x02, 0x03, 0x04] packed as a 32-bit integer:
 //   bits [ 0, 8) = 0x01, [8,16) = 0x02, [16,24) = 0x03, [24,32) = 0x04
-TEST(ExecutorTest, ExtractElementMiddleElement) {
+TEST(InterpreterTest, ExtractElementMiddleElement) {
     llvm::LLVMContext ctx;
 
     auto *i8Ty = llvm::Type::getInt8Ty(ctx);
     auto *vecTy = llvm::FixedVectorType::get(i8Ty, 4);
 
-    TestExecutor executor(ctx);
-    auto *mod = executor.getLLVMModule();
+    TestInterpreter interpreter(ctx);
+    auto *mod = interpreter.getLLVMModule();
     auto *fn = llvm::Function::Create(llvm::FunctionType::get(i8Ty, {vecTy}, false), llvm::Function::ExternalLinkage,
                                       "f", mod);
     llvm::IRBuilder<> b(llvm::BasicBlock::Create(ctx, "entry", fn));
     b.CreateRet(b.CreateExtractElement(fn->getArg(0), b.getInt32(2)));
 
-    auto state = executor.createState();
+    auto state = interpreter.createState();
 
     // <4 x i8> [0x01, 0x02, 0x03, 0x04] packed little-endian into 32 bits.
     uint32_t vec = (0x04u << 24) | (0x03u << 16) | (0x02u << 8) | 0x01u;
-    auto result = executor.runFunction(*state, fn, {klee::ConstantExpr::create(vec, Expr::Int32)});
+    auto result = interpreter.runFunction(*state, fn, {klee::ConstantExpr::create(vec, Expr::Int32)});
 
     ASSERT_NE(result.get(), nullptr);
     auto *ce = dyn_cast<klee::ConstantExpr>(result);
@@ -745,22 +822,22 @@ TEST(ExecutorTest, ExtractElementMiddleElement) {
 // ============================================================
 
 // Path 1: single-element <1 x i32>. Entire vector is replaced.
-TEST(ExecutorTest, InsertElementOnlyElement) {
+TEST(InterpreterTest, InsertElementOnlyElement) {
     llvm::LLVMContext ctx;
 
     auto *i32Ty = llvm::Type::getInt32Ty(ctx);
     auto *vecTy = llvm::FixedVectorType::get(i32Ty, 1);
 
-    TestExecutor executor(ctx);
-    auto *mod = executor.getLLVMModule();
+    TestInterpreter interpreter(ctx);
+    auto *mod = interpreter.getLLVMModule();
     auto *fn = llvm::Function::Create(llvm::FunctionType::get(vecTy, {vecTy, i32Ty}, false),
                                       llvm::Function::ExternalLinkage, "f", mod);
     llvm::IRBuilder<> b(llvm::BasicBlock::Create(ctx, "entry", fn));
     b.CreateRet(b.CreateInsertElement(fn->getArg(0), fn->getArg(1), b.getInt32(0)));
 
-    auto state = executor.createState();
+    auto state = interpreter.createState();
 
-    auto result = executor.runFunction(
+    auto result = interpreter.runFunction(
         *state, fn,
         {klee::ConstantExpr::create(0xDEADBEEFu, Expr::Int32), klee::ConstantExpr::create(0xCAFEBABEu, Expr::Int32)});
 
@@ -771,24 +848,24 @@ TEST(ExecutorTest, InsertElementOnlyElement) {
 }
 
 // Path 2: insert element 0 of <2 x i32> – high lane (element 1) preserved.
-TEST(ExecutorTest, InsertElementFirstElement) {
+TEST(InterpreterTest, InsertElementFirstElement) {
     llvm::LLVMContext ctx;
 
     auto *i32Ty = llvm::Type::getInt32Ty(ctx);
     auto *vecTy = llvm::FixedVectorType::get(i32Ty, 2);
 
-    TestExecutor executor(ctx);
-    auto *mod = executor.getLLVMModule();
+    TestInterpreter interpreter(ctx);
+    auto *mod = interpreter.getLLVMModule();
     auto *fn = llvm::Function::Create(llvm::FunctionType::get(vecTy, {vecTy, i32Ty}, false),
                                       llvm::Function::ExternalLinkage, "f", mod);
     llvm::IRBuilder<> b(llvm::BasicBlock::Create(ctx, "entry", fn));
     b.CreateRet(b.CreateInsertElement(fn->getArg(0), fn->getArg(1), b.getInt32(0)));
 
-    auto state = executor.createState();
+    auto state = interpreter.createState();
 
     // vec = [0xAAAA, 0xBBBB]; replace element 0 with 0x1234.
     uint64_t vec = (0xBBBBULL << 32) | 0xAAAAULL;
-    auto result = executor.runFunction(
+    auto result = interpreter.runFunction(
         *state, fn, {klee::ConstantExpr::create(vec, Expr::Int64), klee::ConstantExpr::create(0x1234u, Expr::Int32)});
 
     ASSERT_NE(result.get(), nullptr);
@@ -798,24 +875,24 @@ TEST(ExecutorTest, InsertElementFirstElement) {
 }
 
 // Path 3: insert element 1 of <2 x i32> – low lane (element 0) preserved.
-TEST(ExecutorTest, InsertElementLastElement) {
+TEST(InterpreterTest, InsertElementLastElement) {
     llvm::LLVMContext ctx;
 
     auto *i32Ty = llvm::Type::getInt32Ty(ctx);
     auto *vecTy = llvm::FixedVectorType::get(i32Ty, 2);
 
-    TestExecutor executor(ctx);
-    auto *mod = executor.getLLVMModule();
+    TestInterpreter interpreter(ctx);
+    auto *mod = interpreter.getLLVMModule();
     auto *fn = llvm::Function::Create(llvm::FunctionType::get(vecTy, {vecTy, i32Ty}, false),
                                       llvm::Function::ExternalLinkage, "f", mod);
     llvm::IRBuilder<> b(llvm::BasicBlock::Create(ctx, "entry", fn));
     b.CreateRet(b.CreateInsertElement(fn->getArg(0), fn->getArg(1), b.getInt32(1)));
 
-    auto state = executor.createState();
+    auto state = interpreter.createState();
 
     // vec = [0xAAAA, 0xBBBB]; replace element 1 with 0x5678.
     uint64_t vec = (0xBBBBULL << 32) | 0xAAAAULL;
-    auto result = executor.runFunction(
+    auto result = interpreter.runFunction(
         *state, fn, {klee::ConstantExpr::create(vec, Expr::Int64), klee::ConstantExpr::create(0x5678u, Expr::Int32)});
 
     ASSERT_NE(result.get(), nullptr);
@@ -828,24 +905,24 @@ TEST(ExecutorTest, InsertElementLastElement) {
 //
 // <4 x i8> [0x01, 0x02, 0x03, 0x04] packed as 32-bit little-endian integer.
 // Replace element 2 (bits [16,24)) with 0xFF.
-TEST(ExecutorTest, InsertElementMiddleElement) {
+TEST(InterpreterTest, InsertElementMiddleElement) {
     llvm::LLVMContext ctx;
 
     auto *i8Ty = llvm::Type::getInt8Ty(ctx);
     auto *vecTy = llvm::FixedVectorType::get(i8Ty, 4);
 
-    TestExecutor executor(ctx);
-    auto *mod = executor.getLLVMModule();
+    TestInterpreter interpreter(ctx);
+    auto *mod = interpreter.getLLVMModule();
     auto *fn = llvm::Function::Create(llvm::FunctionType::get(vecTy, {vecTy, i8Ty}, false),
                                       llvm::Function::ExternalLinkage, "f", mod);
     llvm::IRBuilder<> b(llvm::BasicBlock::Create(ctx, "entry", fn));
     b.CreateRet(b.CreateInsertElement(fn->getArg(0), fn->getArg(1), b.getInt32(2)));
 
-    auto state = executor.createState();
+    auto state = interpreter.createState();
 
     // vec = [0x01, 0x02, 0x03, 0x04]; replace element 2 with 0xFF.
     uint32_t vec = (0x04u << 24) | (0x03u << 16) | (0x02u << 8) | 0x01u;
-    auto result = executor.runFunction(
+    auto result = interpreter.runFunction(
         *state, fn, {klee::ConstantExpr::create(vec, Expr::Int32), klee::ConstantExpr::create(0xFFu, Expr::Int8)});
 
     ASSERT_NE(result.get(), nullptr);
@@ -865,17 +942,17 @@ TEST(ExecutorTest, InsertElementMiddleElement) {
 // one i32 argument, and return the i32 result.
 static uint64_t evalFunctionI32(const char *name, uint32_t arg) {
     llvm::LLVMContext ctx;
-    TestExecutor executor(ctx, FUNCTION_BC_PATH);
-    llvm::Function *fn = executor.getLLVMModule()->getFunction(name);
+    TestInterpreter interpreter(ctx, FUNCTION_BC_PATH);
+    llvm::Function *fn = interpreter.getLLVMModule()->getFunction(name);
     assert(fn && "function not found in function.bc");
-    auto s = executor.createState();
-    auto r = executor.runFunction(*s, fn, {klee::ConstantExpr::create(arg, Expr::Int32)});
+    auto s = interpreter.createState();
+    auto r = interpreter.runFunction(*s, fn, {klee::ConstantExpr::create(arg, Expr::Int32)});
     return dyn_cast<klee::ConstantExpr>(r)->getZExtValue();
 }
 
 // ── call + return ────────────────────────────────────────────
 // call_chain(x) = double_it(x) + 1 = 2*x + 1
-TEST(ExecutorTest, FunctionCallChain) {
+TEST(InterpreterTest, FunctionCallChain) {
     EXPECT_EQ(evalFunctionI32("call_chain", 5), 11u);                           // 2*5 + 1
     EXPECT_EQ(evalFunctionI32("call_chain", 0), 1u);                            // 2*0 + 1
     EXPECT_EQ(evalFunctionI32("call_chain", -1u), (uint64_t) (uint32_t) (-1u)); // wraps
@@ -883,7 +960,7 @@ TEST(ExecutorTest, FunctionCallChain) {
 
 // ── switch ───────────────────────────────────────────────────
 // classify: 0→10, 1→20, 2→30, else→-1
-TEST(ExecutorTest, SwitchStatement) {
+TEST(InterpreterTest, SwitchStatement) {
     EXPECT_EQ(evalFunctionI32("classify", 0), 10u);
     EXPECT_EQ(evalFunctionI32("classify", 1), 20u);
     EXPECT_EQ(evalFunctionI32("classify", 2), 30u);
@@ -892,46 +969,46 @@ TEST(ExecutorTest, SwitchStatement) {
 
 // ── truncation ───────────────────────────────────────────────
 // Trunc drops high bits: only the low N bits survive.
-TEST(ExecutorTest, TruncToU8) {
+TEST(InterpreterTest, TruncToU8) {
     EXPECT_EQ(evalFunctionI32("trunc_to_u8", 0x12345678u), 0x78u);
     EXPECT_EQ(evalFunctionI32("trunc_to_u8", 0x00000100u), 0x00u); // high byte only
 }
 
-TEST(ExecutorTest, TruncToU16) {
+TEST(InterpreterTest, TruncToU16) {
     EXPECT_EQ(evalFunctionI32("trunc_to_u16", 0x12345678u), 0x5678u);
     EXPECT_EQ(evalFunctionI32("trunc_to_u16", 0xFFFF0000u), 0x0000u);
 }
 
 // ── pointer conversions ──────────────────────────────────────
 // PtrToInt: the pointer value passes through as an integer of pointer width.
-TEST(ExecutorTest, PtrToInt) {
+TEST(InterpreterTest, PtrToInt) {
     llvm::LLVMContext ctx;
-    TestExecutor executor(ctx, FUNCTION_BC_PATH);
-    llvm::Function *fn = executor.getLLVMModule()->getFunction("ptr_to_int");
+    TestInterpreter interpreter(ctx, FUNCTION_BC_PATH);
+    llvm::Function *fn = interpreter.getLLVMModule()->getFunction("ptr_to_int");
     ASSERT_NE(fn, nullptr);
 
-    unsigned ptrWidth = executor.getModule()->getDataLayout()->getPointerSizeInBits();
+    unsigned ptrWidth = interpreter.getModule()->getDataLayout()->getPointerSizeInBits();
     constexpr uint64_t fakePtr = 0xDEADBEEFCAFE0000ULL;
 
-    auto s = executor.createState();
-    auto r = executor.runFunction(*s, fn, {klee::ConstantExpr::create(fakePtr, ptrWidth)});
+    auto s = interpreter.createState();
+    auto r = interpreter.runFunction(*s, fn, {klee::ConstantExpr::create(fakePtr, ptrWidth)});
     auto *ce = dyn_cast<klee::ConstantExpr>(r);
     ASSERT_NE(ce, nullptr);
     EXPECT_EQ(ce->getZExtValue(), fakePtr);
 }
 
 // IntToPtr: the integer value passes through as a pointer-width expression.
-TEST(ExecutorTest, IntToPtr) {
+TEST(InterpreterTest, IntToPtr) {
     llvm::LLVMContext ctx;
-    TestExecutor executor(ctx, FUNCTION_BC_PATH);
-    llvm::Function *fn = executor.getLLVMModule()->getFunction("int_to_ptr");
+    TestInterpreter interpreter(ctx, FUNCTION_BC_PATH);
+    llvm::Function *fn = interpreter.getLLVMModule()->getFunction("int_to_ptr");
     ASSERT_NE(fn, nullptr);
 
-    unsigned ptrWidth = executor.getModule()->getDataLayout()->getPointerSizeInBits();
+    unsigned ptrWidth = interpreter.getModule()->getDataLayout()->getPointerSizeInBits();
     constexpr uint64_t fakeAddr = 0x00007FFF12345678ULL;
 
-    auto s = executor.createState();
-    auto r = executor.runFunction(*s, fn, {klee::ConstantExpr::create(fakeAddr, Expr::Int64)});
+    auto s = interpreter.createState();
+    auto r = interpreter.runFunction(*s, fn, {klee::ConstantExpr::create(fakeAddr, Expr::Int64)});
     auto *ce = dyn_cast<klee::ConstantExpr>(r);
     ASSERT_NE(ce, nullptr);
     EXPECT_EQ(ce->getZExtValue(), fakeAddr);
@@ -941,25 +1018,25 @@ TEST(ExecutorTest, IntToPtr) {
 // ── function pointer (indirect call) ────────────────────────
 //
 // apply(fn, x) calls fn(x) through a non-constant SSA value, which forces
-// the executor down the indirect-call path (getTargetFunction returns null).
-// The executor evaluates the concrete pointer, creates an external stub via
+// the interpreter down the indirect-call path (getTargetFunction returns null).
+// The interpreter evaluates the concrete pointer, creates an external stub via
 // DynamicLibrary::AddSymbol, and dispatches the call natively.
 //
 // native_triple (defined above the anonymous namespace with C linkage) is a
 // real callable function; passing its host address as the fn argument gives
 // the external dispatcher a valid target to call.
-TEST(ExecutorTest, FunctionPointerIndirectCall) {
+TEST(InterpreterTest, FunctionPointerIndirectCall) {
     llvm::LLVMContext ctx;
-    TestExecutor executor(ctx, FUNCTION_BC_PATH);
-    llvm::Function *fn = executor.getLLVMModule()->getFunction("apply");
+    TestInterpreter interpreter(ctx, FUNCTION_BC_PATH);
+    llvm::Function *fn = interpreter.getLLVMModule()->getFunction("apply");
     ASSERT_NE(fn, nullptr);
 
-    unsigned ptrWidth = executor.getModule()->getDataLayout()->getPointerSizeInBits();
+    unsigned ptrWidth = interpreter.getModule()->getDataLayout()->getPointerSizeInBits();
 
-    auto s = executor.createState();
-    auto r = executor.runFunction(*s, fn,
-                                  {klee::ConstantExpr::create((uint64_t) (void *) native_triple, ptrWidth),
-                                   klee::ConstantExpr::create(7u, Expr::Int32)});
+    auto s = interpreter.createState();
+    auto r = interpreter.runFunction(*s, fn,
+                                     {klee::ConstantExpr::create((uint64_t) (void *) native_triple, ptrWidth),
+                                      klee::ConstantExpr::create(7u, Expr::Int32)});
     auto *ce = dyn_cast<klee::ConstantExpr>(r);
     ASSERT_NE(ce, nullptr);
     EXPECT_EQ(ce->getZExtValue(), 21u); // native_triple(7) = 3*7 = 21
@@ -979,82 +1056,82 @@ TEST(ExecutorTest, FunctionPointerIndirectCall) {
 static uint64_t evalBinop(llvm::Instruction::BinaryOps op, uint32_t a, uint32_t b) {
     llvm::LLVMContext ctx;
     auto *i32Ty = llvm::Type::getInt32Ty(ctx);
-    TestExecutor executor(ctx);
+    TestInterpreter interpreter(ctx);
     auto *fn = llvm::Function::Create(llvm::FunctionType::get(i32Ty, {i32Ty, i32Ty}, false),
-                                      llvm::Function::ExternalLinkage, "f", executor.getLLVMModule());
+                                      llvm::Function::ExternalLinkage, "f", interpreter.getLLVMModule());
     llvm::IRBuilder<> builder(llvm::BasicBlock::Create(ctx, "entry", fn));
     builder.CreateRet(builder.CreateBinOp(op, fn->getArg(0), fn->getArg(1)));
-    auto s = executor.createState();
-    auto r = executor.runFunction(
+    auto s = interpreter.createState();
+    auto r = interpreter.runFunction(
         *s, fn, {klee::ConstantExpr::create(a, Expr::Int32), klee::ConstantExpr::create(b, Expr::Int32)});
     return dyn_cast<klee::ConstantExpr>(r)->getZExtValue();
 }
 
-TEST(ExecutorTest, Add) {
+TEST(InterpreterTest, Add) {
     EXPECT_EQ(evalBinop(Instruction::Add, 5, 3), 8u);
     EXPECT_EQ(evalBinop(Instruction::Add, 0xFFFFFFFFu, 1), 0u); // wraps
 }
 
-TEST(ExecutorTest, Sub) {
+TEST(InterpreterTest, Sub) {
     EXPECT_EQ(evalBinop(Instruction::Sub, 5, 3), 2u);
     EXPECT_EQ(evalBinop(Instruction::Sub, 0u, 1u), 0xFFFFFFFFu); // wraps
 }
 
-TEST(ExecutorTest, Mul) {
+TEST(InterpreterTest, Mul) {
     EXPECT_EQ(evalBinop(Instruction::Mul, 6, 7), 42u);
     EXPECT_EQ(evalBinop(Instruction::Mul, 0x80000000u, 2), 0u); // wraps
 }
 
-TEST(ExecutorTest, UDiv) {
+TEST(InterpreterTest, UDiv) {
     EXPECT_EQ(evalBinop(Instruction::UDiv, 7, 2), 3u);
     // 0xFFFFFFF9 (= -7 as signed) /u 2 = 0x7FFFFFFCu  (unsigned semantics)
     EXPECT_EQ(evalBinop(Instruction::UDiv, 0xFFFFFFF9u, 2), 0x7FFFFFFCu);
 }
 
-TEST(ExecutorTest, SDiv) {
+TEST(InterpreterTest, SDiv) {
     EXPECT_EQ(evalBinop(Instruction::SDiv, 7, 2), 3u);
     // -7 /s 2 = -3 = 0xFFFFFFFD  (signed semantics, truncates toward zero)
     EXPECT_EQ(evalBinop(Instruction::SDiv, 0xFFFFFFF9u, 2), 0xFFFFFFFDu);
 }
 
-TEST(ExecutorTest, URem) {
+TEST(InterpreterTest, URem) {
     EXPECT_EQ(evalBinop(Instruction::URem, 7, 3), 1u);
     // 0xFFFFFFF9u % 3 = 0xFFFFFFF9u - 3*(0xFFFFFFF9u/3)
     EXPECT_EQ(evalBinop(Instruction::URem, 0xFFFFFFF9u, 3), 0xFFFFFFF9u % 3u);
 }
 
-TEST(ExecutorTest, SRem) {
+TEST(InterpreterTest, SRem) {
     EXPECT_EQ(evalBinop(Instruction::SRem, 7, 3), 1u);
     // -7 %s 3 = -1 = 0xFFFFFFFF  (sign follows dividend)
     EXPECT_EQ(evalBinop(Instruction::SRem, 0xFFFFFFF9u, 3), 0xFFFFFFFFu);
 }
 
-TEST(ExecutorTest, And) {
+TEST(InterpreterTest, And) {
     EXPECT_EQ(evalBinop(Instruction::And, 0xF0F0F0F0u, 0x0F0F0F0Fu), 0u);
     EXPECT_EQ(evalBinop(Instruction::And, 0xFFFF0000u, 0xFFFFFFFFu), 0xFFFF0000u);
 }
 
-TEST(ExecutorTest, Or) {
+TEST(InterpreterTest, Or) {
     EXPECT_EQ(evalBinop(Instruction::Or, 0xF0F0F0F0u, 0x0F0F0F0Fu), 0xFFFFFFFFu);
     EXPECT_EQ(evalBinop(Instruction::Or, 0u, 0u), 0u);
 }
 
-TEST(ExecutorTest, Xor) {
+TEST(InterpreterTest, Xor) {
     EXPECT_EQ(evalBinop(Instruction::Xor, 0xFFFFFFFFu, 0xFFFFFFFFu), 0u);
     EXPECT_EQ(evalBinop(Instruction::Xor, 0xF0F0F0F0u, 0x0F0F0F0Fu), 0xFFFFFFFFu);
 }
 
-TEST(ExecutorTest, Shl) {
+TEST(InterpreterTest, Shl) {
     EXPECT_EQ(evalBinop(Instruction::Shl, 1, 4), 16u);
     EXPECT_EQ(evalBinop(Instruction::Shl, 0xFFFFFFFFu, 1), 0xFFFFFFFEu); // high bit shifted out
 }
 
-TEST(ExecutorTest, LShr) {
+TEST(InterpreterTest, LShr) {
     EXPECT_EQ(evalBinop(Instruction::LShr, 0x80000008u, 1), 0x40000004u); // zero-fills high bit
     EXPECT_EQ(evalBinop(Instruction::LShr, 16, 4), 1u);
 }
 
-TEST(ExecutorTest, AShr) {
+TEST(InterpreterTest, AShr) {
     EXPECT_EQ(evalBinop(Instruction::AShr, 0x80000008u, 1), 0xC0000004u); // sign-extends high bit
     EXPECT_EQ(evalBinop(Instruction::AShr, 16, 4), 1u);                   // positive: same as LShr
 }
@@ -1079,13 +1156,13 @@ TEST(ExecutorTest, AShr) {
 static uint32_t evalFBinop(llvm::Instruction::BinaryOps op, uint32_t a, uint32_t b) {
     llvm::LLVMContext ctx;
     auto *f32Ty = llvm::Type::getFloatTy(ctx);
-    TestExecutor executor(ctx);
+    TestInterpreter interpreter(ctx);
     auto *fn = llvm::Function::Create(llvm::FunctionType::get(f32Ty, {f32Ty, f32Ty}, false),
-                                      llvm::Function::ExternalLinkage, "f", executor.getLLVMModule());
+                                      llvm::Function::ExternalLinkage, "f", interpreter.getLLVMModule());
     llvm::IRBuilder<> builder(llvm::BasicBlock::Create(ctx, "entry", fn));
     builder.CreateRet(builder.CreateBinOp(op, fn->getArg(0), fn->getArg(1)));
-    auto s = executor.createState();
-    auto r = executor.runFunction(
+    auto s = interpreter.createState();
+    auto r = interpreter.runFunction(
         *s, fn, {klee::ConstantExpr::create(a, Expr::Int32), klee::ConstantExpr::create(b, Expr::Int32)});
     return (uint32_t) dyn_cast<klee::ConstantExpr>(r)->getZExtValue();
 }
@@ -1094,13 +1171,13 @@ static uint32_t evalFBinop(llvm::Instruction::BinaryOps op, uint32_t a, uint32_t
 static uint64_t evalFCmp(llvm::FCmpInst::Predicate pred, uint32_t a, uint32_t b) {
     llvm::LLVMContext ctx;
     auto *f32Ty = llvm::Type::getFloatTy(ctx);
-    TestExecutor executor(ctx);
+    TestInterpreter interpreter(ctx);
     auto *fn = llvm::Function::Create(llvm::FunctionType::get(llvm::Type::getInt1Ty(ctx), {f32Ty, f32Ty}, false),
-                                      llvm::Function::ExternalLinkage, "f", executor.getLLVMModule());
+                                      llvm::Function::ExternalLinkage, "f", interpreter.getLLVMModule());
     llvm::IRBuilder<> builder(llvm::BasicBlock::Create(ctx, "entry", fn));
     builder.CreateRet(builder.CreateFCmp(pred, fn->getArg(0), fn->getArg(1)));
-    auto s = executor.createState();
-    auto r = executor.runFunction(
+    auto s = interpreter.createState();
+    auto r = interpreter.runFunction(
         *s, fn, {klee::ConstantExpr::create(a, Expr::Int32), klee::ConstantExpr::create(b, Expr::Int32)});
     return dyn_cast<klee::ConstantExpr>(r)->getZExtValue();
 }
@@ -1109,13 +1186,13 @@ static uint64_t evalFCmp(llvm::FCmpInst::Predicate pred, uint32_t a, uint32_t b)
 static uint32_t evalFPTrunc(uint64_t f64bits) {
     llvm::LLVMContext ctx;
     auto *f64Ty = llvm::Type::getDoubleTy(ctx), *f32Ty = llvm::Type::getFloatTy(ctx);
-    TestExecutor executor(ctx);
+    TestInterpreter interpreter(ctx);
     auto *fn = llvm::Function::Create(llvm::FunctionType::get(f32Ty, {f64Ty}, false), llvm::Function::ExternalLinkage,
-                                      "f", executor.getLLVMModule());
+                                      "f", interpreter.getLLVMModule());
     llvm::IRBuilder<> builder(llvm::BasicBlock::Create(ctx, "entry", fn));
     builder.CreateRet(builder.CreateFPTrunc(fn->getArg(0), f32Ty));
-    auto s = executor.createState();
-    auto r = executor.runFunction(*s, fn, {klee::ConstantExpr::create(f64bits, Expr::Int64)});
+    auto s = interpreter.createState();
+    auto r = interpreter.runFunction(*s, fn, {klee::ConstantExpr::create(f64bits, Expr::Int64)});
     return (uint32_t) dyn_cast<klee::ConstantExpr>(r)->getZExtValue();
 }
 
@@ -1123,13 +1200,13 @@ static uint32_t evalFPTrunc(uint64_t f64bits) {
 static uint64_t evalFPExt(uint32_t f32bits) {
     llvm::LLVMContext ctx;
     auto *f32Ty = llvm::Type::getFloatTy(ctx), *f64Ty = llvm::Type::getDoubleTy(ctx);
-    TestExecutor executor(ctx);
+    TestInterpreter interpreter(ctx);
     auto *fn = llvm::Function::Create(llvm::FunctionType::get(f64Ty, {f32Ty}, false), llvm::Function::ExternalLinkage,
-                                      "f", executor.getLLVMModule());
+                                      "f", interpreter.getLLVMModule());
     llvm::IRBuilder<> builder(llvm::BasicBlock::Create(ctx, "entry", fn));
     builder.CreateRet(builder.CreateFPExt(fn->getArg(0), f64Ty));
-    auto s = executor.createState();
-    auto r = executor.runFunction(*s, fn, {klee::ConstantExpr::create(f32bits, Expr::Int32)});
+    auto s = interpreter.createState();
+    auto r = interpreter.runFunction(*s, fn, {klee::ConstantExpr::create(f32bits, Expr::Int32)});
     return dyn_cast<klee::ConstantExpr>(r)->getZExtValue();
 }
 
@@ -1138,13 +1215,13 @@ static uint32_t evalFPToUI(uint32_t f32bits) {
     llvm::LLVMContext ctx;
     auto *f32Ty = llvm::Type::getFloatTy(ctx);
     auto *i32Ty = llvm::Type::getInt32Ty(ctx);
-    TestExecutor executor(ctx);
+    TestInterpreter interpreter(ctx);
     auto *fn = llvm::Function::Create(llvm::FunctionType::get(i32Ty, {f32Ty}, false), llvm::Function::ExternalLinkage,
-                                      "f", executor.getLLVMModule());
+                                      "f", interpreter.getLLVMModule());
     llvm::IRBuilder<> builder(llvm::BasicBlock::Create(ctx, "entry", fn));
     builder.CreateRet(builder.CreateFPToUI(fn->getArg(0), i32Ty));
-    auto s = executor.createState();
-    auto r = executor.runFunction(*s, fn, {klee::ConstantExpr::create(f32bits, Expr::Int32)});
+    auto s = interpreter.createState();
+    auto r = interpreter.runFunction(*s, fn, {klee::ConstantExpr::create(f32bits, Expr::Int32)});
     return (uint32_t) dyn_cast<klee::ConstantExpr>(r)->getZExtValue();
 }
 
@@ -1153,13 +1230,13 @@ static uint32_t evalFPToSI(uint32_t f32bits) {
     llvm::LLVMContext ctx;
     auto *f32Ty = llvm::Type::getFloatTy(ctx);
     auto *i32Ty = llvm::Type::getInt32Ty(ctx);
-    TestExecutor executor(ctx);
+    TestInterpreter interpreter(ctx);
     auto *fn = llvm::Function::Create(llvm::FunctionType::get(i32Ty, {f32Ty}, false), llvm::Function::ExternalLinkage,
-                                      "f", executor.getLLVMModule());
+                                      "f", interpreter.getLLVMModule());
     llvm::IRBuilder<> builder(llvm::BasicBlock::Create(ctx, "entry", fn));
     builder.CreateRet(builder.CreateFPToSI(fn->getArg(0), i32Ty));
-    auto s = executor.createState();
-    auto r = executor.runFunction(*s, fn, {klee::ConstantExpr::create(f32bits, Expr::Int32)});
+    auto s = interpreter.createState();
+    auto r = interpreter.runFunction(*s, fn, {klee::ConstantExpr::create(f32bits, Expr::Int32)});
     return (uint32_t) dyn_cast<klee::ConstantExpr>(r)->getZExtValue();
 }
 
@@ -1168,13 +1245,13 @@ static uint32_t evalUIToFP(uint32_t val) {
     llvm::LLVMContext ctx;
     auto *i32Ty = llvm::Type::getInt32Ty(ctx);
     auto *f32Ty = llvm::Type::getFloatTy(ctx);
-    TestExecutor executor(ctx);
+    TestInterpreter interpreter(ctx);
     auto *fn = llvm::Function::Create(llvm::FunctionType::get(f32Ty, {i32Ty}, false), llvm::Function::ExternalLinkage,
-                                      "f", executor.getLLVMModule());
+                                      "f", interpreter.getLLVMModule());
     llvm::IRBuilder<> builder(llvm::BasicBlock::Create(ctx, "entry", fn));
     builder.CreateRet(builder.CreateUIToFP(fn->getArg(0), f32Ty));
-    auto s = executor.createState();
-    auto r = executor.runFunction(*s, fn, {klee::ConstantExpr::create(val, Expr::Int32)});
+    auto s = interpreter.createState();
+    auto r = interpreter.runFunction(*s, fn, {klee::ConstantExpr::create(val, Expr::Int32)});
     return (uint32_t) dyn_cast<klee::ConstantExpr>(r)->getZExtValue();
 }
 
@@ -1183,13 +1260,13 @@ static uint32_t evalSIToFP(uint32_t val) {
     llvm::LLVMContext ctx;
     auto *i32Ty = llvm::Type::getInt32Ty(ctx);
     auto *f32Ty = llvm::Type::getFloatTy(ctx);
-    TestExecutor executor(ctx);
+    TestInterpreter interpreter(ctx);
     auto *fn = llvm::Function::Create(llvm::FunctionType::get(f32Ty, {i32Ty}, false), llvm::Function::ExternalLinkage,
-                                      "f", executor.getLLVMModule());
+                                      "f", interpreter.getLLVMModule());
     llvm::IRBuilder<> builder(llvm::BasicBlock::Create(ctx, "entry", fn));
     builder.CreateRet(builder.CreateSIToFP(fn->getArg(0), f32Ty));
-    auto s = executor.createState();
-    auto r = executor.runFunction(*s, fn, {klee::ConstantExpr::create(val, Expr::Int32)});
+    auto s = interpreter.createState();
+    auto r = interpreter.runFunction(*s, fn, {klee::ConstantExpr::create(val, Expr::Int32)});
     return (uint32_t) dyn_cast<klee::ConstantExpr>(r)->getZExtValue();
 }
 
@@ -1197,18 +1274,18 @@ static uint32_t evalSIToFP(uint32_t val) {
 static klee::ref<klee::Expr> evalFNeg(const klee::ref<klee::Expr> &value) {
     llvm::LLVMContext ctx;
     auto *f64Ty = llvm::Type::getDoubleTy(ctx);
-    TestExecutor executor(ctx);
+    TestInterpreter interpreter(ctx);
     auto *fn = llvm::Function::Create(llvm::FunctionType::get(f64Ty, {f64Ty}, false), llvm::Function::ExternalLinkage,
-                                      "f", executor.getLLVMModule());
+                                      "f", interpreter.getLLVMModule());
     llvm::IRBuilder<> builder(llvm::BasicBlock::Create(ctx, "entry", fn));
     builder.CreateRet(builder.CreateFNeg(fn->getArg(0)));
-    auto s = executor.createState();
-    return executor.runFunction(*s, fn, {value});
+    auto s = interpreter.createState();
+    return interpreter.runFunction(*s, fn, {value});
 }
 
 // ── binary arithmetic ────────────────────────────────────────
 
-TEST(ExecutorTest, FNeg) {
+TEST(InterpreterTest, FNeg) {
     auto neg = [](uint64_t v) {
         return dyn_cast<klee::ConstantExpr>(evalFNeg(klee::ConstantExpr::create(v, Expr::Int64)))->getZExtValue();
     };
@@ -1217,63 +1294,63 @@ TEST(ExecutorTest, FNeg) {
     EXPECT_EQ(neg(0xFFF8000000000001u), 0x7FF8000000000001u); // only the sign of a NaN changes
 }
 
-TEST(ExecutorTest, FAdd) {
+TEST(InterpreterTest, FAdd) {
     EXPECT_EQ(evalFBinop(Instruction::FAdd, 0x3F800000u, 0x40000000u), 0x40400000u); // 1+2=3
     EXPECT_EQ(evalFBinop(Instruction::FAdd, 0x00000000u, 0x3F800000u), 0x3F800000u); // 0+1=1
 }
 
-TEST(ExecutorTest, FSub) {
+TEST(InterpreterTest, FSub) {
     EXPECT_EQ(evalFBinop(Instruction::FSub, 0x40400000u, 0x3F800000u), 0x40000000u); // 3-1=2
     EXPECT_EQ(evalFBinop(Instruction::FSub, 0x3F800000u, 0x3F800000u), 0x00000000u); // 1-1=0
 }
 
-TEST(ExecutorTest, FMul) {
+TEST(InterpreterTest, FMul) {
     EXPECT_EQ(evalFBinop(Instruction::FMul, 0x40000000u, 0x3FC00000u), 0x40400000u); // 2*1.5=3
     EXPECT_EQ(evalFBinop(Instruction::FMul, 0x3F800000u, 0x00000000u), 0x00000000u); // 1*0=0
 }
 
-TEST(ExecutorTest, FDiv) {
+TEST(InterpreterTest, FDiv) {
     EXPECT_EQ(evalFBinop(Instruction::FDiv, 0x40400000u, 0x40000000u), 0x3FC00000u); // 3/2=1.5
     EXPECT_EQ(evalFBinop(Instruction::FDiv, 0x3F800000u, 0x3F800000u), 0x3F800000u); // 1/1=1
 }
 
-TEST(ExecutorTest, FRem) {
+TEST(InterpreterTest, FRem) {
     EXPECT_EQ(evalFBinop(Instruction::FRem, 0x40600000u, 0x40000000u), 0x3FC00000u); // 3.5%2=1.5
     EXPECT_EQ(evalFBinop(Instruction::FRem, 0x40000000u, 0x3F800000u), 0x00000000u); // 2%1=0
 }
 
 // ── conversions ──────────────────────────────────────────────
 
-TEST(ExecutorTest, FPTrunc) {
+TEST(InterpreterTest, FPTrunc) {
     // 3.0 (f64=0x4008000000000000) → 3.0f (f32=0x40400000)
     EXPECT_EQ(evalFPTrunc(0x4008000000000000ULL), 0x40400000u);
     // 1.0 (f64=0x3FF0000000000000) → 1.0f (f32=0x3F800000)
     EXPECT_EQ(evalFPTrunc(0x3FF0000000000000ULL), 0x3F800000u);
 }
 
-TEST(ExecutorTest, FPExt) {
+TEST(InterpreterTest, FPExt) {
     // 3.0f → 3.0
     EXPECT_EQ(evalFPExt(0x40400000u), 0x4008000000000000ULL);
     // 1.0f → 1.0
     EXPECT_EQ(evalFPExt(0x3F800000u), 0x3FF0000000000000ULL);
 }
 
-TEST(ExecutorTest, FPToUI) {
+TEST(InterpreterTest, FPToUI) {
     EXPECT_EQ(evalFPToUI(0x40400000u), 3u); // 3.0f → 3
     EXPECT_EQ(evalFPToUI(0x00000000u), 0u); // 0.0f → 0
 }
 
-TEST(ExecutorTest, FPToSI) {
+TEST(InterpreterTest, FPToSI) {
     EXPECT_EQ(evalFPToSI(0x40400000u), 3u);          // 3.0f  → 3
     EXPECT_EQ(evalFPToSI(0xC0000000u), 0xFFFFFFFEu); // -2.0f → -2
 }
 
-TEST(ExecutorTest, UIToFP) {
+TEST(InterpreterTest, UIToFP) {
     EXPECT_EQ(evalUIToFP(3u), 0x40400000u); // 3 → 3.0f
     EXPECT_EQ(evalUIToFP(0u), 0x00000000u); // 0 → 0.0f
 }
 
-TEST(ExecutorTest, SIToFP) {
+TEST(InterpreterTest, SIToFP) {
     EXPECT_EQ(evalSIToFP(3u), 0x40400000u);          // 3  → 3.0f
     EXPECT_EQ(evalSIToFP(0xFFFFFFFEu), 0xC0000000u); // -2 → -2.0f
 }
@@ -1293,7 +1370,7 @@ static constexpr uint32_t kFCmpLo = 0x3F800000u;  // 1.0f
 static constexpr uint32_t kFCmpHi = 0x40000000u;  // 2.0f
 static constexpr uint32_t kFCmpNaN = 0x7FC00000u; // quiet NaN
 
-TEST(ExecutorTest, FCmpFalseTrue) {
+TEST(InterpreterTest, FCmpFalseTrue) {
     using P = llvm::FCmpInst;
     EXPECT_EQ(evalFCmp(P::FCMP_FALSE, kFCmpLo, kFCmpHi), 0u); // always false
     EXPECT_EQ(evalFCmp(P::FCMP_FALSE, kFCmpLo, kFCmpLo), 0u);
@@ -1303,7 +1380,7 @@ TEST(ExecutorTest, FCmpFalseTrue) {
     EXPECT_EQ(evalFCmp(P::FCMP_TRUE, kFCmpNaN, kFCmpLo), 1u);
 }
 
-TEST(ExecutorTest, FCmpOrdUno) {
+TEST(InterpreterTest, FCmpOrdUno) {
     using P = llvm::FCmpInst;
     // ORD: true iff neither operand is NaN
     EXPECT_EQ(evalFCmp(P::FCMP_ORD, kFCmpLo, kFCmpHi), 1u);  // no NaN
@@ -1313,7 +1390,7 @@ TEST(ExecutorTest, FCmpOrdUno) {
     EXPECT_EQ(evalFCmp(P::FCMP_UNO, kFCmpNaN, kFCmpLo), 1u); // NaN present
 }
 
-TEST(ExecutorTest, FCmpOeqUeq) {
+TEST(InterpreterTest, FCmpOeqUeq) {
     using P = llvm::FCmpInst;
     EXPECT_EQ(evalFCmp(P::FCMP_OEQ, kFCmpLo, kFCmpLo), 1u);  // equal, ordered
     EXPECT_EQ(evalFCmp(P::FCMP_OEQ, kFCmpLo, kFCmpHi), 0u);  // unequal
@@ -1323,7 +1400,7 @@ TEST(ExecutorTest, FCmpOeqUeq) {
     EXPECT_EQ(evalFCmp(P::FCMP_UEQ, kFCmpNaN, kFCmpLo), 1u); // NaN → true
 }
 
-TEST(ExecutorTest, FCmpOgtUgt) {
+TEST(InterpreterTest, FCmpOgtUgt) {
     using P = llvm::FCmpInst;
     EXPECT_EQ(evalFCmp(P::FCMP_OGT, kFCmpHi, kFCmpLo), 1u);  // 2 > 1
     EXPECT_EQ(evalFCmp(P::FCMP_OGT, kFCmpLo, kFCmpHi), 0u);  // 1 > 2 → false
@@ -1334,7 +1411,7 @@ TEST(ExecutorTest, FCmpOgtUgt) {
     EXPECT_EQ(evalFCmp(P::FCMP_UGT, kFCmpNaN, kFCmpLo), 1u); // NaN → true
 }
 
-TEST(ExecutorTest, FCmpOgeUge) {
+TEST(InterpreterTest, FCmpOgeUge) {
     using P = llvm::FCmpInst;
     EXPECT_EQ(evalFCmp(P::FCMP_OGE, kFCmpHi, kFCmpLo), 1u);
     EXPECT_EQ(evalFCmp(P::FCMP_OGE, kFCmpLo, kFCmpLo), 1u); // equal counts
@@ -1346,7 +1423,7 @@ TEST(ExecutorTest, FCmpOgeUge) {
     EXPECT_EQ(evalFCmp(P::FCMP_UGE, kFCmpNaN, kFCmpLo), 1u);
 }
 
-TEST(ExecutorTest, FCmpOltUlt) {
+TEST(InterpreterTest, FCmpOltUlt) {
     using P = llvm::FCmpInst;
     EXPECT_EQ(evalFCmp(P::FCMP_OLT, kFCmpLo, kFCmpHi), 1u);
     EXPECT_EQ(evalFCmp(P::FCMP_OLT, kFCmpHi, kFCmpLo), 0u);
@@ -1357,7 +1434,7 @@ TEST(ExecutorTest, FCmpOltUlt) {
     EXPECT_EQ(evalFCmp(P::FCMP_ULT, kFCmpNaN, kFCmpLo), 1u);
 }
 
-TEST(ExecutorTest, FCmpOleUle) {
+TEST(InterpreterTest, FCmpOleUle) {
     using P = llvm::FCmpInst;
     EXPECT_EQ(evalFCmp(P::FCMP_OLE, kFCmpLo, kFCmpHi), 1u);
     EXPECT_EQ(evalFCmp(P::FCMP_OLE, kFCmpLo, kFCmpLo), 1u);
@@ -1369,7 +1446,7 @@ TEST(ExecutorTest, FCmpOleUle) {
     EXPECT_EQ(evalFCmp(P::FCMP_ULE, kFCmpNaN, kFCmpLo), 1u);
 }
 
-TEST(ExecutorTest, FCmpOneUne) {
+TEST(InterpreterTest, FCmpOneUne) {
     using P = llvm::FCmpInst;
     EXPECT_EQ(evalFCmp(P::FCMP_ONE, kFCmpLo, kFCmpHi), 1u);  // ordered not-equal
     EXPECT_EQ(evalFCmp(P::FCMP_ONE, kFCmpLo, kFCmpLo), 0u);  // equal → false
@@ -1398,15 +1475,15 @@ TEST(ExecutorTest, FCmpOneUne) {
 static uint64_t evalAbs(uint32_t x, bool poison) {
     llvm::LLVMContext ctx;
     auto *i32Ty = llvm::Type::getInt32Ty(ctx);
-    TestExecutor executor(ctx);
-    auto *mod = executor.getLLVMModule();
+    TestInterpreter interpreter(ctx);
+    auto *mod = interpreter.getLLVMModule();
     auto *intrFn = llvm::Intrinsic::getDeclaration(mod, llvm::Intrinsic::abs, {i32Ty});
     auto *fn = llvm::Function::Create(llvm::FunctionType::get(i32Ty, {i32Ty}, false), llvm::Function::ExternalLinkage,
                                       "f", mod);
     llvm::IRBuilder<> b(llvm::BasicBlock::Create(ctx, "entry", fn));
     b.CreateRet(b.CreateCall(intrFn, {fn->getArg(0), llvm::ConstantInt::get(llvm::Type::getInt1Ty(ctx), poison)}));
-    auto s = executor.createState();
-    auto r = executor.runFunction(*s, fn, {klee::ConstantExpr::create(x, Expr::Int32)});
+    auto s = interpreter.createState();
+    auto r = interpreter.runFunction(*s, fn, {klee::ConstantExpr::create(x, Expr::Int32)});
     return dyn_cast<klee::ConstantExpr>(r)->getZExtValue();
 }
 
@@ -1414,15 +1491,15 @@ static uint64_t evalAbs(uint32_t x, bool poison) {
 static uint64_t evalMinMax(llvm::Intrinsic::ID id, uint32_t a, uint32_t b) {
     llvm::LLVMContext ctx;
     auto *i32Ty = llvm::Type::getInt32Ty(ctx);
-    TestExecutor executor(ctx);
-    auto *mod = executor.getLLVMModule();
+    TestInterpreter interpreter(ctx);
+    auto *mod = interpreter.getLLVMModule();
     auto *intrFn = llvm::Intrinsic::getDeclaration(mod, id, {i32Ty});
     auto *fn = llvm::Function::Create(llvm::FunctionType::get(i32Ty, {i32Ty, i32Ty}, false),
                                       llvm::Function::ExternalLinkage, "f", mod);
     llvm::IRBuilder<> builder(llvm::BasicBlock::Create(ctx, "entry", fn));
     builder.CreateRet(builder.CreateCall(intrFn, {fn->getArg(0), fn->getArg(1)}));
-    auto s = executor.createState();
-    auto r = executor.runFunction(
+    auto s = interpreter.createState();
+    auto r = interpreter.runFunction(
         *s, fn, {klee::ConstantExpr::create(a, Expr::Int32), klee::ConstantExpr::create(b, Expr::Int32)});
     return dyn_cast<klee::ConstantExpr>(r)->getZExtValue();
 }
@@ -1431,18 +1508,18 @@ static uint64_t evalMinMax(llvm::Intrinsic::ID id, uint32_t a, uint32_t b) {
 static uint64_t evalFunnel(llvm::Intrinsic::ID id, uint32_t a, uint32_t b, uint32_t amt) {
     llvm::LLVMContext ctx;
     auto *i32Ty = llvm::Type::getInt32Ty(ctx);
-    TestExecutor executor(ctx);
-    auto *mod = executor.getLLVMModule();
+    TestInterpreter interpreter(ctx);
+    auto *mod = interpreter.getLLVMModule();
     auto *intrFn = llvm::Intrinsic::getDeclaration(mod, id, {i32Ty});
     auto *fn = llvm::Function::Create(llvm::FunctionType::get(i32Ty, {i32Ty, i32Ty, i32Ty}, false),
                                       llvm::Function::ExternalLinkage, "f", mod);
     llvm::IRBuilder<> builder(llvm::BasicBlock::Create(ctx, "entry", fn));
     builder.CreateRet(builder.CreateCall(intrFn, {fn->getArg(0), fn->getArg(1), fn->getArg(2)}));
-    auto s = executor.createState();
+    auto s = interpreter.createState();
     auto r =
-        executor.runFunction(*s, fn,
-                             {klee::ConstantExpr::create(a, Expr::Int32), klee::ConstantExpr::create(b, Expr::Int32),
-                              klee::ConstantExpr::create(amt, Expr::Int32)});
+        interpreter.runFunction(*s, fn,
+                                {klee::ConstantExpr::create(a, Expr::Int32), klee::ConstantExpr::create(b, Expr::Int32),
+                                 klee::ConstantExpr::create(amt, Expr::Int32)});
     return dyn_cast<klee::ConstantExpr>(r)->getZExtValue();
 }
 
@@ -1451,34 +1528,34 @@ static uint64_t evalFunnel(llvm::Intrinsic::ID id, uint32_t a, uint32_t b, uint3
 static uint64_t evalFabs(unsigned width, uint64_t bits) {
     llvm::LLVMContext ctx;
     llvm::Type *fTy = width == 32 ? llvm::Type::getFloatTy(ctx) : llvm::Type::getDoubleTy(ctx);
-    TestExecutor executor(ctx);
-    auto *mod = executor.getLLVMModule();
+    TestInterpreter interpreter(ctx);
+    auto *mod = interpreter.getLLVMModule();
     auto *intrFn = llvm::Intrinsic::getDeclaration(mod, llvm::Intrinsic::fabs, {fTy});
     auto *fn =
         llvm::Function::Create(llvm::FunctionType::get(fTy, {fTy}, false), llvm::Function::ExternalLinkage, "f", mod);
     llvm::IRBuilder<> b(llvm::BasicBlock::Create(ctx, "entry", fn));
     b.CreateRet(b.CreateCall(intrFn, {fn->getArg(0)}));
-    auto s = executor.createState();
-    auto r = executor.runFunction(*s, fn, {klee::ConstantExpr::create(bits, width)});
+    auto s = interpreter.createState();
+    auto r = interpreter.runFunction(*s, fn, {klee::ConstantExpr::create(bits, width)});
     return dyn_cast<klee::ConstantExpr>(r)->getZExtValue();
 }
 
 // fabs f32: negative → positive; positive unchanged; -0.0 → 0.0.
-TEST(ExecutorTest, IntrinsicFabsF32) {
+TEST(InterpreterTest, IntrinsicFabsF32) {
     EXPECT_EQ(evalFabs(32, 0xC0400000u), 0x40400000u); // -3.0f → 3.0f
     EXPECT_EQ(evalFabs(32, 0x40400000u), 0x40400000u); //  3.0f unchanged
     EXPECT_EQ(evalFabs(32, 0x80000000u), 0x00000000u); // -0.0f → 0.0f
 }
 
 // fabs f64: same semantics as f32 but 64-bit.
-TEST(ExecutorTest, IntrinsicFabsF64) {
+TEST(InterpreterTest, IntrinsicFabsF64) {
     EXPECT_EQ(evalFabs(64, 0xBFF0000000000000ULL), 0x3FF0000000000000ULL); // -1.0 → 1.0
     EXPECT_EQ(evalFabs(64, 0x3FF0000000000000ULL), 0x3FF0000000000000ULL); //  1.0 unchanged
     EXPECT_EQ(evalFabs(64, 0x8000000000000000ULL), 0x0000000000000000ULL); // -0.0 → 0.0
 }
 
 // abs i32: positive unchanged; negative flipped; INT_MIN with poison=false stays as INT_MIN.
-TEST(ExecutorTest, IntrinsicAbs) {
+TEST(InterpreterTest, IntrinsicAbs) {
     EXPECT_EQ(evalAbs(5, false), 5u);
     EXPECT_EQ(evalAbs((uint32_t) -3, false), 3u);
     EXPECT_EQ(evalAbs(0, false), 0u);
@@ -1487,7 +1564,7 @@ TEST(ExecutorTest, IntrinsicAbs) {
 }
 
 // smax: signed greatest of two i32s (-1 = 0xFFFFFFFF is less than 1 in signed).
-TEST(ExecutorTest, IntrinsicSmax) {
+TEST(InterpreterTest, IntrinsicSmax) {
     EXPECT_EQ(evalMinMax(Intrinsic::smax, 5, 3), 5u);
     EXPECT_EQ(evalMinMax(Intrinsic::smax, 3, 5), 5u);
     EXPECT_EQ(evalMinMax(Intrinsic::smax, 5, 5), 5u);
@@ -1496,7 +1573,7 @@ TEST(ExecutorTest, IntrinsicSmax) {
 }
 
 // smin: signed least of two i32s.
-TEST(ExecutorTest, IntrinsicSmin) {
+TEST(InterpreterTest, IntrinsicSmin) {
     EXPECT_EQ(evalMinMax(Intrinsic::smin, 5, 3), 3u);
     EXPECT_EQ(evalMinMax(Intrinsic::smin, 3, 5), 3u);
     EXPECT_EQ(evalMinMax(Intrinsic::smin, 5, 5), 5u);
@@ -1505,7 +1582,7 @@ TEST(ExecutorTest, IntrinsicSmin) {
 }
 
 // umax: unsigned greatest (0xFFFFFFFF >u 1, opposite of signed).
-TEST(ExecutorTest, IntrinsicUmax) {
+TEST(InterpreterTest, IntrinsicUmax) {
     EXPECT_EQ(evalMinMax(Intrinsic::umax, 5, 3), 5u);
     EXPECT_EQ(evalMinMax(Intrinsic::umax, 3, 5), 5u);
     EXPECT_EQ(evalMinMax(Intrinsic::umax, 5, 5), 5u);
@@ -1514,7 +1591,7 @@ TEST(ExecutorTest, IntrinsicUmax) {
 }
 
 // umin: unsigned least.
-TEST(ExecutorTest, IntrinsicUmin) {
+TEST(InterpreterTest, IntrinsicUmin) {
     EXPECT_EQ(evalMinMax(Intrinsic::umin, 5, 3), 3u);
     EXPECT_EQ(evalMinMax(Intrinsic::umin, 3, 5), 3u);
     EXPECT_EQ(evalMinMax(Intrinsic::umin, 5, 5), 5u);
@@ -1523,7 +1600,7 @@ TEST(ExecutorTest, IntrinsicUmin) {
 }
 
 // fshl(a, b, amt): concat [a:b], shift left by amt%32, return high 32 bits.
-TEST(ExecutorTest, IntrinsicFshl) {
+TEST(InterpreterTest, IntrinsicFshl) {
     // concat=0x12345678_ABCDEF00, <<8 → hi32=0x345678AB
     EXPECT_EQ(evalFunnel(Intrinsic::fshl, 0x12345678u, 0xABCDEF00u, 8), 0x345678ABu);
     // shift by 0: hi32 = a (unchanged)
@@ -1536,7 +1613,7 @@ TEST(ExecutorTest, IntrinsicFshl) {
 }
 
 // fshr(a, b, amt): concat [a:b], shift right by amt%32, return low 32 bits.
-TEST(ExecutorTest, IntrinsicFshr) {
+TEST(InterpreterTest, IntrinsicFshr) {
     // concat=0x12345678_ABCDEF00, >>8 → lo32=0x78ABCDEF
     EXPECT_EQ(evalFunnel(Intrinsic::fshr, 0x12345678u, 0xABCDEF00u, 8), 0x78ABCDEFu);
     // shift by 0: lo32 = b (unchanged)
@@ -1560,54 +1637,54 @@ TEST(ExecutorTest, IntrinsicFshr) {
 static uint64_t evalICmp(llvm::CmpInst::Predicate pred, uint32_t a, uint32_t b) {
     llvm::LLVMContext ctx;
     auto *i32Ty = llvm::Type::getInt32Ty(ctx);
-    TestExecutor executor(ctx);
+    TestInterpreter interpreter(ctx);
     auto *fn = llvm::Function::Create(llvm::FunctionType::get(llvm::Type::getInt1Ty(ctx), {i32Ty, i32Ty}, false),
-                                      llvm::Function::ExternalLinkage, "f", executor.getLLVMModule());
+                                      llvm::Function::ExternalLinkage, "f", interpreter.getLLVMModule());
     llvm::IRBuilder<> builder(llvm::BasicBlock::Create(ctx, "entry", fn));
     builder.CreateRet(builder.CreateICmp(pred, fn->getArg(0), fn->getArg(1)));
-    auto s = executor.createState();
-    auto r = executor.runFunction(
+    auto s = interpreter.createState();
+    auto r = interpreter.runFunction(
         *s, fn, {klee::ConstantExpr::create(a, Expr::Int32), klee::ConstantExpr::create(b, Expr::Int32)});
     return dyn_cast<klee::ConstantExpr>(r)->getZExtValue();
 }
 
-TEST(ExecutorTest, ICmpEQ) {
+TEST(InterpreterTest, ICmpEQ) {
     EXPECT_EQ(evalICmp(ICmpInst::ICMP_EQ, 5, 5), 1u); // equal → true
     EXPECT_EQ(evalICmp(ICmpInst::ICMP_EQ, 5, 3), 0u); // unequal → false
 }
 
-TEST(ExecutorTest, ICmpNE) {
+TEST(InterpreterTest, ICmpNE) {
     EXPECT_EQ(evalICmp(ICmpInst::ICMP_NE, 5, 3), 1u); // unequal → true
     EXPECT_EQ(evalICmp(ICmpInst::ICMP_NE, 5, 5), 0u); // equal → false
 }
 
-TEST(ExecutorTest, ICmpUGT) {
+TEST(InterpreterTest, ICmpUGT) {
     EXPECT_EQ(evalICmp(ICmpInst::ICMP_UGT, 5, 3), 1u);           // 5 >u 3 → true
     EXPECT_EQ(evalICmp(ICmpInst::ICMP_UGT, 3, 5), 0u);           // 3 >u 5 → false
     EXPECT_EQ(evalICmp(ICmpInst::ICMP_UGT, 5, 5), 0u);           // equal → false
     EXPECT_EQ(evalICmp(ICmpInst::ICMP_UGT, 0xFFFFFFFFu, 1), 1u); // 0xFFFF… >u 1 → true (differs from signed)
 }
 
-TEST(ExecutorTest, ICmpUGE) {
+TEST(InterpreterTest, ICmpUGE) {
     EXPECT_EQ(evalICmp(ICmpInst::ICMP_UGE, 5, 3), 1u); // 5 >=u 3 → true
     EXPECT_EQ(evalICmp(ICmpInst::ICMP_UGE, 5, 5), 1u); // equal → true
     EXPECT_EQ(evalICmp(ICmpInst::ICMP_UGE, 3, 5), 0u); // 3 >=u 5 → false
 }
 
-TEST(ExecutorTest, ICmpULT) {
+TEST(InterpreterTest, ICmpULT) {
     EXPECT_EQ(evalICmp(ICmpInst::ICMP_ULT, 3, 5), 1u);           // 3 <u 5 → true
     EXPECT_EQ(evalICmp(ICmpInst::ICMP_ULT, 5, 3), 0u);           // 5 <u 3 → false
     EXPECT_EQ(evalICmp(ICmpInst::ICMP_ULT, 5, 5), 0u);           // equal → false
     EXPECT_EQ(evalICmp(ICmpInst::ICMP_ULT, 1, 0xFFFFFFFFu), 1u); // 1 <u 0xFFFF… → true (differs from signed)
 }
 
-TEST(ExecutorTest, ICmpULE) {
+TEST(InterpreterTest, ICmpULE) {
     EXPECT_EQ(evalICmp(ICmpInst::ICMP_ULE, 3, 5), 1u); // 3 <=u 5 → true
     EXPECT_EQ(evalICmp(ICmpInst::ICMP_ULE, 5, 5), 1u); // equal → true
     EXPECT_EQ(evalICmp(ICmpInst::ICMP_ULE, 5, 3), 0u); // 5 <=u 3 → false
 }
 
-TEST(ExecutorTest, ICmpSGT) {
+TEST(InterpreterTest, ICmpSGT) {
     EXPECT_EQ(evalICmp(ICmpInst::ICMP_SGT, 5, 3), 1u);           // 5 >s 3 → true
     EXPECT_EQ(evalICmp(ICmpInst::ICMP_SGT, 3, 5), 0u);           // 3 >s 5 → false
     EXPECT_EQ(evalICmp(ICmpInst::ICMP_SGT, 5, 5), 0u);           // equal → false
@@ -1615,7 +1692,7 @@ TEST(ExecutorTest, ICmpSGT) {
     EXPECT_EQ(evalICmp(ICmpInst::ICMP_SGT, 0xFFFFFFFFu, 1), 0u); // -1 >s 1 → false
 }
 
-TEST(ExecutorTest, ICmpSGE) {
+TEST(InterpreterTest, ICmpSGE) {
     EXPECT_EQ(evalICmp(ICmpInst::ICMP_SGE, 5, 3), 1u);                     // 5 >=s 3 → true
     EXPECT_EQ(evalICmp(ICmpInst::ICMP_SGE, 5, 5), 1u);                     // equal → true
     EXPECT_EQ(evalICmp(ICmpInst::ICMP_SGE, 3, 5), 0u);                     // 3 >=s 5 → false
@@ -1624,7 +1701,7 @@ TEST(ExecutorTest, ICmpSGE) {
     EXPECT_EQ(evalICmp(ICmpInst::ICMP_SGE, 0xFFFFFFFFu, 1), 0u);           // -1 >=s 1 → false
 }
 
-TEST(ExecutorTest, ICmpSLT) {
+TEST(InterpreterTest, ICmpSLT) {
     EXPECT_EQ(evalICmp(ICmpInst::ICMP_SLT, 3, 5), 1u);           // 3 <s 5 → true
     EXPECT_EQ(evalICmp(ICmpInst::ICMP_SLT, 5, 3), 0u);           // 5 <s 3 → false
     EXPECT_EQ(evalICmp(ICmpInst::ICMP_SLT, 5, 5), 0u);           // equal → false
@@ -1632,7 +1709,7 @@ TEST(ExecutorTest, ICmpSLT) {
     EXPECT_EQ(evalICmp(ICmpInst::ICMP_SLT, 1, 0xFFFFFFFFu), 0u); // 1 <s -1 → false
 }
 
-TEST(ExecutorTest, ICmpSLE) {
+TEST(InterpreterTest, ICmpSLE) {
     EXPECT_EQ(evalICmp(ICmpInst::ICMP_SLE, 3, 5), 1u);                     // 3 <=s 5 → true
     EXPECT_EQ(evalICmp(ICmpInst::ICMP_SLE, 5, 5), 1u);                     // equal → true
     EXPECT_EQ(evalICmp(ICmpInst::ICMP_SLE, 5, 3), 0u);                     // 5 <=s 3 → false
@@ -1646,7 +1723,7 @@ TEST(ExecutorTest, ICmpSLE) {
 //
 // fpintrinsics.bc holds one function per intrinsic (see LLVM/fpintrinsics.c).
 // llvm.is.fpclass and llvm.fmuladd are expanded by IntrinsicCleaner, llvm.fma
-// and llvm.rint are evaluated by the Executor itself.
+// and llvm.rint are evaluated by the Interpreter itself.
 // ============================================================
 
 // ── helpers ─────────────────────────────────────────────────
@@ -1654,11 +1731,11 @@ TEST(ExecutorTest, ICmpSLE) {
 /// Run a function from fpintrinsics.bc and return the raw bits of its result.
 static uint64_t evalFPIntrinsic(const char *name, const std::vector<ref<Expr>> &args) {
     llvm::LLVMContext ctx;
-    TestExecutor executor(ctx, FPINTRINSICS_BC_PATH);
-    llvm::Function *fn = executor.getLLVMModule()->getFunction(name);
+    TestInterpreter interpreter(ctx, FPINTRINSICS_BC_PATH);
+    llvm::Function *fn = interpreter.getLLVMModule()->getFunction(name);
     assert(fn && "function not found in fpintrinsics.bc");
-    auto s = executor.createState();
-    auto r = executor.runFunction(*s, fn, args);
+    auto s = interpreter.createState();
+    auto r = interpreter.runFunction(*s, fn, args);
     return dyn_cast<klee::ConstantExpr>(r)->getZExtValue();
 }
 
@@ -1709,7 +1786,7 @@ struct FPClassCase {
 };
 } // namespace
 
-TEST(ExecutorTest, IsFPClassPredicates) {
+TEST(InterpreterTest, IsFPClassPredicates) {
     static const FPClassCase cases[] = {
         //  what            bits            sig    nan    inf    fin    norm   subn   zero
         {"quiet nan", kQNaN, false, true, false, false, false, false, false},
@@ -1736,7 +1813,7 @@ TEST(ExecutorTest, IsFPClassPredicates) {
     }
 }
 
-TEST(ExecutorTest, IsFPClassOnFloats) {
+TEST(InterpreterTest, IsFPClassOnFloats) {
     // The expansion derives the exponent and mantissa widths from the type,
     // so the single precision variant needs its own check.
     EXPECT_EQ(evalFPIntrinsic("is_normal_f", {f32Bits(0x3F800000u)}), 1u); // 1.0f
@@ -1748,7 +1825,7 @@ TEST(ExecutorTest, IsFPClassOnFloats) {
 
 // ── llvm.fma ────────────────────────────────────────────────
 
-TEST(ExecutorTest, FmaRoundsOnlyOnce) {
+TEST(InterpreterTest, FmaRoundsOnlyOnce) {
     // (1 + 2^-52)^2 - (1 + 2^-51) is exactly 2^-104. Rounding the product
     // first loses that term and yields zero, so the result tells the fused
     // form apart from a plain multiply followed by an add.
@@ -1768,7 +1845,7 @@ TEST(ExecutorTest, FmaRoundsOnlyOnce) {
 
 // ── llvm.rint ───────────────────────────────────────────────
 
-TEST(ExecutorTest, RintRoundsToNearestEven) {
+TEST(InterpreterTest, RintRoundsToNearestEven) {
     auto rint = [](uint64_t bits) { return evalFPIntrinsic("rint_d", {f64Bits(bits)}); };
 
     EXPECT_EQ(rint(0x4004000000000000ULL), 0x4000000000000000ULL); // 2.5 → 2.0, ties to even
@@ -1780,7 +1857,7 @@ TEST(ExecutorTest, RintRoundsToNearestEven) {
 
 // ── llvm.fmuladd ────────────────────────────────────────────
 
-TEST(ExecutorTest, FMulAddIsUnfused) {
+TEST(InterpreterTest, FMulAddIsUnfused) {
     // 2.0 * 3.0 + 4.0 = 10.0
     EXPECT_EQ(evalFPIntrinsic("muladd_d", {f64Bits(0x4000000000000000ULL), f64Bits(0x4008000000000000ULL),
                                            f64Bits(0x4010000000000000ULL)}),
@@ -1795,7 +1872,7 @@ TEST(ExecutorTest, FMulAddIsUnfused) {
 
 // ── the fixture itself ──────────────────────────────────────
 
-TEST(ExecutorTest, FPIntrinsicsAreCleanedUpAsExpected) {
+TEST(InterpreterTest, FPIntrinsicsAreCleanedUpAsExpected) {
     llvm::LLVMContext ctx;
 
     // Guard against a compiler that stops emitting the intrinsics: without
@@ -1810,10 +1887,10 @@ TEST(ExecutorTest, FPIntrinsicsAreCleanedUpAsExpected) {
     }
 
     // After the prepare passes the expanded ones are gone, while the two the
-    // Executor evaluates natively are still there.
+    // Interpreter evaluates natively are still there.
     llvm::LLVMContext execCtx;
-    TestExecutor executor(execCtx, FPINTRINSICS_BC_PATH);
-    auto *m = executor.getLLVMModule();
+    TestInterpreter interpreter(execCtx, FPINTRINSICS_BC_PATH);
+    auto *m = interpreter.getLLVMModule();
 
     for (const char *name : {"llvm.is.fpclass.f64", "llvm.is.fpclass.f32", "llvm.fmuladd.f64"}) {
         auto *fn = m->getFunction(name);
@@ -1822,8 +1899,8 @@ TEST(ExecutorTest, FPIntrinsicsAreCleanedUpAsExpected) {
 
     for (const char *name : {"llvm.fma.f64", "llvm.rint.f64"}) {
         auto *fn = m->getFunction(name);
-        ASSERT_NE(fn, nullptr) << name << " should have been left for the Executor";
-        EXPECT_FALSE(fn->use_empty()) << name << " should have been left for the Executor";
+        ASSERT_NE(fn, nullptr) << name << " should have been left for the Interpreter";
+        EXPECT_FALSE(fn->use_empty()) << name << " should have been left for the Interpreter";
     }
 }
 
@@ -1835,7 +1912,7 @@ TEST(ExecutorTest, FPIntrinsicsAreCleanedUpAsExpected) {
 // constants of the enclosing function.
 // ============================================================
 
-TEST(ExecutorTest, NoAliasScopeDeclDoesNotBreakThePreparePasses) {
+TEST(InterpreterTest, NoAliasScopeDeclDoesNotBreakThePreparePasses) {
     llvm::LLVMContext ctx;
 
     // The hints must be in the fixture, otherwise the test proves nothing.
@@ -1847,8 +1924,8 @@ TEST(ExecutorTest, NoAliasScopeDeclDoesNotBreakThePreparePasses) {
         << "the fixture no longer contains any aliasing hint";
 
     llvm::LLVMContext execCtx;
-    TestExecutor executor(execCtx, NOALIAS_BC_PATH);
-    auto *m = executor.getLLVMModule();
+    TestInterpreter interpreter(execCtx, NOALIAS_BC_PATH);
+    auto *m = interpreter.getLLVMModule();
 
     auto *hint = m->getFunction("llvm.experimental.noalias.scope.decl");
     EXPECT_TRUE(hint == nullptr || hint->use_empty()) << "the aliasing hints should have been stripped";
@@ -1859,12 +1936,12 @@ TEST(ExecutorTest, NoAliasScopeDeclDoesNotBreakThePreparePasses) {
     double a[2] = {1.5, 2.5};
     double b[2] = {3.0, 4.0};
 
-    auto state = executor.createState();
+    auto state = interpreter.createState();
     state->symbolic().addExternalObject(a, sizeof(a), /*isReadOnly=*/true, /*isSharedConcrete=*/false);
     state->symbolic().addExternalObject(b, sizeof(b), /*isReadOnly=*/true, /*isSharedConcrete=*/false);
 
-    unsigned ptrWidth = executor.getModule()->getDataLayout()->getPointerSizeInBits();
-    auto result = executor.runFunction(
+    unsigned ptrWidth = interpreter.getModule()->getDataLayout()->getPointerSizeInBits();
+    auto result = interpreter.runFunction(
         *state, fn,
         {klee::ConstantExpr::create((uint64_t) a, ptrWidth), klee::ConstantExpr::create((uint64_t) b, ptrWidth)});
 
@@ -1883,10 +1960,10 @@ TEST(ExecutorTest, NoAliasScopeDeclDoesNotBreakThePreparePasses) {
 // invalid instead of being interned as a constant.
 // ============================================================
 
-TEST(ExecutorTest, MetadataOperandsAreNotInterned) {
+TEST(InterpreterTest, MetadataOperandsAreNotInterned) {
     llvm::LLVMContext ctx;
-    TestExecutor executor(ctx);
-    auto *mod = executor.getLLVMModule();
+    TestInterpreter interpreter(ctx);
+    auto *mod = interpreter.getLLVMModule();
 
     // llvm.type.test(ptr, metadata) is not handled by IntrinsicCleaner, so it
     // reaches the constant table with its metadata operand intact.
@@ -1900,7 +1977,7 @@ TEST(ExecutorTest, MetadataOperandsAreNotInterned) {
                                            llvm::MetadataAsValue::get(ctx, llvm::MDString::get(ctx, "typeid"))});
     builder.CreateRet(llvm::ConstantInt::get(i32Ty, 42));
 
-    auto *kf = executor.prepareFunction(fn);
+    auto *kf = interpreter.bindFunction(fn);
     ASSERT_NE(kf, nullptr);
 
     auto *ki = kf->getInstruction(call);
@@ -1919,26 +1996,26 @@ TEST(ExecutorTest, MetadataOperandsAreNotInterned) {
 /// Run a function from memfuncs.bc on concrete arguments.
 static uint64_t evalMemFunction(const char *name, const std::vector<ref<Expr>> &args) {
     llvm::LLVMContext ctx;
-    TestExecutor executor(ctx, MEMFUNCS_BC_PATH);
-    llvm::Function *fn = executor.getLLVMModule()->getFunction(name);
+    TestInterpreter interpreter(ctx, MEMFUNCS_BC_PATH);
+    llvm::Function *fn = interpreter.getLLVMModule()->getFunction(name);
     assert(fn && "function not found in memfuncs.bc");
-    auto s = executor.createState();
-    auto r = executor.runFunction(*s, fn, args);
+    auto s = interpreter.createState();
+    auto r = interpreter.runFunction(*s, fn, args);
     return dyn_cast<klee::ConstantExpr>(r)->getZExtValue();
 }
 
-TEST(ExecutorTest, MemcpyBetweenLocals) {
+TEST(InterpreterTest, MemcpyBetweenLocals) {
     const uint64_t a = 0x1122334455667788ull, b = 0x99aabbccddeeff00ull;
     EXPECT_EQ(evalMemFunction("copy_local", {klee::ConstantExpr::create(a, 64), klee::ConstantExpr::create(b, 64)}),
               a + 3 * b + 5 * (a ^ b));
 }
 
-TEST(ExecutorTest, MemmoveOverlapping) {
+TEST(InterpreterTest, MemmoveOverlapping) {
     const uint64_t a = 0x1122334455667788ull;
     EXPECT_EQ(evalMemFunction("move_overlapping", {klee::ConstantExpr::create(a, 64)}), a);
 }
 
-TEST(ExecutorTest, MemsetUsesLowByte) {
+TEST(InterpreterTest, MemsetUsesLowByte) {
     EXPECT_EQ(evalMemFunction("set_local", {klee::ConstantExpr::create(0x12345a7, 32)}), 0xa7a7a7a7a7ull);
 }
 
@@ -1952,15 +2029,15 @@ TEST(ExecutorTest, MemsetUsesLowByte) {
 /// Run a function from mathfuncs.bc and return the raw bits of its result.
 static uint64_t evalMathFunction(const char *name, const ref<Expr> &arg) {
     llvm::LLVMContext ctx;
-    TestExecutor executor(ctx, MATHFUNCS_BC_PATH);
-    llvm::Function *fn = executor.getLLVMModule()->getFunction(name);
+    TestInterpreter interpreter(ctx, MATHFUNCS_BC_PATH);
+    llvm::Function *fn = interpreter.getLLVMModule()->getFunction(name);
     assert(fn && "function not found in mathfuncs.bc");
-    auto s = executor.createState();
-    auto r = executor.runFunction(*s, fn, {arg});
+    auto s = interpreter.createState();
+    auto r = interpreter.runFunction(*s, fn, {arg});
     return dyn_cast<klee::ConstantExpr>(r)->getZExtValue();
 }
 
-TEST(ExecutorTest, MathFunctions) {
+TEST(InterpreterTest, MathFunctions) {
     const double x = 1.25;
     auto arg = klee::ConstantExpr::create(std::bit_cast<uint64_t>(x), 64);
 
@@ -1982,7 +2059,7 @@ TEST(ExecutorTest, MathFunctions) {
 /// \param returnsStruct whether the declaration returns {i64, i64} or i128
 static APInt evalAdd128(bool returnsStruct, const APInt &a, const APInt &b) {
     llvm::LLVMContext ctx;
-    TestExecutor executor(ctx);
+    TestInterpreter interpreter(ctx);
     llvm::sys::DynamicLibrary::AddSymbol("native_add128", (void *) native_add128);
 
     auto i64 = llvm::Type::getInt64Ty(ctx);
@@ -1992,7 +2069,7 @@ static APInt evalAdd128(bool returnsStruct, const APInt &a, const APInt &b) {
     }
 
     auto fnTy = llvm::FunctionType::get(retTy, {i64, i64, i64, i64}, false);
-    auto module = executor.getLLVMModule();
+    auto module = interpreter.getLLVMModule();
     auto callee = llvm::Function::Create(fnTy, llvm::Function::ExternalLinkage, "native_add128", module);
     auto caller = llvm::Function::Create(fnTy, llvm::Function::ExternalLinkage, "caller", module);
 
@@ -2003,16 +2080,16 @@ static APInt evalAdd128(bool returnsStruct, const APInt &a, const APInt &b) {
     }
     builder.CreateRet(builder.CreateCall(callee, args));
 
-    auto s = executor.createState();
-    auto r = executor.runFunction(*s, caller,
-                                  {klee::ConstantExpr::create(a.extractBitsAsZExtValue(64, 0), 64),
-                                   klee::ConstantExpr::create(a.extractBitsAsZExtValue(64, 64), 64),
-                                   klee::ConstantExpr::create(b.extractBitsAsZExtValue(64, 0), 64),
-                                   klee::ConstantExpr::create(b.extractBitsAsZExtValue(64, 64), 64)});
+    auto s = interpreter.createState();
+    auto r = interpreter.runFunction(*s, caller,
+                                     {klee::ConstantExpr::create(a.extractBitsAsZExtValue(64, 0), 64),
+                                      klee::ConstantExpr::create(a.extractBitsAsZExtValue(64, 64), 64),
+                                      klee::ConstantExpr::create(b.extractBitsAsZExtValue(64, 0), 64),
+                                      klee::ConstantExpr::create(b.extractBitsAsZExtValue(64, 64), 64)});
     return dyn_cast<klee::ConstantExpr>(r)->getAPValue();
 }
 
-TEST(ExecutorTest, ExternalFunctionReturns128Bits) {
+TEST(InterpreterTest, ExternalFunctionReturns128Bits) {
     // The sum of the low halves carries into the high half.
     const APInt a(128, {0xffffffffffffff00ull, 0x1122334455667788ull});
     const APInt b(128, {0x0000000000000123ull, 0x0102030405060708ull});
@@ -2022,18 +2099,18 @@ TEST(ExecutorTest, ExternalFunctionReturns128Bits) {
 }
 
 /// Checks that an instruction runs again when an exception interrupts its fork.
-TEST(ExecutorTest, InterruptedForkRestartsInstruction) {
+TEST(InterpreterTest, InterruptedForkRestartsInstruction) {
     llvm::LLVMContext ctx;
-    TestExecutor executor(ctx);
+    TestInterpreter interpreter(ctx);
     auto i32 = llvm::Type::getInt32Ty(ctx);
     auto ptr = llvm::PointerType::getUnqual(ctx);
 
     auto fn = llvm::Function::Create(llvm::FunctionType::get(i32, {ptr}, false), llvm::Function::ExternalLinkage,
-                                     "load", executor.getLLVMModule());
+                                     "load", interpreter.getLLVMModule());
     llvm::IRBuilder<> builder(llvm::BasicBlock::Create(ctx, "entry", fn));
     builder.CreateRet(builder.CreateLoad(i32, fn->getArg(0)));
 
-    auto state = executor.createState();
+    auto state = interpreter.createState();
     uint32_t table[4] = {10, 11, 12, 13};
     state->symbolic().addExternalObject(table, sizeof(table), true);
 
@@ -2043,22 +2120,22 @@ TEST(ExecutorTest, InterruptedForkRestartsInstruction) {
     auto address = AddExpr::create(klee::ConstantExpr::create((uint64_t) table, Expr::Int64),
                                    ReadExpr::createTempRead(offset, Expr::Int64));
 
-    executor.interruptNextFork();
-    EXPECT_THROW(executor.runFunction(*state, fn, {address}), ForkInterrupted);
-    EXPECT_EQ(executor.getForkCount(), 1u);
+    interpreter.interruptNextFork();
+    EXPECT_THROW(interpreter.runFunction(*state, fn, {address}), ForkInterrupted);
+    EXPECT_EQ(interpreter.getForkCount(), 1u);
     EXPECT_EQ(state->m_llvm.pc->inst->getOpcode(), Instruction::Load);
 
-    auto value = executor.runStack(*state);
+    auto value = interpreter.runStack(*state);
     ASSERT_NE(value.get(), nullptr);
     EXPECT_EQ(state->symbolic().concolics()->evaluate(value), klee::ConstantExpr::create(12, Expr::Int32));
 }
 
 /// Checks that two states merge only if all their frames have the same callers.
-TEST(ExecutorTest, DifferentCallersPreventMerge) {
+TEST(InterpreterTest, DifferentCallersPreventMerge) {
     llvm::LLVMContext ctx;
-    TestExecutor executor(ctx);
+    TestInterpreter interpreter(ctx);
     auto fnTy = llvm::FunctionType::get(llvm::Type::getVoidTy(ctx), false);
-    auto module = executor.getLLVMModule();
+    auto module = interpreter.getLLVMModule();
 
     auto callee = llvm::Function::Create(fnTy, llvm::Function::ExternalLinkage, "callee", module);
     llvm::ReturnInst::Create(ctx, llvm::BasicBlock::Create(ctx, "entry", callee));
@@ -2069,10 +2146,10 @@ TEST(ExecutorTest, DifferentCallersPreventMerge) {
     builder.CreateCall(callee);
     builder.CreateRetVoid();
 
-    KInstIterator call = executor.prepareFunction(caller)->getInstructions();
-    auto calleeKf = executor.prepareFunction(callee);
+    KInstIterator call = interpreter.bindFunction(caller)->getInstructions();
+    auto calleeKf = interpreter.bindFunction(callee);
     auto createState = [&](KInstIterator callSite) {
-        auto state = executor.createState();
+        auto state = interpreter.createState();
         state->m_llvm.pushFrame(callSite, calleeKf);
         state->m_llvm.pc = calleeKf->getInstructions();
         return state;
@@ -2087,12 +2164,12 @@ TEST(ExecutorTest, DifferentCallersPreventMerge) {
 
 /// Copies a state that is in the middle of a function with a caller and local
 /// variables, and checks that the two states do not affect each other.
-TEST(ExecutorTest, CopiedStateRunsIndependently) {
+TEST(InterpreterTest, CopiedStateRunsIndependently) {
     llvm::LLVMContext ctx;
-    TestExecutor executor(ctx);
+    TestInterpreter interpreter(ctx);
     auto i32 = llvm::Type::getInt32Ty(ctx);
     auto ptr = llvm::PointerType::getUnqual(ctx);
-    auto module = executor.getLLVMModule();
+    auto module = interpreter.getLLVMModule();
 
     // Loads the value at the address given by the first argument, stores it in a local
     // variable and returns the content of the variable.
@@ -2112,8 +2189,8 @@ TEST(ExecutorTest, CopiedStateRunsIndependently) {
     auto result = builder.CreateCall(callee, {caller->getArg(0)});
     builder.CreateRet(builder.CreateAdd(result, builder.CreateLoad(i32, slot)));
 
-    executor.prepareFunction(callee);
-    auto state = executor.createState();
+    interpreter.bindFunction(callee);
+    auto state = interpreter.createState();
     uint32_t table[4] = {10, 11, 12, 13};
     state->symbolic().addExternalObject(table, sizeof(table), true);
 
@@ -2123,8 +2200,8 @@ TEST(ExecutorTest, CopiedStateRunsIndependently) {
                                    ReadExpr::createTempRead(offset, Expr::Int64));
 
     // Stop at the load in the callee.
-    executor.interruptNextFork();
-    EXPECT_THROW(executor.runFunction(*state, caller, {address, klee::ConstantExpr::create(100, Expr::Int32)}),
+    interpreter.interruptNextFork();
+    EXPECT_THROW(interpreter.runFunction(*state, caller, {address, klee::ConstantExpr::create(100, Expr::Int32)}),
                  ForkInterrupted);
     ASSERT_EQ(state->m_llvm.stack.size(), 2u);
 
@@ -2136,7 +2213,7 @@ TEST(ExecutorTest, CopiedStateRunsIndependently) {
     destroyed = nullptr;
 
     auto expected = klee::ConstantExpr::create(112, Expr::Int32);
-    auto value = executor.runStack(*copy);
+    auto value = interpreter.runStack(*copy);
     EXPECT_EQ(copy->symbolic().concolics()->evaluate(value), expected);
     EXPECT_TRUE(copy->interpreters().empty());
     EXPECT_TRUE(copy->m_llvm.stack.empty());
@@ -2145,8 +2222,217 @@ TEST(ExecutorTest, CopiedStateRunsIndependently) {
     ASSERT_EQ(state->m_llvm.stack.size(), 2u);
     EXPECT_EQ(state->m_llvm.pc->inst->getOpcode(), Instruction::Load);
 
-    value = executor.runStack(*state);
+    value = interpreter.runStack(*state);
     EXPECT_EQ(state->symbolic().concolics()->evaluate(value), expected);
+}
+
+/// Checks that an interpreter receives the result of the LLVM function that it calls,
+/// also in a state that is copied while the function runs.
+TEST(InterpreterTest, InterpreterCallsLLVMFunction) {
+    llvm::LLVMContext ctx;
+    TestInterpreter interpreter(ctx);
+    ExternalDispatcher dispatcher;
+    CallerInterpreter callerInterpreter(interpreter, dispatcher, interpreter);
+    auto i32 = llvm::Type::getInt32Ty(ctx);
+    auto ptr = llvm::PointerType::getUnqual(ctx);
+
+    auto fn = llvm::Function::Create(llvm::FunctionType::get(i32, {ptr}, false), llvm::Function::ExternalLinkage,
+                                     "load", interpreter.getLLVMModule());
+    llvm::IRBuilder<> builder(llvm::BasicBlock::Create(ctx, "entry", fn));
+    builder.CreateRet(builder.CreateLoad(i32, fn->getArg(0)));
+
+    auto state = interpreter.createState(&callerInterpreter);
+    uint32_t table[4] = {10, 11, 12, 13};
+    state->symbolic().addExternalObject(table, sizeof(table), true);
+
+    auto offset = Array::create("offset", 8, nullptr, nullptr, "offset");
+    state->symbolic().concolics()->add(offset, {8, 0, 0, 0, 0, 0, 0, 0});
+
+    state->m_caller.function = fn;
+    state->m_caller.argument = AddExpr::create(klee::ConstantExpr::create((uint64_t) table, Expr::Int64),
+                                               ReadExpr::createTempRead(offset, Expr::Int64));
+    state->interpreters().push(state->m_caller);
+
+    // Stop at the load, when both interpreters are active.
+    interpreter.interruptNextFork();
+    EXPECT_THROW(interpreter.runStack(*state), ForkInterrupted);
+    EXPECT_EQ(&state->interpreters().top(), &state->m_llvm);
+
+    auto copy = TestExecutionStatePtr(new TestExecutionState(*state));
+    EXPECT_EQ(&copy->interpreters().top(), &copy->m_llvm);
+
+    for (auto &s : {copy, state}) {
+        EXPECT_FALSE(s->interpreters().empty());
+        auto value = interpreter.runStack(*s);
+        ASSERT_NE(value.get(), nullptr);
+        EXPECT_EQ(s->symbolic().concolics()->evaluate(value), klee::ConstantExpr::create(1012, Expr::Int32));
+        EXPECT_TRUE(s->interpreters().empty());
+    }
+}
+
+/// Two states that run the same code with different arguments. The input is less than 10
+/// in the first one.
+class InterpreterMergeTest : public ::testing::Test {
+protected:
+    llvm::LLVMContext m_ctx;
+    TestInterpreter m_interpreter{m_ctx};
+    ExternalDispatcher m_dispatcher;
+    CallerInterpreter m_callerInterpreter{m_interpreter, m_dispatcher, m_interpreter};
+    llvm::Type *m_i32 = llvm::Type::getInt32Ty(m_ctx);
+
+    ArrayPtr m_input = Array::create("input", 4, nullptr, nullptr, "input");
+    ref<Expr> m_inA = UltExpr::create(ReadExpr::createTempRead(m_input, Expr::Int32), constant(10));
+
+    TestExecutionStatePtr m_a = m_interpreter.createState(&m_callerInterpreter);
+    TestExecutionStatePtr m_b = m_interpreter.createState(&m_callerInterpreter);
+
+    static ref<Expr> constant(uint32_t value) {
+        return klee::ConstantExpr::create(value, Expr::Int32);
+    }
+
+    /// Creates an empty function that takes and returns a 32-bit integer.
+    llvm::Function *createFunction(const char *name, llvm::IRBuilder<> &builder) {
+        auto fn = llvm::Function::Create(llvm::FunctionType::get(m_i32, {m_i32}, false),
+                                         llvm::Function::ExternalLinkage, name, m_interpreter.getLLVMModule());
+        builder.SetInsertPoint(llvm::BasicBlock::Create(m_ctx, "entry", fn));
+        return fn;
+    }
+
+    /// Lets the caller interpreter call the function, and stops before the first
+    /// instruction of the function.
+    void callFunction(TestExecutionState &state, llvm::Function *fn, uint32_t argument) {
+        state.m_caller.function = fn;
+        state.m_caller.argument = constant(argument);
+        state.interpreters().push(state.m_caller);
+        m_callerInterpreter.run(state);
+        ASSERT_EQ(&state.interpreters().top(), &state.m_llvm);
+    }
+
+    /// Returns the value of the expression for the given input.
+    ref<Expr> evaluate(const ref<Expr> &e, uint8_t input) {
+        auto concolics = Assignment::create(true);
+        concolics->add(m_input, {input, 0, 0, 0});
+        return concolics->evaluate(e);
+    }
+};
+
+/// Merges two states in which an interpreter waits for the result of an LLVM function.
+TEST_F(InterpreterMergeTest, MergeCombinesAllActiveInterpreters) {
+    llvm::IRBuilder<> builder(m_ctx);
+    auto fn = createFunction("increment", builder);
+    builder.CreateRet(builder.CreateAdd(fn->getArg(0), builder.getInt32(1)));
+
+    callFunction(*m_a, fn, 100);
+    callFunction(*m_b, fn, 200);
+
+    ASSERT_TRUE(m_a->interpreters().mergeable(m_b->interpreters()));
+    m_a->interpreters().merge(m_b->interpreters(), m_inA);
+
+    EXPECT_EQ(evaluate(m_a->m_caller.argument, 5), constant(100));
+    EXPECT_EQ(evaluate(m_a->m_caller.argument, 20), constant(200));
+
+    auto value = m_interpreter.runStack(*m_a);
+    EXPECT_EQ(evaluate(value, 5), constant(1101));
+    EXPECT_EQ(evaluate(value, 20), constant(1201));
+
+    // The merge does not modify the other state.
+    EXPECT_EQ(m_interpreter.runStack(*m_b), constant(1201));
+}
+
+/// Merges two states that are in a nested LLVM function. The merge must combine the
+/// registers of all the frames, and skip those that have no value yet.
+TEST_F(InterpreterMergeTest, MergeCombinesAllLLVMFrames) {
+    llvm::IRBuilder<> builder(m_ctx);
+    auto inner = createFunction("inner", builder);
+    builder.CreateRet(builder.CreateAdd(inner->getArg(0), builder.getInt32(1)));
+
+    // Returns inner(2 * x) + x.
+    auto outer = createFunction("outer", builder);
+    auto result = builder.CreateCall(inner, {builder.CreateMul(outer->getArg(0), builder.getInt32(2))});
+    builder.CreateRet(builder.CreateAdd(result, outer->getArg(0)));
+
+    KInstIterator multiply = m_interpreter.bindFunction(outer)->getInstructions();
+    KInstIterator call = multiply;
+    ++call;
+    auto innerKf = m_interpreter.bindFunction(inner);
+
+    auto enterInner = [&](TestExecutionState &state, uint32_t argument) {
+        m_interpreter.pushFunction(state, state.m_llvm, outer, {constant(argument)});
+        state.m_llvm.bindLocal(multiply, constant(2 * argument));
+        state.m_llvm.pushFrame(call, innerKf);
+        state.m_llvm.bindArgument(innerKf, 0, constant(2 * argument));
+        state.m_llvm.pc = innerKf->getInstructions();
+    };
+    enterInner(*m_a, 100);
+    enterInner(*m_b, 200);
+
+    ASSERT_TRUE(m_a->m_llvm.mergeable(m_b->m_llvm));
+    m_a->m_llvm.merge(m_b->m_llvm, m_inA);
+    ASSERT_EQ(m_a->m_llvm.stack.size(), 2u);
+
+    auto value = m_interpreter.runStack(*m_a);
+    EXPECT_EQ(evaluate(value, 5), constant(301));
+    EXPECT_EQ(evaluate(value, 20), constant(601));
+    EXPECT_EQ(m_interpreter.runStack(*m_b), constant(601));
+}
+
+TEST_F(InterpreterMergeTest, DifferentStacksPreventMerge) {
+    llvm::IRBuilder<> builder(m_ctx);
+    auto first = createFunction("first", builder);
+    builder.CreateRet(first->getArg(0));
+    auto second = createFunction("second", builder);
+    builder.CreateRet(second->getArg(0));
+
+    auto &a = m_a->interpreters();
+    auto &b = m_b->interpreters();
+    EXPECT_TRUE(a.mergeable(b));
+
+    callFunction(*m_a, first, 1);
+    EXPECT_FALSE(a.mergeable(b));
+    EXPECT_FALSE(b.mergeable(a));
+
+    // The LLVM interpreter is active in both, but only one has a caller.
+    m_interpreter.pushFunction(*m_b, m_b->m_llvm, first, {constant(1)});
+    EXPECT_FALSE(a.mergeable(b));
+
+    b.clear();
+    callFunction(*m_b, second, 1);
+    EXPECT_FALSE(a.mergeable(b));
+
+    b.clear();
+    callFunction(*m_b, first, 2);
+    EXPECT_TRUE(a.mergeable(b));
+
+    // All the interpreters must be mergeable, not only the top.
+    m_b->m_caller.function = second;
+    EXPECT_FALSE(a.mergeable(b));
+}
+
+/// Checks that clear() drops what all the interpreters were running.
+TEST_F(InterpreterMergeTest, ClearResetsAllInterpreters) {
+    llvm::IRBuilder<> builder(m_ctx);
+    auto fn = createFunction("identity", builder);
+    builder.CreateRet(fn->getArg(0));
+    callFunction(*m_a, fn, 1);
+
+    auto local = ObjectState::allocate(0, 4, false);
+    auto address = local->getKey().address;
+    m_a->m_llvm.bindAlloca(local);
+    ASSERT_NE(m_a->symbolic().addressSpace().findObject(address).get(), nullptr);
+
+    auto &stack = m_a->interpreters();
+    stack.clear();
+    EXPECT_TRUE(stack.empty());
+    EXPECT_TRUE(m_a->m_llvm.stack.empty());
+    EXPECT_FALSE(m_a->m_llvm.pc);
+    EXPECT_EQ(m_a->m_caller.function, nullptr);
+    EXPECT_FALSE(m_a->m_caller.called);
+    EXPECT_EQ(m_a->symbolic().addressSpace().findObject(address).get(), nullptr);
+    EXPECT_EQ(stack.takeResult().get(), nullptr);
+
+    // The state can run code again.
+    callFunction(*m_a, fn, 7);
+    EXPECT_EQ(m_interpreter.runStack(*m_a), constant(1007));
 }
 
 } // namespace

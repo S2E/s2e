@@ -36,6 +36,8 @@
 
 namespace klee {
 
+class LLVMInterpreter;
+
 struct StackFrame {
     KInstIterator caller;
     KFunction *kf;
@@ -63,12 +65,13 @@ class LLVMInterpreterState : public IInterpreterState {
     /// The state that the LLVM code runs on.
     SymbolicState &m_symbolic;
 
-    Executor &m_executor;
+    LLVMInterpreter &m_interpreter;
 
 public:
     /// @param symbolic the state that the LLVM code runs on
-    /// @param executor the interpreter that runs the LLVM code
-    LLVMInterpreterState(SymbolicState &symbolic, Executor &executor) : m_symbolic(symbolic), m_executor(executor) {
+    /// @param interpreter the interpreter that runs the LLVM code
+    LLVMInterpreterState(SymbolicState &symbolic, LLVMInterpreter &interpreter)
+        : m_symbolic(symbolic), m_interpreter(interpreter) {
     }
 
     /// The copy would run on the symbolic state of the original.
@@ -83,16 +86,10 @@ public:
     stack_ty stack;
     unsigned incomingBBIndex = 0;
 
-    /// Prepares the execution of a function. No other function may be running.
-    ///
-    /// The caller must then push this object on the InterpreterStack.
-    void prepareFunction(KFunction *kf, const std::vector<ref<Expr>> &args);
-
     Cell &getArgumentCell(KFunction *kf, unsigned index);
     Cell &getDestCell(KInstruction *target);
     void stepInstruction();
     void transferToBasicBlock(llvm::BasicBlock *dst, llvm::BasicBlock *src);
-    void printStack(std::stringstream &msg) const;
     void pushFrame(KInstIterator caller, KFunction *kf);
     void popFrame();
     void bindLocal(KInstruction *target, ref<Expr> value);
@@ -108,9 +105,7 @@ public:
     /// @param target the instruction that receives the address of the object
     void executeAlloc(ref<Expr> size, bool isLocal, KInstruction *target);
 
-    Executor &executor() const override {
-        return m_executor;
-    }
+    Interpreter &interpreter() const override;
 
     /// Must not be called, because LLVM code does not run other interpreters.
     void setResult(const ref<Expr> &result) override;
@@ -121,6 +116,7 @@ public:
 
     void reset() override;
     void printInstruction(llvm::raw_ostream &os) const override;
+    void printStack(llvm::raw_ostream &os) const override;
     bool mergeable(const IInterpreterState &b) const override;
     void merge(const IInterpreterState &b, const ref<Expr> &inA) override;
 };

@@ -18,7 +18,6 @@ class Instruction;
 }
 
 namespace klee {
-class Executor;
 class KModule;
 class KFunction;
 

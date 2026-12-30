@@ -20,7 +20,7 @@ class Module;
 } // namespace llvm
 
 namespace klee {
-class Executor;
+class LLVMInterpreter;
 class Expr;
 class ExecutionState;
 class LLVMInterpreterState;
@@ -32,8 +32,9 @@ public:
     typedef void (SpecialFunctionHandler::*Handler)(ExecutionState &state, LLVMInterpreterState &llvmState,
                                                     KInstruction *target, std::vector<ref<Expr>> &arguments);
 
-    typedef void (*FunctionHandler)(Executor *executor, ExecutionState *state, LLVMInterpreterState &llvmState,
-                                    KInstruction *target, std::vector<ref<Expr>> &arguments);
+    typedef void (*FunctionHandler)(LLVMInterpreter *interpreter, ExecutionState *state,
+                                    LLVMInterpreterState &llvmState, KInstruction *target,
+                                    std::vector<ref<Expr>> &arguments);
 
     typedef std::map<const llvm::Function *, std::pair<Handler, bool>> handlers_ty;
 
@@ -45,10 +46,10 @@ public:
        or removed during symbolic execution. */
     uhandlers_ty uhandlers;
 
-    class Executor &executor;
+    class LLVMInterpreter &interpreter;
 
 public:
-    SpecialFunctionHandler(Executor &_executor);
+    SpecialFunctionHandler(LLVMInterpreter &_interpreter);
 
     /// Perform any modifications on the LLVM module before it is
     /// prepared for execution. At the moment this involves deleting
