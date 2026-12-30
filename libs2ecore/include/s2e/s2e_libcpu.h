@@ -61,7 +61,6 @@ void s2e_initialize(int argc, char **argv, void *translator, const char *s2e_con
 
 /** Relese S2E instance and all S2E-related objects. Called by main() */
 void s2e_close(void);
-void s2e_close_arg(void);
 void *get_s2e(void);
 
 #include "s2e_libcpu_coreplugin.h"
@@ -121,9 +120,6 @@ void s2e_set_cc_op_eflags(struct CPUX86State *state);
 /** Allocate S2E parts of the tanslation block. Called from tb_alloc() */
 void *se_tb_alloc(void);
 
-/** Flushes S2E parts of the translation blocks */
-void se_tb_flush(void);
-
 /** Called after LLVM code generation
     in order to update tb->se_tb->llvm_function */
 void s2e_set_tb_function(void *se_tb, void *llvmFunction);
@@ -145,7 +141,6 @@ int s2e_libcpu_finalize_tb_exec(void);
 void s2e_init_timers(void);
 
 int s2e_is_zombie(void);
-int s2e_is_speculative(void);
 int s2e_is_yielded(void);
 int s2e_is_runnable(void);
 int s2e_is_running_concrete(void);
@@ -183,9 +178,6 @@ void s2e_on_page_directory_change(uint64_t previous, uint64_t current);
 void s2e_on_initialization_complete(void);
 
 int s2e_is_load_balancing();
-int s2e_is_forking();
-
-void s2e_fix_code_gen_ptr(struct TranslationBlock *tb, int code_gen_size);
 
 void se_tb_safe_flush(void);
 
