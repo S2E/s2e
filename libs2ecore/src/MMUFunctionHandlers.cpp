@@ -102,8 +102,9 @@ static ref<Expr> accessMmio(S2EExecutionState *state, CPUArchState *env, target_
     if (size == 16) {
         if (isWrite) {
             // Concretize the halves separately, as concretize() returns 64 bits.
-            uint64_t lo = state->concretize(ExtractExpr::create(value, 0, Expr::Int64), "mmio write", false);
-            uint64_t hi = state->concretize(ExtractExpr::create(value, 64, Expr::Int64), "mmio write", false);
+            uint64_t lo = state->symbolic().concretize(ExtractExpr::create(value, 0, Expr::Int64), "mmio write", false);
+            uint64_t hi =
+                state->symbolic().concretize(ExtractExpr::create(value, 64, Expr::Int64), "mmio write", false);
             cpu_st16_mmu(env, addr, int128_make128(lo, hi), oi, 0);
             return ref<Expr>();
         }
@@ -114,7 +115,7 @@ static ref<Expr> accessMmio(S2EExecutionState *state, CPUArchState *env, target_
     }
 
     if (isWrite) {
-        uint64_t v = state->concretize(value, "mmio write", false);
+        uint64_t v = state->symbolic().concretize(value, "mmio write", false);
         switch (size) {
             case 1:
                 cpu_stb_mmu(env, addr, v, oi, 0);

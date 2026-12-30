@@ -175,23 +175,23 @@ void Executor::initializeGlobals(ExecutionState &state) {
 #ifndef DARWIN
     /* From /usr/include/errno.h: it [errno] is a per-thread variable. */
     int *errno_addr = __errno_location();
-    state.addExternalObject((void *) errno_addr, sizeof *errno_addr, false);
+    state.symbolic().addExternalObject((void *) errno_addr, sizeof *errno_addr, false);
 
     /* from /usr/include/ctype.h:
          These point into arrays of 384, so they can be indexed by any `unsigned
          char' value [0,255]; by EOF (-1); or by any `signed char' value
          [-128,-1).  ISO C requires that the ctype functions work for `unsigned */
     const uint16_t **addr = __ctype_b_loc();
-    state.addExternalObject((void *) (*addr - 128), 384 * sizeof **addr, true);
-    state.addExternalObject(addr, sizeof(*addr), true);
+    state.symbolic().addExternalObject((void *) (*addr - 128), 384 * sizeof **addr, true);
+    state.symbolic().addExternalObject(addr, sizeof(*addr), true);
 
     const int32_t **lower_addr = __ctype_tolower_loc();
-    state.addExternalObject((void *) (*lower_addr - 128), 384 * sizeof **lower_addr, true);
-    state.addExternalObject(lower_addr, sizeof(*lower_addr), true);
+    state.symbolic().addExternalObject((void *) (*lower_addr - 128), 384 * sizeof **lower_addr, true);
+    state.symbolic().addExternalObject(lower_addr, sizeof(*lower_addr), true);
 
     const int32_t **upper_addr = __ctype_toupper_loc();
-    state.addExternalObject((void *) (*upper_addr - 128), 384 * sizeof **upper_addr, true);
-    state.addExternalObject(upper_addr, sizeof(*upper_addr), true);
+    state.symbolic().addExternalObject((void *) (*upper_addr - 128), 384 * sizeof **upper_addr, true);
+    state.symbolic().addExternalObject(upper_addr, sizeof(*upper_addr), true);
 #endif
 #endif
 #endif
@@ -278,9 +278,9 @@ void Executor::initializeGlobals(ExecutionState &state) {
         if (i->hasInitializer()) {
             assert(m_globalObjects.find(&*i) != m_globalObjects.end());
             auto mo = m_globalObjects.find(&*i)->second;
-            auto os = state.addressSpace().findObject(mo.address);
+            auto os = state.symbolic().addressSpace().findObject(mo.address);
             assert(os);
-            auto wos = state.addressSpace().getWriteable(os);
+            auto wos = state.symbolic().addressSpace().getWriteable(os);
             initializeGlobalObject(state, wos, i->getInitializer(), 0);
             // if(i->isConstant()) os->setReadOnly(true);
         }
@@ -365,7 +365,7 @@ void Executor::executeCall(ExecutionState &state, KInstruction *ki, Function *f,
                 break;
 
             case Intrinsic::fabs: {
-                ref<ConstantExpr> arg = state.toConstant(arguments[0], "floating point");
+                ref<ConstantExpr> arg = state.symbolic().toConstant(arguments[0], "floating point");
                 if (!fpWidthToSemantics(arg->getWidth())) {
                     throw LLVMExecutorException("Unsupported intrinsic llvm.fabs call");
                 }
@@ -378,9 +378,9 @@ void Executor::executeCall(ExecutionState &state, KInstruction *ki, Function *f,
             }
 
             case Intrinsic::fma: {
-                ref<ConstantExpr> a = state.toConstant(arguments[0], "floating point");
-                ref<ConstantExpr> b = state.toConstant(arguments[1], "floating point");
-                ref<ConstantExpr> c = state.toConstant(arguments[2], "floating point");
+                ref<ConstantExpr> a = state.symbolic().toConstant(arguments[0], "floating point");
+                ref<ConstantExpr> b = state.symbolic().toConstant(arguments[1], "floating point");
+                ref<ConstantExpr> c = state.symbolic().toConstant(arguments[2], "floating point");
                 auto semantics = fpWidthToSemantics(a->getWidth());
                 if (!semantics) {
                     throw LLVMExecutorException("Unsupported intrinsic llvm.fma call");
@@ -396,7 +396,7 @@ void Executor::executeCall(ExecutionState &state, KInstruction *ki, Function *f,
 
             case Intrinsic::nearbyint:
             case Intrinsic::rint: {
-                ref<ConstantExpr> arg = state.toConstant(arguments[0], "floating point");
+                ref<ConstantExpr> arg = state.symbolic().toConstant(arguments[0], "floating point");
                 auto semantics = fpWidthToSemantics(arg->getWidth());
                 if (!semantics) {
                     throw LLVMExecutorException("Unsupported intrinsic llvm.rint call");
@@ -718,9 +718,9 @@ void Executor::executeInstruction(ExecutionState &state, KInstruction *ki) {
             SwitchInst *si = cast<SwitchInst>(i);
             ref<Expr> cond = eval(ki, 0, llvmState).value;
 
-            cond = state.simplifyExpr(state.toUnique(cond));
+            cond = state.symbolic().simplifyExpr(state.symbolic().toUnique(cond));
 
-            klee::ref<klee::Expr> concreteCond = state.concolics()->evaluate(cond);
+            klee::ref<klee::Expr> concreteCond = state.symbolic().concolics()->evaluate(cond);
             klee::ref<klee::Expr> condition = EqExpr::create(concreteCond, cond);
             forkAndRestart(state, condition);
 
@@ -1163,8 +1163,8 @@ void Executor::executeInstruction(ExecutionState &state, KInstruction *ki) {
         }
 
         case Instruction::FAdd: {
-            ref<ConstantExpr> left = state.toConstant(eval(ki, 0, llvmState).value, "floating point");
-            ref<ConstantExpr> right = state.toConstant(eval(ki, 1, llvmState).value, "floating point");
+            ref<ConstantExpr> left = state.symbolic().toConstant(eval(ki, 0, llvmState).value, "floating point");
+            ref<ConstantExpr> right = state.symbolic().toConstant(eval(ki, 1, llvmState).value, "floating point");
             llvm::APFloat Res(*fpWidthToSemantics(left->getWidth()), left->getAPValue());
             Res.add(APFloat(*fpWidthToSemantics(right->getWidth()), right->getAPValue()), APFloat::rmNearestTiesToEven);
             llvmState.bindLocal(ki, ConstantExpr::alloc(Res.bitcastToAPInt()));
@@ -1172,8 +1172,8 @@ void Executor::executeInstruction(ExecutionState &state, KInstruction *ki) {
         }
 
         case Instruction::FSub: {
-            ref<ConstantExpr> left = state.toConstant(eval(ki, 0, llvmState).value, "floating point");
-            ref<ConstantExpr> right = state.toConstant(eval(ki, 1, llvmState).value, "floating point");
+            ref<ConstantExpr> left = state.symbolic().toConstant(eval(ki, 0, llvmState).value, "floating point");
+            ref<ConstantExpr> right = state.symbolic().toConstant(eval(ki, 1, llvmState).value, "floating point");
             llvm::APFloat Res(*fpWidthToSemantics(left->getWidth()), left->getAPValue());
             Res.subtract(APFloat(*fpWidthToSemantics(right->getWidth()), right->getAPValue()),
                          APFloat::rmNearestTiesToEven);
@@ -1182,8 +1182,8 @@ void Executor::executeInstruction(ExecutionState &state, KInstruction *ki) {
         }
 
         case Instruction::FMul: {
-            ref<ConstantExpr> left = state.toConstant(eval(ki, 0, llvmState).value, "floating point");
-            ref<ConstantExpr> right = state.toConstant(eval(ki, 1, llvmState).value, "floating point");
+            ref<ConstantExpr> left = state.symbolic().toConstant(eval(ki, 0, llvmState).value, "floating point");
+            ref<ConstantExpr> right = state.symbolic().toConstant(eval(ki, 1, llvmState).value, "floating point");
             llvm::APFloat Res(*fpWidthToSemantics(left->getWidth()), left->getAPValue());
             Res.multiply(APFloat(*fpWidthToSemantics(right->getWidth()), right->getAPValue()),
                          APFloat::rmNearestTiesToEven);
@@ -1192,8 +1192,8 @@ void Executor::executeInstruction(ExecutionState &state, KInstruction *ki) {
         }
 
         case Instruction::FDiv: {
-            ref<ConstantExpr> left = state.toConstant(eval(ki, 0, llvmState).value, "floating point");
-            ref<ConstantExpr> right = state.toConstant(eval(ki, 1, llvmState).value, "floating point");
+            ref<ConstantExpr> left = state.symbolic().toConstant(eval(ki, 0, llvmState).value, "floating point");
+            ref<ConstantExpr> right = state.symbolic().toConstant(eval(ki, 1, llvmState).value, "floating point");
             llvm::APFloat Res(*fpWidthToSemantics(left->getWidth()), left->getAPValue());
             Res.divide(APFloat(*fpWidthToSemantics(right->getWidth()), right->getAPValue()),
                        APFloat::rmNearestTiesToEven);
@@ -1202,8 +1202,8 @@ void Executor::executeInstruction(ExecutionState &state, KInstruction *ki) {
         }
 
         case Instruction::FRem: {
-            ref<ConstantExpr> left = state.toConstant(eval(ki, 0, llvmState).value, "floating point");
-            ref<ConstantExpr> right = state.toConstant(eval(ki, 1, llvmState).value, "floating point");
+            ref<ConstantExpr> left = state.symbolic().toConstant(eval(ki, 0, llvmState).value, "floating point");
+            ref<ConstantExpr> right = state.symbolic().toConstant(eval(ki, 1, llvmState).value, "floating point");
             llvm::APFloat Res(*fpWidthToSemantics(left->getWidth()), left->getAPValue());
             Res.mod(APFloat(*fpWidthToSemantics(right->getWidth()), right->getAPValue()));
             llvmState.bindLocal(ki, ConstantExpr::alloc(Res.bitcastToAPInt()));
@@ -1213,7 +1213,7 @@ void Executor::executeInstruction(ExecutionState &state, KInstruction *ki) {
         case Instruction::FPTrunc: {
             FPTruncInst *fi = cast<FPTruncInst>(i);
             Expr::Width resultType = m_kmodule->getWidthForLLVMType(fi->getType());
-            ref<ConstantExpr> arg = state.toConstant(eval(ki, 0, llvmState).value, "floating point");
+            ref<ConstantExpr> arg = state.symbolic().toConstant(eval(ki, 0, llvmState).value, "floating point");
             if (arg->getWidth() > 64)
                 throw LLVMExecutorException("Unsupported FPTrunc operation");
             uint64_t value = floats::trunc(arg->getZExtValue(), resultType, arg->getWidth());
@@ -1224,7 +1224,7 @@ void Executor::executeInstruction(ExecutionState &state, KInstruction *ki) {
         case Instruction::FPExt: {
             FPExtInst *fi = cast<FPExtInst>(i);
             Expr::Width resultType = m_kmodule->getWidthForLLVMType(fi->getType());
-            ref<ConstantExpr> arg = state.toConstant(eval(ki, 0, llvmState).value, "floating point");
+            ref<ConstantExpr> arg = state.symbolic().toConstant(eval(ki, 0, llvmState).value, "floating point");
             if (arg->getWidth() > 64)
                 throw LLVMExecutorException("Unsupported FPExt operation");
             uint64_t value = floats::ext(arg->getZExtValue(), resultType, arg->getWidth());
@@ -1235,7 +1235,7 @@ void Executor::executeInstruction(ExecutionState &state, KInstruction *ki) {
         case Instruction::FPToUI: {
             FPToUIInst *fi = cast<FPToUIInst>(i);
             Expr::Width resultType = m_kmodule->getWidthForLLVMType(fi->getType());
-            ref<ConstantExpr> arg = state.toConstant(eval(ki, 0, llvmState).value, "floating point");
+            ref<ConstantExpr> arg = state.symbolic().toConstant(eval(ki, 0, llvmState).value, "floating point");
             if (arg->getWidth() > 64)
                 throw LLVMExecutorException("Unsupported FPToUI operation");
             uint64_t value = floats::toUnsignedInt(arg->getZExtValue(), resultType, arg->getWidth());
@@ -1246,7 +1246,7 @@ void Executor::executeInstruction(ExecutionState &state, KInstruction *ki) {
         case Instruction::FPToSI: {
             FPToSIInst *fi = cast<FPToSIInst>(i);
             Expr::Width resultType = m_kmodule->getWidthForLLVMType(fi->getType());
-            ref<ConstantExpr> arg = state.toConstant(eval(ki, 0, llvmState).value, "floating point");
+            ref<ConstantExpr> arg = state.symbolic().toConstant(eval(ki, 0, llvmState).value, "floating point");
             if (arg->getWidth() > 64)
                 throw LLVMExecutorException("Unsupported FPToSI operation");
             uint64_t value = floats::toSignedInt(arg->getZExtValue(), resultType, arg->getWidth());
@@ -1257,7 +1257,7 @@ void Executor::executeInstruction(ExecutionState &state, KInstruction *ki) {
         case Instruction::UIToFP: {
             UIToFPInst *fi = cast<UIToFPInst>(i);
             Expr::Width resultType = m_kmodule->getWidthForLLVMType(fi->getType());
-            ref<ConstantExpr> arg = state.toConstant(eval(ki, 0, llvmState).value, "floating point");
+            ref<ConstantExpr> arg = state.symbolic().toConstant(eval(ki, 0, llvmState).value, "floating point");
             if (arg->getWidth() > 64)
                 throw LLVMExecutorException("Unsupported UIToFP operation");
             uint64_t value = floats::UnsignedIntToFP(arg->getZExtValue(), resultType);
@@ -1268,7 +1268,7 @@ void Executor::executeInstruction(ExecutionState &state, KInstruction *ki) {
         case Instruction::SIToFP: {
             SIToFPInst *fi = cast<SIToFPInst>(i);
             Expr::Width resultType = m_kmodule->getWidthForLLVMType(fi->getType());
-            ref<ConstantExpr> arg = state.toConstant(eval(ki, 0, llvmState).value, "floating point");
+            ref<ConstantExpr> arg = state.symbolic().toConstant(eval(ki, 0, llvmState).value, "floating point");
             if (arg->getWidth() > 64)
                 throw LLVMExecutorException("Unsupported SIToFP operation");
             uint64_t value = floats::SignedIntToFP(arg->getZExtValue(), resultType, arg->getWidth());
@@ -1278,8 +1278,8 @@ void Executor::executeInstruction(ExecutionState &state, KInstruction *ki) {
 
         case Instruction::FCmp: {
             FCmpInst *fi = cast<FCmpInst>(i);
-            ref<ConstantExpr> left = state.toConstant(eval(ki, 0, llvmState).value, "floating point");
-            ref<ConstantExpr> right = state.toConstant(eval(ki, 1, llvmState).value, "floating point");
+            ref<ConstantExpr> left = state.symbolic().toConstant(eval(ki, 0, llvmState).value, "floating point");
+            ref<ConstantExpr> right = state.symbolic().toConstant(eval(ki, 1, llvmState).value, "floating point");
             APFloat LHS(*fpWidthToSemantics(left->getWidth()), left->getAPValue());
             APFloat RHS(*fpWidthToSemantics(right->getWidth()), right->getAPValue());
             APFloat::cmpResult CmpRes = LHS.compare(RHS);
@@ -1485,12 +1485,12 @@ static bool isInt128(Type *type) {
 }
 
 uint64_t Executor::concretizeArgument(ExecutionState &state, ref<Expr> argument) {
-    ref<Expr> arg = state.toUnique(argument);
+    ref<Expr> arg = state.symbolic().toUnique(argument);
     if (ConstantExpr *CE = dyn_cast<ConstantExpr>(arg)) {
         return CE->getZExtValue();
     }
 
-    auto concreteArg = dyn_cast<ConstantExpr>(state.concolics()->evaluate(arg));
+    auto concreteArg = dyn_cast<ConstantExpr>(state.symbolic().concolics()->evaluate(arg));
     assert(concreteArg && "Could not evaluate argument");
 
     forkAndRestart(state, EqExpr::create(concreteArg, arg));
@@ -1583,24 +1583,24 @@ void Executor::executeMemoryOperation(ExecutionState &state, bool isWrite, ref<E
 
     if (SimplifySymIndices) {
         if (!isa<ConstantExpr>(address))
-            address = state.constraints().simplifyExpr(address);
+            address = state.symbolic().constraints().simplifyExpr(address);
         if (isWrite && !isa<ConstantExpr>(value))
-            value = state.constraints().simplifyExpr(value);
+            value = state.symbolic().constraints().simplifyExpr(value);
     }
 
     // Concrete address case.
     if (isa<ConstantExpr>(address)) {
         auto ce = dyn_cast<ConstantExpr>(address)->getZExtValue();
         if (isWrite) {
-            state.executeMemoryWrite(ce, value);
+            state.symbolic().executeMemoryWrite(ce, value);
         } else {
-            auto result = state.executeMemoryRead(ce, bytes);
+            auto result = state.symbolic().executeMemoryRead(ce, bytes);
             state.llvm.bindLocal(target, result);
         }
         return;
     }
 
-    auto concreteAddress = dyn_cast<ConstantExpr>(state.concolics()->evaluate(address));
+    auto concreteAddress = dyn_cast<ConstantExpr>(state.symbolic().concolics()->evaluate(address));
     assert(concreteAddress && "Could not evaluate address");
 
     /////////////////////////////////////////////////////////////
@@ -1608,7 +1608,7 @@ void Executor::executeMemoryOperation(ExecutionState &state, bool isWrite, ref<E
     // we handle in the current state.
     ObjectStateConstPtr os;
     bool fastInBounds = false;
-    auto success = state.addressSpace().findObject(concreteAddress->getZExtValue(), type, os, fastInBounds);
+    auto success = state.symbolic().addressSpace().findObject(concreteAddress->getZExtValue(), type, os, fastInBounds);
     if (!success) {
         pabort("could not find memory object");
     }
@@ -1616,13 +1616,13 @@ void Executor::executeMemoryOperation(ExecutionState &state, bool isWrite, ref<E
     // Split the object if necessary
     if (os->isSplittable()) {
         ResolutionList rl;
-        success = state.addressSpace().splitMemoryObject(state, os, rl);
+        success = state.symbolic().addressSpace().splitMemoryObject(state, os, rl);
         if (!success) {
             pabort("could not split memory object");
         }
 
         // Resolve again, we'll get the subpage this time
-        success = state.addressSpace().findObject(concreteAddress->getZExtValue(), type, os, fastInBounds);
+        success = state.symbolic().addressSpace().findObject(concreteAddress->getZExtValue(), type, os, fastInBounds);
         if (!success) {
             pabort("Could not resolve concrete memory address");
         }
@@ -1643,16 +1643,16 @@ void Executor::executeMemoryOperation(ExecutionState &state, bool isWrite, ref<E
         address = concreteAddress;
     }
 
-    assert(state.concolics()->evaluate(condition)->isTrue());
+    assert(state.symbolic().concolics()->evaluate(condition)->isTrue());
 
     forkAndRestart(state, condition);
 
     if (isa<ConstantExpr>(address)) {
         auto ce = dyn_cast<ConstantExpr>(address)->getZExtValue();
         if (isWrite) {
-            state.executeMemoryWrite(ce, value);
+            state.symbolic().executeMemoryWrite(ce, value);
         } else {
-            auto result = state.executeMemoryRead(ce, bytes);
+            auto result = state.symbolic().executeMemoryRead(ce, bytes);
             state.llvm.bindLocal(target, result);
         }
         return;
@@ -1661,7 +1661,7 @@ void Executor::executeMemoryOperation(ExecutionState &state, bool isWrite, ref<E
     auto offset = SubExpr::create(address, os->getBaseExpr());
 
     if (isWrite) {
-        auto wos = state.addressSpace().getWriteable(os);
+        auto wos = state.symbolic().addressSpace().getWriteable(os);
         wos->write(offset, value);
     } else {
         auto result = os->read(offset, type);

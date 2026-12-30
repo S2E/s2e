@@ -197,7 +197,7 @@ void TestCaseGenerator::generateTestCases(S2EExecutionState *state, const std::s
     getInfoStream(state) << "generating test case at address " << hexval(state->regs()->getPc()) << '\n';
 
     ConcreteInputs inputs;
-    bool success = state->getSymbolicSolution(inputs);
+    bool success = state->symbolic().getSymbolicSolution(inputs);
 
     if (!success) {
         getWarningsStream(state) << "Could not get symbolic solutions" << '\n';

@@ -61,7 +61,7 @@ void handleForkAndConcretize(Executor *executor, ExecutionState *state, klee::KI
         return;
     }
 
-    auto concreteAddress = state->toConstantSilent(address);
+    auto concreteAddress = state->symbolic().toConstantSilent(address);
 
     bool doConcretize = false;
 
@@ -89,7 +89,7 @@ void handleForkAndConcretize(Executor *executor, ExecutionState *state, klee::KI
     klee::ref<klee::Expr> condition = EqExpr::create(concreteAddress, address);
 
     if (doConcretize) {
-        if (!state->addConstraint(condition)) {
+        if (!state->symbolic().addConstraint(condition)) {
             abort();
         }
         state->llvm.bindLocal(target, concreteAddress);
@@ -115,9 +115,9 @@ static void handleGetValue(klee::Executor *executor, klee::ExecutionState *state
     klee::ref<Expr> result;
 
     if (addConstraint) {
-        result = state->toConstant(value, "called tcg_llvm_get_value");
+        result = state->symbolic().toConstant(value, "called tcg_llvm_get_value");
     } else {
-        result = state->toConstantSilent(value);
+        result = state->symbolic().toConstantSilent(value);
     }
 
     state->llvm.bindLocal(target, result);
@@ -254,7 +254,7 @@ static void handlerTraceMmioAccess(Executor *executor, ExecutionState *state, kl
         return;
     }
 
-    uint64_t physAddress = state->toConstant(symbolicPhysAddress, "MMIO address")->getZExtValue();
+    uint64_t physAddress = state->symbolic().toConstant(symbolicPhysAddress, "MMIO address")->getZExtValue();
     unsigned size = cast<klee::ConstantExpr>(args[2])->getZExtValue();
 
     if (!g_symbolicMemoryHook.symbolic(nullptr, physAddress, size)) {
@@ -285,7 +285,7 @@ static void handlerTracePortAccess(Executor *executor, ExecutionState *state, kl
     assert(args.size() == 4);
     S2EExecutionState *s2eState = static_cast<S2EExecutionState *>(state);
 
-    klee::ref<klee::ConstantExpr> port = state->toConstant(args[0], "Symbolic I/O port");
+    klee::ref<klee::ConstantExpr> port = state->symbolic().toConstant(args[0], "Symbolic I/O port");
     klee::ref<Expr> inputValue = args[1];
     klee::Expr::Width width = cast<klee::ConstantExpr>(args[2])->getZExtValue();
     klee::ref<Expr> resizedValue = klee::ExtractExpr::create(inputValue, 0, width);
@@ -299,7 +299,7 @@ static void handlerTracePortAccess(Executor *executor, ExecutionState *state, kl
         }
 
         if (callOrig) {
-            state->toConstant(resizedValue, "Symbolic I/O port value");
+            state->symbolic().toConstant(resizedValue, "Symbolic I/O port value");
         }
 
         state->llvm.bindLocal(target, klee::ConstantExpr::create(callOrig, klee::Expr::Int64));

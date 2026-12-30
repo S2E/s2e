@@ -469,7 +469,7 @@ S2EExecutionState *S2EExecutor::createInitialState() {
     auto factory = klee::DefaultSolverFactory::create(g_s2e->getOutputDirectory());
     auto endSolver = factory->createEndSolver();
     auto solver = factory->decorateSolver(endSolver);
-    state->setSolver(solver);
+    state->symbolic().setSolver(solver);
 
     state->m_runningConcrete = true;
     state->m_active = true;
@@ -477,11 +477,11 @@ S2EExecutionState *S2EExecutor::createInitialState() {
 
     m_stateManager.addState(state);
 
-#define __DEFINE_EXT_OBJECT_RO(name)                                                  \
-    {                                                                                 \
-        m_predefinedSymbols.insert(std::make_pair(#name, (void *) &name));            \
-        auto op = state->addExternalObject((void *) &name, sizeof(name), true, true); \
-        op->setName(#name);                                                           \
+#define __DEFINE_EXT_OBJECT_RO(name)                                                             \
+    {                                                                                            \
+        m_predefinedSymbols.insert(std::make_pair(#name, (void *) &name));                       \
+        auto op = state->symbolic().addExternalObject((void *) &name, sizeof(name), true, true); \
+        op->setName(#name);                                                                      \
     }
 
     if (g_sqi.size != sizeof(g_sqi)) {
@@ -522,15 +522,15 @@ void S2EExecutor::registerCpu(S2EExecutionState *initialState, CPUX86State *cpuE
     }
 
     /* Add registers and eflags area as a true symbolic area */
-    auto symbolicRegs = initialState->addExternalObject(cpuEnv, offsetof(CPUX86State, eip),
-                                                        /* isReadOnly = */ false,
-                                                        /* isSharedConcrete = */ false);
+    auto symbolicRegs = initialState->symbolic().addExternalObject(cpuEnv, offsetof(CPUX86State, eip),
+                                                                   /* isReadOnly = */ false,
+                                                                   /* isSharedConcrete = */ false);
 
     /* Add the rest of the structure as concrete-only area */
-    auto concreteRegs = initialState->addExternalObject(((uint8_t *) cpuEnv) + offsetof(CPUX86State, eip),
-                                                        sizeof(CPUX86State) - offsetof(CPUX86State, eip),
-                                                        /* isReadOnly = */ false,
-                                                        /* isSharedConcrete = */ true);
+    auto concreteRegs = initialState->symbolic().addExternalObject(((uint8_t *) cpuEnv) + offsetof(CPUX86State, eip),
+                                                                   sizeof(CPUX86State) - offsetof(CPUX86State, eip),
+                                                                   /* isReadOnly = */ false,
+                                                                   /* isSharedConcrete = */ true);
 
     /* The CPUState that precedes the env inside ArchCPU is registered as two
        objects (see cpu/state.h). The execution fields (exception_index,
@@ -539,39 +539,41 @@ void S2EExecutor::registerCpu(S2EExecutionState *initialState, CPUX86State *cpuE
        not: only the active state has a TLB. Both are shared-concrete so that
        helpers and the softmmu fast path can reach them as bitcode. */
     CPUState *cpu = env_cpu(cpuEnv);
-    auto cpuExecState = initialState->addExternalObject(cpu, offsetof(CPUState, neg),
-                                                        /* isReadOnly = */ false,
-                                                        /* isSharedConcrete = */ true);
+    auto cpuExecState = initialState->symbolic().addExternalObject(cpu, offsetof(CPUState, neg),
+                                                                   /* isReadOnly = */ false,
+                                                                   /* isSharedConcrete = */ true);
 
-    auto cpuCaches = initialState->addExternalObject(&cpu->neg, offsetof(ArchCPU, env) - offsetof(CPUState, neg),
-                                                     /* isReadOnly = */ false,
-                                                     /* isSharedConcrete = */ true);
+    auto cpuCaches =
+        initialState->symbolic().addExternalObject(&cpu->neg, offsetof(ArchCPU, env) - offsetof(CPUState, neg),
+                                                   /* isReadOnly = */ false,
+                                                   /* isSharedConcrete = */ true);
 
     /* The fields of ArchCPU that follow the env do not change while the guest
        runs. The helpers read them, e.g., to find the APIC. */
     ArchCPU *archCpu = env_archcpu(cpuEnv);
-    initialState->addExternalObject(&archCpu->phys_bits, sizeof(ArchCPU) - offsetof(ArchCPU, phys_bits),
-                                    /* isReadOnly = */ true,
-                                    /* isSharedConcrete = */ true);
+    initialState->symbolic().addExternalObject(&archCpu->phys_bits, sizeof(ArchCPU) - offsetof(ArchCPU, phys_bits),
+                                               /* isReadOnly = */ true,
+                                               /* isSharedConcrete = */ true);
 
-    initialState->m_registers.initialize(initialState->addressSpace(), symbolicRegs, concreteRegs, cpuExecState,
-                                         cpuCaches);
-    klee::ExecutionState::s_ignoredMergeObjects.insert(initialState->m_registers.getConcreteRegs());
-    klee::ExecutionState::s_ignoredMergeObjects.insert(initialState->m_registers.getCpuExecStateKey());
-    klee::ExecutionState::s_ignoredMergeObjects.insert(initialState->m_registers.getCpuCachesKey());
+    initialState->m_registers.initialize(initialState->symbolic().addressSpace(), symbolicRegs, concreteRegs,
+                                         cpuExecState, cpuCaches);
+    klee::SymbolicState::s_ignoredMergeObjects.insert(initialState->m_registers.getConcreteRegs());
+    klee::SymbolicState::s_ignoredMergeObjects.insert(initialState->m_registers.getCpuExecStateKey());
+    klee::SymbolicState::s_ignoredMergeObjects.insert(initialState->m_registers.getCpuCachesKey());
 }
 
 void S2EExecutor::registerSharedExternalObject(S2EExecutionState *state, void *address, unsigned size) {
-    state->addExternalObject(address, size, false, true);
+    state->symbolic().addExternalObject(address, size, false, true);
 }
 
 void S2EExecutor::registerDirtyMask(S2EExecutionState *state, uint64_t hostAddress, uint64_t size) {
     // Assume that dirty mask is small enough, so no need to split it in small pages
-    auto dirtyMask = state->addExternalObject((void *) hostAddress, size, false, true);
+    auto dirtyMask = state->symbolic().addExternalObject((void *) hostAddress, size, false, true);
 
-    state->m_memory.initialize(&state->addressSpace(), &state->m_asCache, &state->m_active, state, state, dirtyMask);
+    state->m_memory.initialize(&state->symbolic().addressSpace(), &state->m_asCache, &state->m_active, state,
+                               &state->symbolic(), dirtyMask);
 
-    klee::ExecutionState::s_ignoredMergeObjects.insert(state->m_memory.getDirtyMask());
+    klee::SymbolicState::s_ignoredMergeObjects.insert(state->m_memory.getDirtyMask());
 
     g_se_dirty_mask_addend = state->mem()->getDirtyMaskStoreAddend();
 }
@@ -1313,7 +1315,7 @@ S2EExecutor::StatePair S2EExecutor::fork(ExecutionState &current) {
 Executor::StatePair S2EExecutor::conditionalFork(ExecutionState &current, const klee::ref<Expr> &condition_,
                                                  bool keepConditionTrueInCurrentState, ExecutionStatePtr &newState) {
     newState = nullptr;
-    auto condition = current.simplifyExpr(condition_);
+    auto condition = current.symbolic().simplifyExpr(condition_);
 
     // If we are passed a constant, no need to do anything
     if (auto ce = dyn_cast<klee::ConstantExpr>(condition)) {
@@ -1325,19 +1327,19 @@ Executor::StatePair S2EExecutor::conditionalFork(ExecutionState &current, const 
     }
 
     // Evaluate the expression using the current variable assignment
-    klee::ref<Expr> evalResult = current.concolics()->evaluate(condition);
+    klee::ref<Expr> evalResult = current.symbolic().concolics()->evaluate(condition);
     klee::ConstantExpr *ce = dyn_cast<klee::ConstantExpr>(evalResult);
     check(ce, "Could not evaluate the expression to a constant.");
     bool conditionIsTrue = ce->isTrue();
 
     if (current.forkDisabled) {
         if (conditionIsTrue) {
-            if (!current.addConstraint(condition)) {
+            if (!current.symbolic().addConstraint(condition)) {
                 abort();
             }
             return StatePair(&current, nullptr);
         } else {
-            if (!current.addConstraint(Expr::createIsZero(condition))) {
+            if (!current.symbolic().addConstraint(Expr::createIsZero(condition))) {
                 abort();
             }
             return StatePair(nullptr, &current);
@@ -1348,10 +1350,10 @@ Executor::StatePair S2EExecutor::conditionalFork(ExecutionState &current, const 
         // Recompute concrete values to keep condition true in current state
 
         // Build constraints where condition must be true
-        ConstraintManager tmpConstraints = current.constraints();
+        ConstraintManager tmpConstraints = current.symbolic().constraints();
         tmpConstraints.addConstraint(condition);
 
-        if (!current.solve(tmpConstraints, *(current.concolics()))) {
+        if (!current.symbolic().solve(tmpConstraints, *(current.symbolic().concolics()))) {
             // Condition is always false in the current state
             return StatePair(nullptr, &current);
         }
@@ -1360,7 +1362,7 @@ Executor::StatePair S2EExecutor::conditionalFork(ExecutionState &current, const 
     }
 
     // Build constraints for branched state
-    ConstraintManager tmpConstraints = current.constraints();
+    ConstraintManager tmpConstraints = current.symbolic().constraints();
     if (conditionIsTrue) {
         tmpConstraints.addConstraint(Expr::createIsZero(condition));
     } else {
@@ -1368,7 +1370,7 @@ Executor::StatePair S2EExecutor::conditionalFork(ExecutionState &current, const 
     }
 
     AssignmentPtr concolics = Assignment::create(true);
-    if (!current.solve(tmpConstraints, *concolics)) {
+    if (!current.symbolic().solve(tmpConstraints, *concolics)) {
         if (conditionIsTrue) {
             return StatePair(&current, nullptr);
         } else {
@@ -1383,21 +1385,21 @@ Executor::StatePair S2EExecutor::conditionalFork(ExecutionState &current, const 
     *klee::stats::forks += 1;
 
     // Update concrete values for the branched state
-    branchedState->setConcolics(concolics);
+    branchedState->symbolic().setConcolics(concolics);
 
     // Add constraint to both states
     if (conditionIsTrue) {
-        if (!current.addConstraint(condition)) {
+        if (!current.symbolic().addConstraint(condition)) {
             abort();
         }
-        if (!branchedState->addConstraint(Expr::createIsZero(condition))) {
+        if (!branchedState->symbolic().addConstraint(Expr::createIsZero(condition))) {
             abort();
         }
     } else {
-        if (!current.addConstraint(Expr::createIsZero(condition))) {
+        if (!current.symbolic().addConstraint(Expr::createIsZero(condition))) {
             abort();
         }
-        if (!branchedState->addConstraint(condition)) {
+        if (!branchedState->symbolic().addConstraint(condition)) {
             abort();
         }
     }
@@ -1424,7 +1426,7 @@ Executor::StatePair S2EExecutor::unconditionalFork(ExecutionState &current, Exec
     newState = clonedState;
 
     // Deep copy concolics().
-    clonedState->setConcolics(Assignment::create(current.concolics()));
+    clonedState->symbolic().setConcolics(Assignment::create(current.symbolic().concolics()));
 
     return StatePair(&current, clonedState);
 }
@@ -1559,7 +1561,7 @@ std::vector<ExecutionStatePtr> S2EExecutor::forkValues(S2EExecutionState *state,
         klee::ref<klee::Expr> condition = E_NEQ(expr, *it);
 
         if (isSeedState) {
-            klee::ref<klee::Expr> eval = state->concolics()->evaluate(condition);
+            klee::ref<klee::Expr> eval = state->symbolic().concolics()->evaluate(condition);
             klee::ConstantExpr *ce = dyn_cast<klee::ConstantExpr>(eval);
             assert(ce && "Could not evaluate expression to constant");
             if (ce->isFalse()) {

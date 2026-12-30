@@ -18,6 +18,7 @@ klee_add_component(kleeCore
 	Memory.cpp
 	Searcher.cpp
 	SpecialFunctionHandler.cpp
+	SymbolicState.cpp
 )
 
 set(LLVM_COMPONENTS core support)

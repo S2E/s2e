@@ -31,7 +31,7 @@
 #include "klee/Stats/CoreStats.h"
 
 #include "klee/AddressSpace.h"
-#include "klee/IExecutionState.h"
+#include "klee/SymbolicState.h"
 
 namespace klee {
 
@@ -57,13 +57,20 @@ struct StackFrame {
 using stack_ty = llvm::SmallVector<StackFrame, 16>;
 
 class LLVMInterpreterState {
-public:
-    LLVMInterpreterState(IExecutionState *state) : state(state) {
-    }
-    LLVMInterpreterState() = delete;
-    ~LLVMInterpreterState();
+    /// The state that the LLVM code runs on.
+    SymbolicState &m_symbolic;
 
-    IExecutionState *state = nullptr;
+public:
+    explicit LLVMInterpreterState(SymbolicState &symbolic) : m_symbolic(symbolic) {
+    }
+
+    /// The copy would run on the symbolic state of the original.
+    LLVMInterpreterState(const LLVMInterpreterState &) = delete;
+
+    /// Copies the position and the frames. The copy runs on the given symbolic state.
+    LLVMInterpreterState(const LLVMInterpreterState &o, SymbolicState &symbolic);
+
+    ~LLVMInterpreterState();
 
     // pc - pointer to current instruction stream
     KInstIterator pc = nullptr, prevPC = nullptr;

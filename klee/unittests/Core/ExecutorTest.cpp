@@ -152,7 +152,7 @@ public:
             sp = ce->isTrue() ? StatePair(&current, nullptr) : StatePair(nullptr, &current);
         } else {
             ++m_forkCount;
-            bool added = current.addConstraint(condition);
+            bool added = current.symbolic().addConstraint(condition);
             assert(added);
             sp = StatePair(&current, nullptr);
         }
@@ -393,8 +393,8 @@ TEST(ExecutorTest, ComputeAggregateStatistics) {
     // isSharedConcrete=false: KLEE copies `in` into its own concrete buffer
     // (reads will be served from that buffer) and writes to `out` go into
     // KLEE's buffer (read back via the address space after execution).
-    state->addExternalObject(&in, sizeof(in), /*isReadOnly=*/true, /*isSharedConcrete=*/false);
-    state->addExternalObject(&out, sizeof(out), /*isReadOnly=*/false, /*isSharedConcrete=*/false);
+    state->symbolic().addExternalObject(&in, sizeof(in), /*isReadOnly=*/true, /*isSharedConcrete=*/false);
+    state->symbolic().addExternalObject(&out, sizeof(out), /*isReadOnly=*/false, /*isSharedConcrete=*/false);
 
     // Pass pointer arguments as concrete addresses matching the host addresses
     // that were registered with the address space above.
@@ -405,12 +405,12 @@ TEST(ExecutorTest, ComputeAggregateStatistics) {
 
     // Read output fields back from the KLEE address space.
     auto readI32 = [&](uint64_t addr) -> int32_t {
-        auto e = state->addressSpace().read(addr, klee::Expr::Int32);
+        auto e = state->symbolic().addressSpace().read(addr, klee::Expr::Int32);
         auto *ce = dyn_cast<klee::ConstantExpr>(e);
         return ce ? (int32_t) ce->getZExtValue() : 0;
     };
     auto readU32 = [&](uint64_t addr) -> uint32_t {
-        auto e = state->addressSpace().read(addr, klee::Expr::Int32);
+        auto e = state->symbolic().addressSpace().read(addr, klee::Expr::Int32);
         auto *ce = dyn_cast<klee::ConstantExpr>(e);
         return ce ? (uint32_t) ce->getZExtValue() : 0;
     };
@@ -1864,8 +1864,8 @@ TEST(ExecutorTest, NoAliasScopeDeclDoesNotBreakThePreparePasses) {
     double b[2] = {3.0, 4.0};
 
     ExecutionStatePtr state = executor.createState();
-    state->addExternalObject(a, sizeof(a), /*isReadOnly=*/true, /*isSharedConcrete=*/false);
-    state->addExternalObject(b, sizeof(b), /*isReadOnly=*/true, /*isSharedConcrete=*/false);
+    state->symbolic().addExternalObject(a, sizeof(a), /*isReadOnly=*/true, /*isSharedConcrete=*/false);
+    state->symbolic().addExternalObject(b, sizeof(b), /*isReadOnly=*/true, /*isSharedConcrete=*/false);
 
     unsigned ptrWidth = executor.getModule()->getDataLayout()->getPointerSizeInBits();
     auto result = executor.runFunction(
@@ -2039,11 +2039,11 @@ TEST(ExecutorTest, InterruptedForkRestartsInstruction) {
 
     ExecutionStatePtr state = executor.createState();
     uint32_t table[4] = {10, 11, 12, 13};
-    state->addExternalObject(table, sizeof(table), true);
+    state->symbolic().addExternalObject(table, sizeof(table), true);
 
     // The address is symbolic and is &table[2] for the current concrete inputs.
     auto offset = Array::create("offset", 8, nullptr, nullptr, "offset");
-    state->concolics()->add(offset, {8, 0, 0, 0, 0, 0, 0, 0});
+    state->symbolic().concolics()->add(offset, {8, 0, 0, 0, 0, 0, 0, 0});
     auto address = AddExpr::create(klee::ConstantExpr::create((uint64_t) table, Expr::Int64),
                                    ReadExpr::createTempRead(offset, Expr::Int64));
 
@@ -2054,7 +2054,7 @@ TEST(ExecutorTest, InterruptedForkRestartsInstruction) {
 
     auto value = executor.runUntilReturn(*state);
     ASSERT_NE(value.get(), nullptr);
-    EXPECT_EQ(state->concolics()->evaluate(value), klee::ConstantExpr::create(12, Expr::Int32));
+    EXPECT_EQ(state->symbolic().concolics()->evaluate(value), klee::ConstantExpr::create(12, Expr::Int32));
 }
 
 /// Checks that two states merge only if all their frames have the same callers.

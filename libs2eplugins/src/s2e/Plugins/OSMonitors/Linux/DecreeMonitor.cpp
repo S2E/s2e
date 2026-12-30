@@ -467,9 +467,9 @@ target_ulong DecreeMonitor::getTaskStructPtr(S2EExecutionState *state) {
 
 uint64_t DecreeMonitor::getMaxValue(S2EExecutionState *state, ref<Expr> value) {
     std::pair<ref<Expr>, ref<Expr>> range;
-    Query query(state->constraints(), value);
+    Query query(state->symbolic().constraints(), value);
 
-    range = state->solver()->getRange(query);
+    range = state->symbolic().solver()->getRange(query);
 
     return dyn_cast<ConstantExpr>(range.second)->getZExtValue();
 }

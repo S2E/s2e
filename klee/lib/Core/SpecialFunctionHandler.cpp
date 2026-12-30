@@ -146,11 +146,11 @@ void SpecialFunctionHandler::handleMemMove(ExecutionState &state, KInstruction *
     std::vector<ref<Expr>> data;
     data.reserve(size);
     for (uint64_t i = 0; i < size; ++i) {
-        data.push_back(state.executeMemoryRead(src + i, 1));
+        data.push_back(state.symbolic().executeMemoryRead(src + i, 1));
     }
 
     for (uint64_t i = 0; i < size; ++i) {
-        state.executeMemoryWrite(dst + i, data[i]);
+        state.symbolic().executeMemoryWrite(dst + i, data[i]);
     }
 
     state.llvm.bindLocal(target, ConstantExpr::create(dst, arguments[0]->getWidth()));
@@ -164,7 +164,7 @@ void SpecialFunctionHandler::handleMemSet(ExecutionState &state, KInstruction *t
     auto size = executor.concretizeArgument(state, arguments[2]);
 
     for (uint64_t i = 0; i < size; ++i) {
-        state.executeMemoryWrite(dst + i, value);
+        state.symbolic().executeMemoryWrite(dst + i, value);
     }
 
     state.llvm.bindLocal(target, ConstantExpr::create(dst, arguments[0]->getWidth()));

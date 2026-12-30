@@ -76,8 +76,8 @@ unsigned S2EExecutionState::s_lastSymbolicId = 0;
 S2EExecutionState::S2EExecutionState(klee::KFunction *kf)
     : klee::ExecutionState(kf), m_stateID(g_s2e->fetchAndIncrementStateId()), m_startSymbexAtPC((uint64_t) -1),
       m_active(true), m_zombie(false), m_yielded(false), m_runningConcrete(true), m_pinned(false),
-      m_isStateSwitchForbidden(false), m_asCache(&addressSpace()),
-      m_registers(&m_active, &m_runningConcrete, this, this), m_memory(), m_lastS2ETb(nullptr),
+      m_isStateSwitchForbidden(false), m_asCache(&symbolic().addressSpace()),
+      m_registers(&m_active, &m_runningConcrete, this, &symbolic()), m_memory(), m_lastS2ETb(nullptr),
       m_needFinalizeTBExec(false), m_forkAborted(false), m_nextSymbVarId(0), m_tlb(&m_asCache, &m_registers, &m_active),
       m_runningExceptionEmulationCode(false) {
     m_guid = m_stateID;
@@ -126,11 +126,12 @@ ExecutionStatePtr S2EExecutionState::clone() {
     ret->m_guid = ret->m_stateID;
 
     ret->m_tlb.assignNewState(&ret->m_asCache, &ret->m_registers, &ret->m_active);
-    ret->m_registers.update(ret->addressSpace(), &ret->m_active, &ret->m_runningConcrete, ret, ret);
-    ret->m_asCache.update(&ret->addressSpace());
-    m_registers.update(addressSpace(), &m_active, &m_runningConcrete, this, this);
-    m_memory.update(&addressSpace(), &m_asCache, &m_active, this, this);
-    ret->m_memory.update(&ret->addressSpace(), &ret->m_asCache, &ret->m_active, ret, ret);
+    ret->m_registers.update(ret->symbolic().addressSpace(), &ret->m_active, &ret->m_runningConcrete, ret,
+                            &ret->symbolic());
+    ret->m_asCache.update(&ret->symbolic().addressSpace());
+    m_registers.update(symbolic().addressSpace(), &m_active, &m_runningConcrete, this, &symbolic());
+    m_memory.update(&symbolic().addressSpace(), &m_asCache, &m_active, this, &symbolic());
+    ret->m_memory.update(&ret->symbolic().addressSpace(), &ret->m_asCache, &ret->m_active, ret, &ret->symbolic());
 
     return ret;
 }
@@ -146,7 +147,7 @@ void S2EExecutionState::registerRam(uint64_t size, uint64_t hostAddress, bool is
 
     for (uint64_t addr = hostAddress; addr < hostAddress + size; addr += SE_RAM_OBJECT_SIZE) {
 
-        auto os = addExternalObject((void *) addr, SE_RAM_OBJECT_SIZE, false, isSharedConcrete);
+        auto os = symbolic().addExternalObject((void *) addr, SE_RAM_OBJECT_SIZE, false, isSharedConcrete);
 
         os->setMemoryPage(true);
 
@@ -190,8 +191,8 @@ void S2EExecutionState::registerRam(uint64_t size, uint64_t hostAddress, bool is
 
 void S2EExecutionState::saveSharedConcreteMemory() {
     for (auto &mo : m_saveOnContextSwitch) {
-        auto os = addressSpace().findObject(mo.address);
-        auto wos = addressSpace().getWriteable(os);
+        auto os = symbolic().addressSpace().findObject(mo.address);
+        auto wos = symbolic().addressSpace().getWriteable(os);
         uint8_t *store = wos->getConcreteBuffer();
         assert(store);
         memcpy(store, (uint8_t *) mo.address, mo.size);
@@ -200,7 +201,7 @@ void S2EExecutionState::saveSharedConcreteMemory() {
 
 void S2EExecutionState::restoreSharedConcreteMemory() {
     for (auto &mo : m_saveOnContextSwitch) {
-        auto os = addressSpace().findObject(mo.address);
+        auto os = symbolic().addressSpace().findObject(mo.address);
         const uint8_t *store = os->getConcreteBuffer();
         assert(store);
         memcpy((uint8_t *) mo.address, store, mo.size);
@@ -346,11 +347,7 @@ ref<Expr> S2EExecutionState::createSymbolicValue(const std::string &name, Expr::
 
     auto array = Array::create(sname, bytes, nullptr, nullptr, name);
 
-    m_symbolics.push_back(array);
-
-    if (bufferSize == bytes) {
-        m_concolics->add(array, buffer);
-    }
+    symbolic().addSymbolicArray(array, buffer);
 
     ref<Expr> ret = ReadExpr::createTempRead(array, width);
 
@@ -401,11 +398,7 @@ std::vector<ref<Expr>> S2EExecutionState::createSymbolicArray(const std::string 
     // Add it to the set of symbolic expressions, to be able to generate
     // test cases later.
     // Dummy memory object
-    m_symbolics.push_back(array);
-
-    if (concreteBuffer.size() == size) {
-        m_concolics->add(array, concreteBuffer);
-    }
+    symbolic().addSymbolicArray(array, concreteBuffer);
 
     g_s2e->getCorePlugin()->onSymbolicVariableCreation.emit(this, name, result, array);
 #else
@@ -524,10 +517,10 @@ bool S2EExecutionState::merge(const ExecutionState &_b) {
     // that reads the merged mask.
     {
         auto &dirtyMask = S2EExecutionStateMemory::getDirtyMask();
-        auto os = addressSpace().findObject(dirtyMask.address);
-        auto wos = addressSpace().getWriteable(os);
+        auto os = symbolic().addressSpace().findObject(dirtyMask.address);
+        auto wos = symbolic().addressSpace().getWriteable(os);
         uint8_t *dirtyMaskA = wos->getConcreteBuffer();
-        const uint8_t *dirtyMaskB = b.addressSpace().findObject(dirtyMask.address)->getConcreteBuffer();
+        const uint8_t *dirtyMaskB = b.symbolic().addressSpace().findObject(dirtyMask.address)->getConcreteBuffer();
 
         for (unsigned i = 0; i < dirtyMask.size; ++i) {
             if (dirtyMaskA[i] != dirtyMaskB[i]) {
@@ -554,18 +547,18 @@ bool S2EExecutionState::merge(const ExecutionState &_b) {
 bool S2EExecutionState::testConstraints(const std::vector<ref<Expr>> &c, ConstraintManager *newConstraints,
                                         Assignment *newConcolics) {
 #ifdef CONFIG_SYMBEX_MP
-    ConstraintManager tmpConstraints = constraints();
+    ConstraintManager tmpConstraints = symbolic().constraints();
     foreach2 (it, c.begin(), c.end()) {
         s2e_assert(this, !(isa<ConstantExpr>(*it) && dyn_cast<ConstantExpr>(*it)->isFalse()),
                    "Attempt to add invalid (false) constraint");
         tmpConstraints.addConstraint(*it);
     }
 
-    ArrayVec symbObjects = symbolics();
+    ArrayVec symbObjects = symbolic().arrays();
 
     std::vector<std::vector<unsigned char>> concreteObjects;
-    if (!solver()->getInitialValues(Query(tmpConstraints, ConstantExpr::create(0, Expr::Bool)), symbObjects,
-                                    concreteObjects)) {
+    if (!symbolic().solver()->getInitialValues(Query(tmpConstraints, ConstantExpr::create(0, Expr::Bool)), symbObjects,
+                                               concreteObjects)) {
         return false;
     }
 
@@ -584,20 +577,6 @@ bool S2EExecutionState::testConstraints(const std::vector<ref<Expr>> &c, Constra
 }
 
 /***/
-
-uint64_t S2EExecutionState::concretize(klee::ref<klee::Expr> expression, const std::string &reason, bool silent) {
-#ifdef CONFIG_SYMBEX_MP
-    if (silent) {
-        return this->toConstantSilent(expression)->getZExtValue();
-    } else {
-        return this->toConstant(expression, reason.c_str())->getZExtValue();
-    }
-#else
-    ConstantExpr *ce = dyn_cast<ConstantExpr>(expression);
-    assert(ce && "Expression must be constant here");
-    return ce->getZExtValue();
-#endif
-}
 
 void S2EExecutionState::addressSpaceChange(const klee::ObjectKey &key, const klee::ObjectStateConstPtr &oldState,
                                            const klee::ObjectStatePtr &newState) {
@@ -823,7 +802,7 @@ static inline void s2e_dma_rw(uint64_t hostAddress, uint8_t *buf, unsigned size,
         if (te->host_page == hostPage) {
             if (is_write) {
                 klee::ObjectStateConstPtr os = static_cast<const klee::ObjectState *>(te->object_state);
-                os = g_s2e_state->addressSpace().getWriteable(os);
+                os = g_s2e_state->symbolic().addressSpace().getWriteable(os);
                 assert(!(te->host_page & TLB_NOT_OURS));
             }
 

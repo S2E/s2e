@@ -25,7 +25,6 @@
 #define S2E_EXECUTIONSTATE_H
 
 #include <klee/ExecutionState.h>
-#include <klee/IConcretizer.h>
 #include <klee/Memory.h>
 
 #include "AddressSpaceCache.h"
@@ -63,7 +62,7 @@ class S2EExecutionState;
 
 using S2EExecutionStatePtr = boost::intrusive_ptr<S2EExecutionState>;
 
-class S2EExecutionState : public klee::ExecutionState, public klee::IConcretizer {
+class S2EExecutionState : public klee::ExecutionState {
 protected:
     friend class S2EExecutor;
 
@@ -356,8 +355,6 @@ public:
 
     /*********************************************************/
 
-    virtual uint64_t concretize(klee::ref<klee::Expr> expression, const std::string &reason, bool silent);
-
     S2EExecutionStateRegisters *regs() {
         return &m_registers;
     }
@@ -408,20 +405,7 @@ public:
     bool disassemble(llvm::raw_ostream &os, uint64_t pc, unsigned size, unsigned pointerSize);
 
     bool getStaticBranchTargets(uint64_t *truePc, uint64_t *falsePc);
-
-    friend void intrusive_ptr_add_ref(S2EExecutionState *ptr);
-    friend void intrusive_ptr_release(S2EExecutionState *ptr);
 };
-
-inline void intrusive_ptr_add_ref(S2EExecutionState *ptr) {
-    ++ptr->m_refCount;
-}
-
-inline void intrusive_ptr_release(S2EExecutionState *ptr) {
-    if (--ptr->m_refCount == 0) {
-        delete ptr;
-    }
-}
 
 } // namespace s2e
 

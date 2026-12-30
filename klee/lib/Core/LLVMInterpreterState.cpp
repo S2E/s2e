@@ -37,6 +37,10 @@ cl::opt<bool> DebugPrintInstructions("debug-print-instructions", cl::desc("Print
 
 extern cl::opt<bool> DebugLogStateMerge;
 
+LLVMInterpreterState::LLVMInterpreterState(const LLVMInterpreterState &o, SymbolicState &symbolic)
+    : m_symbolic(symbolic), pc(o.pc), prevPC(o.prevPC), stack(o.stack), incomingBBIndex(o.incomingBBIndex) {
+}
+
 LLVMInterpreterState::~LLVMInterpreterState() {
     while (!stack.empty()) {
         popFrame();
@@ -103,7 +107,7 @@ void LLVMInterpreterState::printStack(std::stringstream &msg) const {
             msg << ai->getName().str();
             // XXX should go through function
             ref<Expr> value = sf.locals[sf.kf->getArgRegister(index++)].value;
-            msg << " [" << state->concolics()->evaluate(value) << "]";
+            msg << " [" << m_symbolic.concolics()->evaluate(value) << "]";
         }
         msg << ")";
 
@@ -118,18 +122,18 @@ void LLVMInterpreterState::pushFrame(KInstIterator caller, KFunction *kf) {
 void LLVMInterpreterState::popFrame() {
     StackFrame &sf = stack.back();
     for (auto it : sf.allocas) {
-        state->addressSpace().unbindObject(it);
+        m_symbolic.addressSpace().unbindObject(it);
     }
     stack.pop_back();
 }
 
 void LLVMInterpreterState::bindLocal(KInstruction *target, ref<Expr> value) {
 
-    getDestCell(target).value = state->simplifyExpr(value);
+    getDestCell(target).value = m_symbolic.simplifyExpr(value);
 }
 
 void LLVMInterpreterState::bindArgument(KFunction *kf, unsigned index, ref<Expr> value) {
-    getArgumentCell(kf, index).value = state->simplifyExpr(value);
+    getArgumentCell(kf, index).value = m_symbolic.simplifyExpr(value);
 }
 
 bool LLVMInterpreterState::mergeable(const LLVMInterpreterState &b) const {
