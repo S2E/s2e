@@ -313,8 +313,6 @@ private:
 
     void markByteSymbolic(unsigned offset);
 
-    void markByteFlushed(unsigned offset);
-
     void markByteUnflushed(unsigned offset) {
         if (m_flushMask) {
             m_flushMask->set(offset);
@@ -330,36 +328,6 @@ public:
     ref<ConstantExpr> getSizeExpr() const {
         return ConstantExpr::create(m_size, Context::get().getPointerWidth());
     }
-    ref<Expr> getOffsetExpr(ref<Expr> pointer) const {
-        return SubExpr::create(pointer, getBaseExpr());
-    }
-
-    uint64_t getOffsetExpr(uint64_t pointer) const {
-        return pointer - m_address;
-    }
-
-    ref<Expr> getBoundsCheckPointer(ref<Expr> pointer) const {
-        return getBoundsCheckOffset(getOffsetExpr(pointer));
-    }
-    ref<Expr> getBoundsCheckPointer(ref<Expr> pointer, unsigned bytes) const {
-        return getBoundsCheckOffset(getOffsetExpr(pointer), bytes);
-    }
-
-    ref<Expr> getBoundsCheckOffset(ref<Expr> offset) const {
-        if (m_size == 0) {
-            return EqExpr::create(offset, ConstantExpr::alloc(0, Context::get().getPointerWidth()));
-        } else {
-            return UltExpr::create(offset, getSizeExpr());
-        }
-    }
-    ref<Expr> getBoundsCheckOffset(ref<Expr> offset, unsigned bytes) const {
-        if (bytes <= m_size) {
-            return UltExpr::create(offset, ConstantExpr::alloc(m_size - bytes + 1, Context::get().getPointerWidth()));
-        } else {
-            return ConstantExpr::alloc(0, Expr::Bool);
-        }
-    }
-
     friend void intrusive_ptr_add_ref(ObjectState *ptr);
     friend void intrusive_ptr_release(ObjectState *ptr);
     friend void intrusive_ptr_add_ref(const ObjectState *ptr);
