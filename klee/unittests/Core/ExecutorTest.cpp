@@ -1971,4 +1971,36 @@ TEST(ExecutorTest, ExternalFunctionReturns128Bits) {
     EXPECT_EQ(evalAdd128(true, a, b), a + b);
 }
 
+/// Checks that two states merge only if all their frames have the same callers.
+TEST(ExecutorTest, DifferentCallersPreventMerge) {
+    llvm::LLVMContext ctx;
+    TestExecutor executor(ctx);
+    auto fnTy = llvm::FunctionType::get(llvm::Type::getVoidTy(ctx), false);
+    auto module = executor.getLLVMModule();
+
+    auto callee = llvm::Function::Create(fnTy, llvm::Function::ExternalLinkage, "callee", module);
+    llvm::ReturnInst::Create(ctx, llvm::BasicBlock::Create(ctx, "entry", callee));
+
+    auto caller = llvm::Function::Create(fnTy, llvm::Function::ExternalLinkage, "caller", module);
+    llvm::IRBuilder<> builder(llvm::BasicBlock::Create(ctx, "entry", caller));
+    builder.CreateCall(callee);
+    builder.CreateCall(callee);
+    builder.CreateRetVoid();
+
+    KInstIterator call = executor.prepareFunction(caller)->getInstructions();
+    auto calleeKf = executor.prepareFunction(callee);
+    auto createState = [&](KInstIterator callSite) {
+        auto state = executor.createState();
+        state->llvm.pushFrame(callSite, calleeKf);
+        state->llvm.pc = calleeKf->getInstructions();
+        return state;
+    };
+
+    auto a = createState(call);
+    auto b = createState(call);
+    auto c = createState(++call);
+    EXPECT_TRUE(a->llvm.mergeable(b->llvm));
+    EXPECT_FALSE(a->llvm.mergeable(c->llvm));
+}
+
 } // namespace
