@@ -28,6 +28,18 @@ extern "C" {
 
 #define SCALE_MS 1000000
 
+/*
+ * S2E: the clock of get_clock(). On macOS, CLOCK_MONOTONIC is the wall clock
+ * minus the boot time, so it follows the adjustments of the wall clock and may go
+ * backwards. CLOCK_UPTIME_RAW does not, and like CLOCK_MONOTONIC on Linux, it stops
+ * while the host sleeps.
+ */
+#ifdef __APPLE__
+#define HOST_MONOTONIC_CLOCK CLOCK_UPTIME_RAW
+#else
+#define HOST_MONOTONIC_CLOCK CLOCK_MONOTONIC
+#endif
+
 typedef struct CPUTimer CPUTimer;
 typedef struct CPUClock CPUClock;
 typedef void CPUTimerCB(void *opaque);
@@ -120,7 +132,7 @@ extern int use_rt_clock;
 static inline int64_t get_clock(void) {
     if (use_rt_clock) {
         struct timespec ts;
-        clock_gettime(CLOCK_MONOTONIC, &ts);
+        clock_gettime(HOST_MONOTONIC_CLOCK, &ts);
         return ts.tv_sec * 1000000000LL + ts.tv_nsec;
     } else {
         /* XXX: using gettimeofday leads to problems if the date

@@ -275,7 +275,7 @@ static void __attribute__((constructor)) init_get_clock(void) {
     struct timespec ts;
 
     use_rt_clock = 0;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+    if (clock_gettime(HOST_MONOTONIC_CLOCK, &ts) == 0) {
         use_rt_clock = 1;
     }
 }

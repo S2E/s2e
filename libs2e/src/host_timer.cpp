@@ -37,6 +37,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <timer.h>
+
 #include "host_timer.h"
 
 namespace s2e {
@@ -86,10 +88,10 @@ void HostTimer::start() {
     m_owner = getpid();
 }
 
-/// Reads CLOCK_MONOTONIC. On Linux, this goes through the vDSO and makes no system call.
+/// Reads HOST_MONOTONIC_CLOCK. On Linux, this goes through the vDSO and makes no system call.
 int64_t HostTimer::now() {
     timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
+    clock_gettime(HOST_MONOTONIC_CLOCK, &ts);
     return ts.tv_sec * NS_PER_SEC + ts.tv_nsec;
 }
 
@@ -114,7 +116,7 @@ bool HostTimer::wait_timer() {
 }
 
 /// Programs the host timer to expire at @p deadline. The caller holds m_lock.
-/// @param deadline an absolute CLOCK_MONOTONIC time in nanoseconds, greater than zero
+/// @param deadline an absolute HOST_MONOTONIC_CLOCK time in nanoseconds, greater than zero
 void HostTimer::program(int64_t deadline) {
     // Adding the timer again replaces it and clears an expiry that was not read yet.
     // Without NOTE_CRITICAL, the kernel may delay the expiry to save power.
@@ -134,7 +136,7 @@ void HostTimer::program(int64_t deadline) {
 #else
 
 void HostTimer::open_timer() {
-    m_timer_fd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC);
+    m_timer_fd = timerfd_create(HOST_MONOTONIC_CLOCK, TFD_CLOEXEC);
 }
 
 void HostTimer::close_timer() {
@@ -150,7 +152,7 @@ bool HostTimer::wait_timer() {
 }
 
 /// Programs the host timer to expire at @p deadline. The caller holds m_lock.
-/// @param deadline an absolute CLOCK_MONOTONIC time in nanoseconds, greater than zero
+/// @param deadline an absolute HOST_MONOTONIC_CLOCK time in nanoseconds, greater than zero
 void HostTimer::program(int64_t deadline) {
     itimerspec spec = {};
     spec.it_value.tv_sec = deadline / NS_PER_SEC;

@@ -51,13 +51,13 @@ private:
     std::function<void()> m_callback;
 
     /// The helper thread blocks on this descriptor. This is a timerfd on
-    /// CLOCK_MONOTONIC, or a kqueue with one timer on macOS.
+    /// HOST_MONOTONIC_CLOCK, or a kqueue with one timer on macOS.
     int m_timer_fd = -1;
 
     /// Protects the fields below, which both the owner and the helper thread use.
     pthread_mutex_t m_lock;
 
-    /// The deadline that the owner requested last, in CLOCK_MONOTONIC
+    /// The deadline that the owner requested last, in HOST_MONOTONIC_CLOCK
     /// nanoseconds, or NO_DEADLINE when the timer is disarmed.
     int64_t m_deadline;
 
@@ -100,7 +100,7 @@ public:
 
     /// Replaces any previous deadline. Makes a system call only when the new
     /// deadline is earlier than the one programmed in the host timer.
-    /// @param deadline an absolute CLOCK_MONOTONIC time in nanoseconds, or NO_DEADLINE
+    /// @param deadline an absolute HOST_MONOTONIC_CLOCK time in nanoseconds, or NO_DEADLINE
     void arm_at(int64_t deadline);
 
     /// Removes the deadline. The host timer stays programmed, so arming the timer
