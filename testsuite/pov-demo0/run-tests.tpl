@@ -12,8 +12,6 @@ TARGET="$(jq  -r '.target.files[0]' $DIR_NAME/project.json)"
 
 CUR_DIR="$(pwd)"
 
-echo -e "r\ninfo registers" > $S2E_LAST/dump_regs.gdb
-
 # The PoV must set the PC and GP register to these values
 BITS="$(get_bitness $TARGET)"
 PLATFORM="$(get_platform $TARGET)"
@@ -37,6 +35,26 @@ else
     EXPECTED_GENERIC_REGS="rbp"
 fi
 
+# Run in GDB the target binary using the generated test case PoV as input.
+# GDB will catch the segfault and dump registers.
+dump_linux_regs() {
+    local TARGET="$1"
+    local RECIPE="$2"
+
+    if [ "$(uname)" != "Darwin" ]; then
+        gdb -batch -ex "r" -ex "info registers" --args $TARGET $RECIPE
+        return
+    fi
+
+    # The container runs x86 binaries with QEMU's user mode emulation, which does not
+    # support ptrace. Use the gdb server of QEMU instead.
+    run_in_container bash -c '
+        QEMU_GDB=/tmp/gdb.sock "$1" "$2" &
+        timeout 30 sh -c "until [ -S /tmp/gdb.sock ]; do sleep 0.1; done" || exit 1
+        gdb -batch -ex "target remote /tmp/gdb.sock" -ex "c" -ex "info registers" "$1"
+    ' bash $TARGET $RECIPE
+}
+
 check_linux_pov() {
     local TARGET="$1"
     local RECIPE="$2"
@@ -44,13 +62,32 @@ check_linux_pov() {
     local EXPECTED_GP="$4"
     local EXPECTED_REG_NAME="$5"
 
-    # Run in GDB the target binary using the generated test case PoV as input.
-    # GDB will catch the segfault and dump registers.
-    local CMD="gdb -batch -x $S2E_LAST/dump_regs.gdb --args $TARGET $RECIPE"
-    local REG_DUMP=$($CMD)
+    local REG_DUMP="$(dump_linux_regs $TARGET $RECIPE)"
 
     echo "$REG_DUMP" | grep eip | grep -q $EXPECTED_PC
     echo "$REG_DUMP" | grep $EXPECTED_REG_NAME | grep -q $EXPECTED_GP
+}
+
+# Run the target binary in Wine using the generated test case PoV as input.
+# Dump registers when it crashes.
+dump_windows_regs() {
+    local TARGET="$1"
+    local RECIPE="$2"
+
+    if [ "$(uname)" != "Darwin" ]; then
+        echo -e 'c\nkill\nq' | DISPLAY="" winedbg $TARGET $RECIPE
+        return
+    fi
+
+    # winedbg needs ptrace, which is not available in the container. Get the registers from
+    # the exception log of Wine instead, and print them in the same way as winedbg.
+    run_in_container bash -c '
+        export DISPLAY= WINEARCH=win32 WINEDEBUG=-all WINEDLLOVERRIDES="winedbg.exe=d"
+        wineboot -i >/dev/null 2>&1
+        WINEDEBUG=-all,+seh timeout 60 wine "$1" "$2" 2>&1
+    ' bash $TARGET $RECIPE | grep "seh:dispatch_exception" | head -n 3 | tr " " "\n" \
+        | sed -n -e "s/^ip=/EIP:/p" -e "s/^eax=/EAX:/p" -e "s/^ebx=/EBX:/p" -e "s/^ecx=/ECX:/p" \
+                 -e "s/^edx=/EDX:/p" -e "s/^esi=/ESI:/p" -e "s/^edi=/EDI:/p" -e "s/^ebp=/EBP:/p"
 }
 
 check_windows_pov() {
@@ -65,7 +102,7 @@ check_windows_pov() {
         return
     fi
 
-    local REG_DUMP=$(echo -e 'c\nkill\nq' | DISPLAY="" winedbg $TARGET $RECIPE)
+    local REG_DUMP="$(dump_windows_regs $TARGET $RECIPE)"
 
     echo "$REG_DUMP" | grep EIP | grep -q $(echo $EXPECTED_PC | cut -d 'x' -f 2)
 
