@@ -1005,11 +1005,7 @@ typedef struct TCGOutOpSubtract {
 #include "x86_64/tcg-target.c.inc"
 #endif
 
-#ifndef CONFIG_TCG_INTERPRETER
-/* Validate CPUTLBDescFast placement. */
-// QEMU_BUILD_BUG_ON((int) (offsetof(CPUNegativeOffsetState, tlb.f[0]) - sizeof(CPUNegativeOffsetState)) <
-//                   MIN_TLB_MASK_TABLE_OFS);
-#endif
+/* S2E: libcpu checks the placement of CPUTLBDescFast, see cpu/state.h */
 
 /*
  * We require these functions for slow-path function calls.
