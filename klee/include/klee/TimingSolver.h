@@ -45,10 +45,6 @@ public:
     static SolverImplPtr create(SolverPtr &s) {
         return SolverImplPtr(new TimingSolver(s));
     }
-
-    double getTotalQueryCost() const {
-        return m_queryCost;
-    }
 };
 
 } // namespace klee

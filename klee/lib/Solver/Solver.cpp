@@ -18,7 +18,6 @@
 #include "klee/Internal/Support/Timer.h"
 #include "klee/util/Assignment.h"
 #include "klee/util/ExprPPrinter.h"
-#include "klee/util/ExprTemplates.h"
 
 #include <cassert>
 #include <cstdio>
@@ -129,52 +128,6 @@ bool Solver::getInitialValues(const Query &query, const ArrayVec &objects,
         return false;
 
     return success;
-}
-
-void Solver::getRanges(const ConstraintManager &constraints, const ArrayVec &symbObjects, ref<Expr> e, ref<Expr> start,
-                       ref<Expr> end, std::vector<Range> &ranges) {
-    ConstraintManager tmpConstraints = constraints;
-    tmpConstraints.addConstraint(E_AND(E_GE(e, start), E_LT(e, end)));
-
-    std::vector<uint64_t> values;
-
-    // FIXME: this can be made faster with a binary search
-    while (true) {
-        std::vector<std::vector<unsigned char>> concreteObjects;
-        if (!getInitialValues(Query(tmpConstraints, ConstantExpr::create(0, Expr::Bool)), symbObjects,
-                              concreteObjects)) {
-            break;
-        }
-
-        AssignmentPtr newConcolics = Assignment::create();
-        for (unsigned i = 0; i < symbObjects.size(); ++i) {
-            newConcolics->add(symbObjects[i], concreteObjects[i]);
-        }
-
-        ref<Expr> value = newConcolics->evaluate(e);
-        if (!value) {
-            break;
-        }
-        values.push_back(dyn_cast<ConstantExpr>(value)->getZExtValue());
-        tmpConstraints.addConstraint(E_NEQ(e, value));
-    }
-    std::sort(values.begin(), values.end());
-
-    // Merge ranges from values
-    uint64_t base = *values.begin();
-    uint64_t size = 0;
-    for (auto it = values.begin(); it != values.end(); ++it) {
-        if ((it != values.begin() && *it != (base + size + 1))) {
-            ranges.push_back(Range(base, base + size));
-            size = 0;
-            base = *it;
-        } else {
-            size += 1;
-        }
-    }
-    if (size != 0) {
-        ranges.push_back(Range(base, base + size));
-    }
 }
 
 std::pair<ref<Expr>, ref<Expr>> Solver::getRange(const Query &query) {

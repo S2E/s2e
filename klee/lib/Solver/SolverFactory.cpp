@@ -86,8 +86,6 @@ cl::bits<QueryLoggingSolverType>
                                               "(SMT-LIBv2) format")),
                         cl::CommaSeparated);
 
-cl::opt<bool> UseEndQueryPCLog("use-end-query-pc-log", cl::init(false));
-
 cl::opt<bool> UseFastCexSolver("use-fast-cex-solver", cl::init(false));
 
 cl::opt<bool> UseCache("use-cache", cl::init(true), cl::desc("Use validity caching"));

@@ -19,7 +19,6 @@ class Array;
 
 class Assignment;
 using AssignmentPtr = std::shared_ptr<Assignment>;
-using AssignmentConstPtr = std::shared_ptr<const Assignment>;
 
 class Assignment {
 public:
