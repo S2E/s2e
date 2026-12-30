@@ -11,6 +11,7 @@ klee_add_component(kleeCore
 	Common.cpp
 	Context.cpp
 	CoreStats.cpp
+	InterpreterStack.cpp
 	ExecutionState.cpp
 	LLVMInterpreterState.cpp
 	Executor.cpp

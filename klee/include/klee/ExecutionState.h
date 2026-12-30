@@ -43,7 +43,8 @@ protected:
                                  const std::vector<ObjectStatePtr> &newObjects) override;
 
     ExecutionState(const ExecutionState &state)
-        : m_symbolic(state.m_symbolic, *this, *this), forkDisabled(state.forkDisabled), llvm(state.llvm, m_symbolic) {
+        : m_symbolic(state.m_symbolic, *this, *this), forkDisabled(state.forkDisabled), llvm(state.llvm, m_symbolic),
+          m_interpreters(state.m_interpreters, {&llvm}) {
     }
 
 public:
@@ -51,7 +52,13 @@ public:
     bool forkDisabled = false;
     LLVMInterpreterState llvm;
 
-    ExecutionState(KFunction *kf);
+private:
+    /// Must be declared after llvm, which it refers to.
+    InterpreterStack m_interpreters;
+
+public:
+    /// @param executor the interpreter that runs LLVM code
+    explicit ExecutionState(Executor &executor);
 
     virtual ~ExecutionState();
 
@@ -61,6 +68,14 @@ public:
 
     const SymbolicState &symbolic() const {
         return m_symbolic;
+    }
+
+    InterpreterStack &interpreters() {
+        return m_interpreters;
+    }
+
+    const InterpreterStack &interpreters() const {
+        return m_interpreters;
     }
 
     // Fired whenever an object becomes all concrete or gets at least one symbolic byte.

@@ -42,13 +42,45 @@ cl::opt<bool> DebugPrintInstructions("debug-print-instructions", cl::desc("Print
 extern cl::opt<bool> DebugLogStateMerge;
 
 LLVMInterpreterState::LLVMInterpreterState(const LLVMInterpreterState &o, SymbolicState &symbolic)
-    : m_symbolic(symbolic), pc(o.pc), prevPC(o.prevPC), stack(o.stack), incomingBBIndex(o.incomingBBIndex) {
+    : m_symbolic(symbolic), m_executor(o.m_executor), pc(o.pc), prevPC(o.prevPC), stack(o.stack),
+      incomingBBIndex(o.incomingBBIndex) {
 }
 
 LLVMInterpreterState::~LLVMInterpreterState() {
+    reset();
+}
+
+void LLVMInterpreterState::reset() {
     while (!stack.empty()) {
         popFrame();
     }
+
+    pc = nullptr;
+    prevPC = nullptr;
+}
+
+void LLVMInterpreterState::prepareFunction(KFunction *kf, const std::vector<ref<Expr>> &args) {
+    assert(stack.empty() && !pc && !prevPC);
+
+    pushFrame(KInstIterator(), kf);
+    pc = kf->getInstructions();
+
+    for (unsigned i = 0; i < args.size(); ++i) {
+        bindArgument(kf, i, args[i]);
+    }
+}
+
+void LLVMInterpreterState::setResult(const ref<Expr> &result) {
+    pabort("LLVM code does not run other interpreters");
+}
+
+void LLVMInterpreterState::printInstruction(llvm::raw_ostream &os) const {
+    if (!prevPC) {
+        os << "none";
+        return;
+    }
+
+    os << prevPC->inst->getParent()->getParent()->getName() << ": " << *prevPC->inst;
 }
 
 Cell &LLVMInterpreterState::getArgumentCell(KFunction *kf, unsigned index) {
@@ -172,7 +204,8 @@ void LLVMInterpreterState::executeAlloc(ref<Expr> size, bool isLocal, KInstructi
     bindLocal(target, mo->getBaseExpr());
 }
 
-bool LLVMInterpreterState::mergeable(const LLVMInterpreterState &b) const {
+bool LLVMInterpreterState::mergeable(const IInterpreterState &o) const {
+    const auto &b = static_cast<const LLVMInterpreterState &>(o);
     auto &m = *klee_message_stream;
 
     if (pc != b.pc) {
@@ -212,7 +245,8 @@ bool LLVMInterpreterState::mergeable(const LLVMInterpreterState &b) const {
     return true;
 }
 
-void LLVMInterpreterState::merge(const LLVMInterpreterState &b, const ref<Expr> &inA) {
+void LLVMInterpreterState::merge(const IInterpreterState &o, const ref<Expr> &inA) {
+    const auto &b = static_cast<const LLVMInterpreterState &>(o);
     auto &m = *klee_message_stream;
 
     // XXX should we have a preference as to which predicate to use?

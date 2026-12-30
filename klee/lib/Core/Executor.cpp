@@ -635,6 +635,23 @@ void Executor::skipCurrentInstructionInForkedState(ExecutionStatePtr state, cons
     // This is a noop for llvm.
 }
 
+void Executor::run(ExecutionState &state) {
+    auto &llvmState = state.llvm;
+    assert(&state.interpreters().top() == &llvmState);
+
+    // The return from the first function removes the last frame.
+    while (!llvmState.stack.empty()) {
+        KInstruction *ki = llvmState.pc;
+
+        if (m_traceInstructions) {
+            traceInstruction(state, ki);
+        }
+
+        llvmState.stepInstruction();
+        executeInstruction(state, ki);
+    }
+}
+
 void Executor::executeInstruction(ExecutionState &state, KInstruction *ki) {
     auto &llvmState = state.llvm;
 
@@ -652,45 +669,47 @@ void Executor::executeInstruction(ExecutionState &state, KInstruction *ki) {
                 result = eval(ki, 0, llvmState).value;
             }
 
-            if (llvmState.stack.size() <= 1) {
-                throw LLVMExecutorException("invalid stack size");
+            if (llvmState.stack.size() == 1) {
+                // This removes the frame.
+                state.interpreters().finish(isVoidReturn ? nullptr : result);
+                break;
+            }
+
+            llvmState.popFrame();
+
+            if (InvokeInst *ii = dyn_cast<InvokeInst>(caller)) {
+                llvmState.transferToBasicBlock(ii->getNormalDest(), caller->getParent());
             } else {
-                llvmState.popFrame();
+                llvmState.pc = kcaller;
+                ++llvmState.pc;
+            }
 
-                if (InvokeInst *ii = dyn_cast<InvokeInst>(caller)) {
-                    llvmState.transferToBasicBlock(ii->getNormalDest(), caller->getParent());
-                } else {
-                    llvmState.pc = kcaller;
-                    ++llvmState.pc;
-                }
+            if (!isVoidReturn) {
+                Type *t = caller->getType();
+                if (t != Type::getVoidTy(caller->getContext())) {
+                    // may need to do coercion due to bitcasts
+                    Expr::Width from = result->getWidth();
+                    Expr::Width to = m_kmodule->getWidthForLLVMType(t);
 
-                if (!isVoidReturn) {
-                    Type *t = caller->getType();
-                    if (t != Type::getVoidTy(caller->getContext())) {
-                        // may need to do coercion due to bitcasts
-                        Expr::Width from = result->getWidth();
-                        Expr::Width to = m_kmodule->getWidthForLLVMType(t);
+                    if (from != to) {
+                        const CallBase &cs = cast<CallBase>(*caller);
 
-                        if (from != to) {
-                            const CallBase &cs = cast<CallBase>(*caller);
-
-                            // XXX need to check other param attrs ?
-                            if (cs.paramHasAttr(0, llvm::Attribute::SExt)) {
-                                result = SExtExpr::create(result, to);
-                            } else {
-                                result = ZExtExpr::create(result, to);
-                            }
+                        // XXX need to check other param attrs ?
+                        if (cs.paramHasAttr(0, llvm::Attribute::SExt)) {
+                            result = SExtExpr::create(result, to);
+                        } else {
+                            result = ZExtExpr::create(result, to);
                         }
+                    }
 
-                        llvmState.bindLocal(kcaller, result);
-                    }
-                } else {
-                    // We check that the return value has no users instead of
-                    // checking the type, since C defaults to returning int for
-                    // undeclared functions.
-                    if (!caller->use_empty()) {
-                        throw LLVMExecutorException("return void when caller expected a result");
-                    }
+                    llvmState.bindLocal(kcaller, result);
+                }
+            } else {
+                // We check that the return value has no users instead of
+                // checking the type, since C defaults to returning int for
+                // undeclared functions.
+                if (!caller->use_empty()) {
+                    throw LLVMExecutorException("return void when caller expected a result");
                 }
             }
             break;

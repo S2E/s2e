@@ -55,8 +55,6 @@ protected:
     S2E *m_s2e;
     TCGLLVMTranslator *m_llvmTranslator;
 
-    klee::KFunction *m_dummyMain;
-
     bool m_executeAlwaysKlee;
 
     bool m_inLoadBalancing;
@@ -73,7 +71,7 @@ public:
     /** Called on fork, used to trace forks */
     StatePair fork(klee::ExecutionState &current, const klee::ref<klee::Expr> &condition,
                    bool keepConditionTrueInCurrentState,
-                   std::function<void(klee::ExecutionStatePtr, const StatePair &)> onBeforeNotify);
+                   std::function<void(klee::ExecutionStatePtr, const StatePair &)> onBeforeNotify) override;
 
     // A special version of fork() which does not take any symbolic condition,
     // so internally it will just work like the regular fork method
@@ -161,12 +159,27 @@ public:
 
     void resetStateSwitchTimer();
 
+    /// Prints each LLVM instruction that runs to the debug log.
+    void setTraceInstructions(bool enable) {
+        m_traceInstructions = enable;
+    }
+
 protected:
     void updateClockScaling();
 
+    /// Pushes an LLVM function on the stack of the state.
     void prepareFunctionExecution(S2EExecutionState *state, llvm::Function *function,
                                   const std::vector<klee::ref<klee::Expr>> &args);
-    bool executeInstructions(S2EExecutionState *state, unsigned callerStackSize = 1);
+
+    /// Runs the interpreters on the stack of the state until the stack is empty.
+    ///
+    /// Throws a CpuExitException if the state must leave the CPU loop. The stack keeps
+    /// its content in this case.
+    ///
+    /// @return the result of the last code, or null if it returns nothing
+    klee::ref<klee::Expr> runStack(S2EExecutionState *state);
+
+    void traceInstruction(klee::ExecutionState &state, klee::KInstruction *ki) override;
 
     uintptr_t executeTranslationBlockKlee(S2EExecutionState *state, TranslationBlock *tb);
 

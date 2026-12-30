@@ -71,8 +71,6 @@ class ForkInterrupted {};
 /// Minimal Executor subclass for unit testing.
 ///
 /// Implements fork() without creating new states.
-/// Exposes the protected eval() and executeInstruction() to drive a
-/// step-by-step execution loop from outside the class.
 ///
 /// The constructor either creates an empty module (with a standard x86-64 data
 /// layout) or loads one from a bitcode file.  In both cases the module is owned
@@ -83,27 +81,8 @@ class TestExecutor : public Executor {
 
     llvm::LLVMContext &m_ctx;
     std::unique_ptr<llvm::Module> m_ownedModule;
-    KFunction *m_dummyMain = nullptr;
 
     static constexpr const char *kStdLayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128";
-
-    /// Override setModule to inject a no-op dummy entry-point function.
-    ///
-    /// The dummy serves as the initial stack frame (matching S2E's m_dummyMain
-    /// pattern) so that runFunction() can push real functions on top of it via
-    /// pushFrame without underflowing the stack.
-    ///
-    /// Private: callers must not replace the module after construction.
-    const llvm::Module *setModule(llvm::Module *module) override {
-        auto *result = Executor::setModule(module);
-
-        auto *dummyFn = llvm::Function::Create(llvm::FunctionType::get(llvm::Type::getVoidTy(m_ctx), false),
-                                               llvm::Function::ExternalLinkage, "__test_main", module);
-        llvm::ReturnInst::Create(m_ctx, llvm::BasicBlock::Create(m_ctx, "entry", dummyFn));
-        m_dummyMain = m_kmodule->updateModuleWithFunction(dummyFn);
-
-        return result;
-    }
 
     void initEmpty() {
         m_ownedModule = std::make_unique<llvm::Module>("", m_ctx);
@@ -174,45 +153,36 @@ public:
         return m_ownedModule.get();
     }
 
-    /// Create an execution state whose initial frame is the dummy entry point.
+    /// Create an execution state that runs no code.
     ///
     /// Globals are initialized and module constants bound before returning.
     ExecutionStatePtr createState() {
-        auto state = ExecutionStatePtr(new ExecutionState(m_dummyMain));
+        auto state = ExecutionStatePtr(new ExecutionState(*this));
         initializeGlobals(*state);
         m_kmodule->bindModuleConstants(m_globalAddresses);
         return state;
     }
 
-    /// Set up \p fn as a call from the current dummy frame (mirroring
-    /// S2EExecutor::prepareFunctionExecution), execute it, and return its
-    /// return-value expression.  nullptr is returned for void functions.
-    ref<Expr> runFunction(ExecutionState &state, llvm::Function *fn, std::vector<ref<Expr>> args) {
-        auto *kf = m_kmodule->bindFunctionConstants(m_globalAddresses, fn);
+    /// Run \p fn and return its return-value expression.  nullptr is returned for
+    /// void functions.
+    ref<Expr> runFunction(ExecutionState &state, llvm::Function *fn, const std::vector<ref<Expr>> &args) {
+        startFunction(state, fn, args);
+        return runStack(state);
+    }
 
-        state.llvm.prevPC = state.llvm.pc;
-        state.llvm.pushFrame(state.llvm.pc, kf);
-        state.llvm.pc = kf->getInstructions();
+    /// Set up the execution of \p fn.
+    void startFunction(ExecutionState &state, llvm::Function *fn, const std::vector<ref<Expr>> &args) {
+        state.llvm.prepareFunction(m_kmodule->bindFunctionConstants(m_globalAddresses, fn), args);
+        state.interpreters().push(state.llvm);
+    }
 
-        for (unsigned i = 0; i < args.size(); ++i)
-            state.llvm.bindArgument(kf, i, args[i]);
-
-        // Run until the Ret that belongs to this invocation.
-        unsigned targetDepth = state.llvm.stack.size();
-        while (state.llvm.stack.size() >= targetDepth) {
-            KInstruction *ki = state.llvm.pc;
-
-            if (state.llvm.stack.size() == targetDepth && ki->inst->getOpcode() == Instruction::Ret) {
-                auto *ri = cast<ReturnInst>(ki->inst);
-                if (ri->getNumOperands() == 0)
-                    return nullptr;
-                return eval(ki, 0, state.llvm).value;
-            }
-
-            state.llvm.stepInstruction();
-            executeInstruction(state, ki);
+    /// Run the interpreters of the state until none is active, and return the result
+    /// of the last one.
+    ref<Expr> runStack(ExecutionState &state) {
+        while (!state.interpreters().empty()) {
+            state.interpreters().top().executor().run(state);
         }
-        return nullptr;
+        return state.interpreters().takeResult();
     }
 
     /// Build the KFunction for \p fn without running it.
@@ -222,34 +192,6 @@ public:
     /// exercise the operand classification on its own.
     KFunction *prepareFunction(llvm::Function *fn) {
         return m_kmodule->bindFunctionConstants(m_globalAddresses, fn);
-    }
-
-    /// Execute the state until a ret instruction is reached.
-    ///
-    /// Stops just before executing ret so that the caller can inspect
-    /// the return value without triggering the stack-underflow check
-    /// inside executeInstruction().
-    ///
-    /// \returns the return-value expression, or nullptr for void returns.
-    ref<Expr> runUntilReturn(ExecutionState &state) {
-        while (state.llvm.pc) {
-            KInstruction *ki = state.llvm.pc;
-            // llvm::outs() << *ki->inst << "\n";
-
-            if (ki->inst->getOpcode() == Instruction::Ret) {
-                auto *ri = cast<ReturnInst>(ki->inst);
-                if (ri->getNumOperands() == 0) {
-                    return nullptr;
-                }
-                // Read the return value from the virtual register file before
-                // the frame is popped.
-                return eval(ki, 0, state.llvm).value;
-            }
-
-            state.llvm.stepInstruction();
-            executeInstruction(state, ki);
-        }
-        return nullptr;
     }
 };
 
@@ -2053,7 +1995,7 @@ TEST(ExecutorTest, InterruptedForkRestartsInstruction) {
     EXPECT_EQ(executor.getForkCount(), 1u);
     EXPECT_EQ(state->llvm.pc->inst->getOpcode(), Instruction::Load);
 
-    auto value = executor.runUntilReturn(*state);
+    auto value = executor.runStack(*state);
     ASSERT_NE(value.get(), nullptr);
     EXPECT_EQ(state->symbolic().concolics()->evaluate(value), klee::ConstantExpr::create(12, Expr::Int32));
 }

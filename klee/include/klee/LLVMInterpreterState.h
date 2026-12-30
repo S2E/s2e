@@ -31,6 +31,7 @@
 #include "klee/Stats/CoreStats.h"
 
 #include "klee/AddressSpace.h"
+#include "klee/InterpreterStack.h"
 #include "klee/SymbolicState.h"
 
 namespace klee {
@@ -56,12 +57,18 @@ struct StackFrame {
 
 using stack_ty = llvm::SmallVector<StackFrame, 16>;
 
-class LLVMInterpreterState {
+/// The position and the frames of the LLVM code that a path runs. There are none while
+/// the path runs no LLVM code.
+class LLVMInterpreterState : public IInterpreterState {
     /// The state that the LLVM code runs on.
     SymbolicState &m_symbolic;
 
+    Executor &m_executor;
+
 public:
-    explicit LLVMInterpreterState(SymbolicState &symbolic) : m_symbolic(symbolic) {
+    /// @param symbolic the state that the LLVM code runs on
+    /// @param executor the interpreter that runs the LLVM code
+    LLVMInterpreterState(SymbolicState &symbolic, Executor &executor) : m_symbolic(symbolic), m_executor(executor) {
     }
 
     /// The copy would run on the symbolic state of the original.
@@ -73,14 +80,15 @@ public:
     ~LLVMInterpreterState();
 
     // pc - pointer to current instruction stream
+    // Both are null while there are no frames.
     KInstIterator pc = nullptr, prevPC = nullptr;
     stack_ty stack;
     unsigned incomingBBIndex = 0;
 
-    void initialize(KFunction *kf) {
-        pc = kf->getInstructions();
-        pushFrame(0, kf);
-    }
+    /// Prepares the execution of a function. No other function may be running.
+    ///
+    /// The caller must then push this object on the InterpreterStack.
+    void prepareFunction(KFunction *kf, const std::vector<ref<Expr>> &args);
 
     Cell &getArgumentCell(KFunction *kf, unsigned index);
     Cell &getDestCell(KInstruction *target);
@@ -102,8 +110,21 @@ public:
     /// @param target the instruction that receives the address of the object
     void executeAlloc(ref<Expr> size, bool isLocal, KInstruction *target);
 
-    bool mergeable(const LLVMInterpreterState &b) const;
-    void merge(const LLVMInterpreterState &b, const ref<Expr> &inA);
+    Executor &executor() const override {
+        return m_executor;
+    }
+
+    /// Must not be called, because LLVM code does not run other interpreters.
+    void setResult(const ref<Expr> &result) override;
+
+    void restartInstruction() override {
+        pc = prevPC;
+    }
+
+    void reset() override;
+    void printInstruction(llvm::raw_ostream &os) const override;
+    bool mergeable(const IInterpreterState &b) const override;
+    void merge(const IInterpreterState &b, const ref<Expr> &inA) override;
 };
 
 } // namespace klee

@@ -73,8 +73,8 @@ using namespace klee;
 
 unsigned S2EExecutionState::s_lastSymbolicId = 0;
 
-S2EExecutionState::S2EExecutionState(klee::KFunction *kf)
-    : klee::ExecutionState(kf), m_stateID(g_s2e->fetchAndIncrementStateId()), m_startSymbexAtPC((uint64_t) -1),
+S2EExecutionState::S2EExecutionState(klee::Executor &executor)
+    : klee::ExecutionState(executor), m_stateID(g_s2e->fetchAndIncrementStateId()), m_startSymbexAtPC((uint64_t) -1),
       m_active(true), m_zombie(false), m_yielded(false), m_runningConcrete(true), m_pinned(false),
       m_isStateSwitchForbidden(false), m_asCache(&symbolic().addressSpace()),
       m_registers(&m_active, &m_runningConcrete, this, &symbolic()), m_memory(), m_lastS2ETb(nullptr),
@@ -499,7 +499,7 @@ bool S2EExecutionState::merge(const S2EExecutionState &b) {
         return false;
     }
 
-    if (!llvm.mergeable(b.llvm)) {
+    if (!interpreters().mergeable(b.interpreters())) {
         return false;
     }
 
@@ -508,7 +508,7 @@ bool S2EExecutionState::merge(const S2EExecutionState &b) {
         return false;
     }
 
-    llvm.merge(b.llvm, inA);
+    interpreters().merge(b.interpreters(), inA);
     m_memory.mergeDirtyMask(b.m_memory);
 
     return true;
@@ -607,7 +607,7 @@ void S2EExecutionState::addressSpaceObjectSplit(const ObjectStateConstPtr &oldOb
  * TODO: move this to the translator?
  */
 bool S2EExecutionState::getStaticBranchTargets(uint64_t *truePc, uint64_t *falsePc) {
-    if (llvm.stack.size() == 1) {
+    if (interpreters().empty() || &interpreters().top() != &llvm) {
         return false;
     }
 

@@ -163,7 +163,7 @@ public:
     virtual void addressSpaceSymbolicStatusChange(const klee::ObjectStatePtr &object, bool becameConcrete);
 
 public:
-    S2EExecutionState(klee::KFunction *kf);
+    explicit S2EExecutionState(klee::Executor &executor);
     ~S2EExecutionState();
 
     S2EExecutionState(const S2EExecutionState &state)

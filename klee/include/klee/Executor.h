@@ -93,10 +93,17 @@ protected:
 
     std::unique_ptr<ExternalDispatcher> m_externalDispatcher;
 
+    /// Set to call traceInstruction() for each instruction.
+    bool m_traceInstructions = false;
+
     // ======= Execution state management =======
     StateManager m_stateManager;
 
     void executeInstruction(ExecutionState &state, KInstruction *ki);
+
+    /// Called before each instruction when m_traceInstructions is set.
+    virtual void traceInstruction(ExecutionState &state, KInstruction *ki) {
+    }
 
     void initializeGlobalObject(ExecutionState &state, const ObjectStatePtr &os, const llvm::Constant *c,
                                 unsigned offset);
@@ -123,6 +130,10 @@ protected:
 public:
     Executor(llvm::LLVMContext &context);
     virtual ~Executor();
+
+    /// Runs the LLVM code of the state, which must be at the top of the stack, until
+    /// its first function returns.
+    void run(ExecutionState &state);
 
     // Fork current and return states in which condition holds / does
     // not hold, respectively. One of the states is necessarily the

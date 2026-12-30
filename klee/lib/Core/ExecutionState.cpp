@@ -8,26 +8,12 @@
 //===----------------------------------------------------------------------===//
 
 #include "klee/ExecutionState.h"
-#include "klee/Stats/CoreStats.h"
-
-#include "klee/Internal/Module/Cell.h"
-#include "klee/Internal/Module/KInstruction.h"
-#include "klee/Internal/Module/KModule.h"
-
-#include "klee/Expr.h"
-
+#include "klee/Common.h"
 #include "klee/Memory.h"
 
-#include "llvm/IR/Function.h"
-#include "llvm/IR/Instructions.h"
 #include "llvm/Support/CommandLine.h"
 
-#include <cassert>
-#include <iomanip>
-#include <iostream>
-#include <map>
-#include <set>
-#include <stdarg.h>
+#include <string>
 
 using namespace llvm;
 
@@ -39,8 +25,8 @@ cl::opt<bool> PrintConcretizedExpression("print-concretized-expression", cl::des
 
 /***/
 
-ExecutionState::ExecutionState(KFunction *kf) : m_symbolic(*this, *this), llvm(m_symbolic) {
-    llvm.initialize(kf);
+ExecutionState::ExecutionState(Executor &executor)
+    : m_symbolic(*this, *this), llvm(m_symbolic, executor), m_interpreters({&llvm}) {
 }
 
 ExecutionState::~ExecutionState() {
@@ -67,9 +53,10 @@ void ExecutionState::onConcretize(const ref<Expr> &e, const ref<ConstantExpr> &v
 
     os << "silently concretizing ";
 
-    const auto ki = llvm.prevPC;
-    if (ki && ki->inst) {
-        os << "(instruction: " << ki->inst->getParent()->getParent()->getName().str() << ": " << *ki->inst << ") ";
+    if (!m_interpreters.empty()) {
+        os << "(instruction: ";
+        m_interpreters.top().printInstruction(os);
+        os << ") ";
     }
 
     os << "(reason: " << reason << ") ";

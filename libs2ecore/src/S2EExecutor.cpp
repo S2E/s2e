@@ -230,7 +230,7 @@ extern "C" {
 
     void s2e_print_instructions(int v);
     void s2e_print_instructions(int v) {
-        PrintLLVMInstructions = v;
+        g_s2e->getExecutor()->setTraceInstructions(v);
     }
 
     int g_s2e_single_path_mode = 0;
@@ -246,8 +246,6 @@ S2EExecutor::S2EExecutor(S2E *s2e, TCGLLVMTranslator *translator)
     : Executor(translator->getContext()), m_s2e(s2e), m_llvmTranslator(translator), m_executeAlwaysKlee(false),
       m_inLoadBalancing(false) {
     m_externalDispatcher = std::make_unique<S2EExternalDispatcher>();
-
-    LLVMContext &ctx = m_llvmTranslator->getContext();
 
 /* Define globally accessible functions */
 #define __DEFINE_EXT_FUNCTION(name) llvm::sys::DynamicLibrary::AddSymbol(#name, (void *) name);
@@ -391,29 +389,6 @@ S2EExecutor::S2EExecutor(S2E *s2e, TCGLLVMTranslator *translator)
         disableConcreteLLVMHelpers();
     }
 
-    /* Add dummy TB function declaration */
-    PointerType *tbFunctionArgTy = PointerType::get(IntegerType::get(ctx, 64), 0);
-    FunctionType *tbFunctionTy =
-        FunctionType::get(IntegerType::get(ctx, TCG_TARGET_REG_BITS),
-                          ArrayRef<Type *>(vector<Type *>(1, PointerType::get(IntegerType::get(ctx, 64), 0))), false);
-
-    Function *tbFunction =
-        Function::Create(tbFunctionTy, Function::PrivateLinkage, "s2e_dummyTbFunction", m_llvmTranslator->getModule());
-
-    /* Create dummy main function containing just two instructions:
-       a call to TB function and ret */
-    Function *dummyMain = Function::Create(FunctionType::get(Type::getVoidTy(ctx), false), Function::ExternalLinkage,
-                                           "s2e_dummyMainFunction", m_llvmTranslator->getModule());
-
-    BasicBlock *dummyMainBB = BasicBlock::Create(ctx, "entry", dummyMain);
-
-    vector<Value *> tbFunctionArgs(1, ConstantPointerNull::get(tbFunctionArgTy));
-    CallInst::Create(tbFunction, ArrayRef<Value *>(tbFunctionArgs), "tbFunctionCall", dummyMainBB);
-    ReturnInst::Create(m_llvmTranslator->getContext(), dummyMainBB);
-
-    m_kmodule->updateModuleWithFunction(dummyMain);
-    m_dummyMain = m_kmodule->getKFunction(dummyMain);
-
 #ifdef CONFIG_SYMBEX_MP
     registerFunctionHandlers(*m_kmodule->getModule());
 
@@ -424,6 +399,8 @@ S2EExecutor::S2EExecutor(S2E *s2e, TCGLLVMTranslator *translator)
 
     auto searcher = constructUserSearcher();
     m_stateManager.setSearcher(searcher);
+
+    setTraceInstructions(PrintLLVMInstructions);
 
     g_s2e_fork_on_symbolic_address = ForkOnSymbolicAddress;
     g_s2e_concretize_io_addresses = ConcretizeIoAddress;
@@ -464,7 +441,7 @@ S2EExecutor::~S2EExecutor() {
 
 S2EExecutionState *S2EExecutor::createInitialState() {
     /* Create initial execution state */
-    S2EExecutionState *state = new S2EExecutionState(m_dummyMain);
+    S2EExecutionState *state = new S2EExecutionState(*this);
 
     auto factory = klee::DefaultSolverFactory::create(g_s2e->getOutputDirectory());
     auto endSolver = factory->createEndSolver();
@@ -924,50 +901,29 @@ S2EExecutionStatePtr S2EExecutor::selectNextState(S2EExecutionStatePtr state) {
 /** Simulate start of function execution, creating KLEE structs of required */
 void S2EExecutor::prepareFunctionExecution(S2EExecutionState *state, llvm::Function *function,
                                            const std::vector<klee::ref<klee::Expr>> &args) {
-    auto kf = m_kmodule->bindFunctionConstants(m_globalAddresses, function);
-
-    /* Emulate call to a TB function */
-    state->llvm.prevPC = state->llvm.pc;
-
-    state->llvm.pushFrame(state->llvm.pc, kf);
-    state->llvm.pc = kf->getInstructions();
-
-    /* Pass argument */
-    for (unsigned i = 0; i < args.size(); ++i) {
-        state->llvm.bindArgument(kf, i, args[i]);
-    }
+    state->llvm.prepareFunction(m_kmodule->bindFunctionConstants(m_globalAddresses, function), args);
+    state->interpreters().push(state->llvm);
 }
 
-inline bool S2EExecutor::executeInstructions(S2EExecutionState *state, unsigned callerStackSize) {
+klee::ref<klee::Expr> S2EExecutor::runStack(S2EExecutionState *state) {
+    assert(!g_s2e_fast_concrete_invocation);
+
+    auto &stack = state->interpreters();
     try {
-        while (state->llvm.stack.size() != callerStackSize) {
-            assert(!g_s2e_fast_concrete_invocation);
-
-            KInstruction *ki = state->llvm.pc;
-
-            if (PrintLLVMInstructions) {
-                m_s2e->getDebugStream(state)
-                    << "executing " << ki->inst->getParent()->getParent()->getName().str() << ": " << *ki->inst << '\n';
-            }
-
-            state->llvm.stepInstruction();
-            try {
-                executeInstruction(*state, ki);
-            } catch (const klee::LLVMExecutorException &e) {
-                terminateState(state, e.what());
-            }
+        while (!stack.empty()) {
+            stack.top().executor().run(*state);
         }
-    } catch (CpuExitException &) {
-        return true;
+    } catch (const klee::LLVMExecutorException &e) {
+        // This throws a CpuExitException, because the state is the current one.
+        terminateState(state, e.what());
     }
 
-    // The TB finished executing normally
-    if (callerStackSize == 1) {
-        state->llvm.prevPC = 0;
-        state->llvm.pc = m_dummyMain->getInstructions();
-    }
+    return stack.takeResult();
+}
 
-    return false;
+void S2EExecutor::traceInstruction(ExecutionState &state, KInstruction *ki) {
+    m_s2e->getDebugStream(static_cast<S2EExecutionState *>(&state))
+        << "executing " << ki->inst->getParent()->getParent()->getName().str() << ": " << *ki->inst << '\n';
 }
 
 bool S2EExecutor::finalizeTranslationBlockExec(S2EExecutionState *state) {
@@ -977,7 +933,7 @@ bool S2EExecutor::finalizeTranslationBlockExec(S2EExecutionState *state) {
     state->m_needFinalizeTBExec = false;
     state->m_forkAborted = false;
 
-    if (state->llvm.stack.size() == 1) {
+    if (state->interpreters().empty()) {
         // The fork happened outside of a block, e.g., in an onTimer handler. There is
         // nothing to finish, the state continues at the current program counter.
         return false;
@@ -996,7 +952,12 @@ bool S2EExecutor::finalizeTranslationBlockExec(S2EExecutionState *state) {
      * TBs can fork anywhere and the remainder can also throw exceptions.
      * Should exit the CPU loop in this case.
      */
-    bool ret = executeInstructions(state);
+    bool ret = false;
+    try {
+        runStack(state);
+    } catch (CpuExitException &) {
+        ret = true;
+    }
 
     if (VerboseTbFinalize) {
         m_s2e->getDebugStream(state) << "Done finalizing TB execution, new pc=" << hexval(state->regs()->getPc())
@@ -1038,7 +999,7 @@ void S2EExecutor::updateConcreteFastPath(S2EExecutionState *state) {
 
                                      // Check that we are not currently running in KLEE
                                      //(CPU register access from concrete code depend on g_s2e_fast_concrete_invocation)
-                                     (state->llvm.stack.size() == 1) &&
+                                     state->interpreters().empty() &&
 
                                      (m_executeAlwaysKlee == false) && (state->isRunningConcrete());
 
@@ -1053,8 +1014,7 @@ void S2EExecutor::updateConcreteFastPath(S2EExecutionState *state) {
 
 uintptr_t S2EExecutor::executeTranslationBlockKlee(S2EExecutionState *state, TranslationBlock *tb) {
     assert(state->m_active && !state->isRunningConcrete());
-    assert(state->llvm.stack.size() == 1);
-    assert(state->llvm.pc == m_dummyMain->getInstructions());
+    assert(state->interpreters().empty());
 
     if (!tb->llvm_function) {
         abort();
@@ -1068,9 +1028,7 @@ uintptr_t S2EExecutor::executeTranslationBlockKlee(S2EExecutionState *state, Tra
 
     prepareFunctionExecution(state, static_cast<Function *>(tb->llvm_function), args);
 
-    if (executeInstructions(state)) {
-        throw CpuExitException();
-    }
+    runStack(state);
 
     state->m_lastS2ETb = nullptr;
 
@@ -1193,12 +1151,7 @@ void S2EExecutor::cleanupTranslationBlock(S2EExecutionState *state) {
         return;
     }
 
-    while (state->llvm.stack.size() != 1) {
-        state->llvm.popFrame();
-    }
-
-    state->llvm.prevPC = 0;
-    state->llvm.pc = m_dummyMain->getInstructions();
+    state->interpreters().clear();
 
     if (env_cpu(env)->halted) {
         // The block ended with a halt. No other block runs until the next interrupt,
@@ -1210,33 +1163,10 @@ void S2EExecutor::cleanupTranslationBlock(S2EExecutionState *state) {
 klee::ref<klee::Expr> S2EExecutor::executeFunction(S2EExecutionState *state, llvm::Function *function,
                                                    const std::vector<klee::ref<klee::Expr>> &args) {
     assert(!state->isRunningConcrete());
-    assert(!state->llvm.prevPC);
-    assert(state->llvm.stack.size() == 1);
+    assert(state->interpreters().empty());
 
-    /* Update state */
-    KInstIterator callerPC = state->llvm.pc;
-    uint32_t callerStackSize = state->llvm.stack.size();
-
-    /* Prepare function execution */
     prepareFunctionExecution(state, function, args);
-
-    /* Execute */
-    if (executeInstructions(state, callerStackSize)) {
-        throw CpuExitException();
-    }
-
-    if (callerPC == m_dummyMain->getInstructions()) {
-        assert(state->llvm.stack.size() == 1);
-        state->llvm.prevPC = 0;
-        state->llvm.pc = callerPC;
-    }
-
-    klee::ref<Expr> resExpr(0);
-    if (function->getReturnType()->getTypeID() != Type::VoidTyID) {
-        resExpr = state->llvm.getDestCell(state->llvm.pc).value;
-    }
-
-    return resExpr;
+    return runStack(state);
 }
 
 klee::ref<klee::Expr> S2EExecutor::executeFunction(S2EExecutionState *state, const std::string &functionName,
@@ -1269,7 +1199,7 @@ void S2EExecutor::notifyFork(ExecutionState &originalState, const klee::ref<Expr
     try {
         m_s2e->getCorePlugin()->onStateFork.emit(state, newStates, newConditions);
     } catch (CpuExitException e) {
-        if (state->llvm.stack.size() != 1) {
+        if (!state->interpreters().empty()) {
             state->m_needFinalizeTBExec = true;
             state->m_forkAborted = true;
         }
@@ -1875,5 +1805,5 @@ void s2e_kill_state(const char *message) {
 }
 
 void s2e_print_instructions(bool val) {
-    PrintLLVMInstructions = val;
+    g_s2e->getExecutor()->setTraceInstructions(val);
 }
