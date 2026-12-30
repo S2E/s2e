@@ -168,8 +168,7 @@ ObjectStatePtr AddressSpace::getWriteable(const ObjectStateConstPtr &os) {
     return ret;
 }
 
-bool AddressSpace::splitMemoryObject(IAddressSpaceListener &state, const ObjectStateConstPtr &originalObject,
-                                     ResolutionList &rl) {
+bool AddressSpace::splitMemoryObject(const ObjectStateConstPtr &originalObject, ResolutionList &rl) {
     static const unsigned PAGE_SIZE = 0x1000;
     // Only split memory objects
     if (originalObject->getSize() != PAGE_SIZE || !originalObject->isSplittable()) {
@@ -204,7 +203,9 @@ bool AddressSpace::splitMemoryObject(IAddressSpaceListener &state, const ObjectS
     }
 
     // Notify the system that the objects were split
-    state.addressSpaceObjectSplit(originalObject, objectStates);
+    if (m_listener) {
+        m_listener->addressSpaceObjectSplit(originalObject, objectStates);
+    }
 
     // Once this is done, delete the old object and activate the new ones
     unbindObject(originalObject->getKey());

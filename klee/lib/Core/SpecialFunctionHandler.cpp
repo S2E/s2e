@@ -104,8 +104,8 @@ void SpecialFunctionHandler::addUHandler(llvm::Function *f, FunctionHandler h) {
     uhandlers[f] = std::make_pair(h, f->getReturnType()->getTypeID() != llvm::Type::VoidTyID);
 }
 
-bool SpecialFunctionHandler::handle(ExecutionState &state, Function *f, KInstruction *target,
-                                    std::vector<ref<Expr>> &arguments) {
+bool SpecialFunctionHandler::handle(ExecutionState &state, LLVMInterpreterState &llvmState, Function *f,
+                                    KInstruction *target, std::vector<ref<Expr>> &arguments) {
     handlers_ty::iterator it = handlers.find(f);
     if (it != handlers.end()) {
         Handler h = it->second.first;
@@ -114,7 +114,7 @@ bool SpecialFunctionHandler::handle(ExecutionState &state, Function *f, KInstruc
         if (!hasReturnValue && !target->inst->use_empty()) {
             throw LLVMExecutorException("expected return value from void special function");
         } else {
-            (this->*h)(state, target, arguments);
+            (this->*h)(state, llvmState, target, arguments);
         }
         return true;
     }
@@ -127,7 +127,7 @@ bool SpecialFunctionHandler::handle(ExecutionState &state, Function *f, KInstruc
         if (!hasReturnValue && !target->inst->use_empty()) {
             throw LLVMExecutorException("expected return value from void special function");
         } else {
-            h(&executor, &state, target, arguments);
+            h(&executor, &state, llvmState, target, arguments);
         }
         return true;
     }
@@ -135,7 +135,7 @@ bool SpecialFunctionHandler::handle(ExecutionState &state, Function *f, KInstruc
     return false;
 }
 
-void SpecialFunctionHandler::handleMemMove(ExecutionState &state, KInstruction *target,
+void SpecialFunctionHandler::handleMemMove(ExecutionState &state, LLVMInterpreterState &llvmState, KInstruction *target,
                                            std::vector<ref<Expr>> &arguments) {
     assert(arguments.size() == 3);
     auto dst = executor.concretizeArgument(state, arguments[0]);
@@ -153,10 +153,10 @@ void SpecialFunctionHandler::handleMemMove(ExecutionState &state, KInstruction *
         state.symbolic().executeMemoryWrite(dst + i, data[i]);
     }
 
-    state.llvm.bindLocal(target, ConstantExpr::create(dst, arguments[0]->getWidth()));
+    llvmState.bindLocal(target, ConstantExpr::create(dst, arguments[0]->getWidth()));
 }
 
-void SpecialFunctionHandler::handleMemSet(ExecutionState &state, KInstruction *target,
+void SpecialFunctionHandler::handleMemSet(ExecutionState &state, LLVMInterpreterState &llvmState, KInstruction *target,
                                           std::vector<ref<Expr>> &arguments) {
     assert(arguments.size() == 3);
     auto dst = executor.concretizeArgument(state, arguments[0]);
@@ -167,34 +167,38 @@ void SpecialFunctionHandler::handleMemSet(ExecutionState &state, KInstruction *t
         state.symbolic().executeMemoryWrite(dst + i, value);
     }
 
-    state.llvm.bindLocal(target, ConstantExpr::create(dst, arguments[0]->getWidth()));
+    llvmState.bindLocal(target, ConstantExpr::create(dst, arguments[0]->getWidth()));
 }
 
-void SpecialFunctionHandler::handleSqrtf(ExecutionState &state, KInstruction *target,
+void SpecialFunctionHandler::handleSqrtf(ExecutionState &state, LLVMInterpreterState &llvmState, KInstruction *target,
                                          std::vector<ref<Expr>> &arguments) {
     auto value = std::bit_cast<float>((uint32_t) executor.concretizeArgument(state, arguments[0]));
-    state.llvm.bindLocal(target, ConstantExpr::create(std::bit_cast<uint32_t>(sqrtf(value)), Expr::Int32));
+    llvmState.bindLocal(target, ConstantExpr::create(std::bit_cast<uint32_t>(sqrtf(value)), Expr::Int32));
 }
 
-void SpecialFunctionHandler::callMathFunction(double (*function)(double), ExecutionState &state, KInstruction *target,
+void SpecialFunctionHandler::callMathFunction(double (*function)(double), ExecutionState &state,
+                                              LLVMInterpreterState &llvmState, KInstruction *target,
                                               const std::vector<ref<Expr>> &arguments) {
     auto value = std::bit_cast<double>(executor.concretizeArgument(state, arguments[0]));
-    state.llvm.bindLocal(target, ConstantExpr::create(std::bit_cast<uint64_t>(function(value)), Expr::Int64));
+    llvmState.bindLocal(target, ConstantExpr::create(std::bit_cast<uint64_t>(function(value)), Expr::Int64));
 }
 
-void SpecialFunctionHandler::handleSqrt(ExecutionState &state, KInstruction *target,
+void SpecialFunctionHandler::handleSqrt(ExecutionState &state, LLVMInterpreterState &llvmState, KInstruction *target,
                                         std::vector<ref<Expr>> &arguments) {
-    callMathFunction(sqrt, state, target, arguments);
+    callMathFunction(sqrt, state, llvmState, target, arguments);
 }
 
-void SpecialFunctionHandler::handleSin(ExecutionState &state, KInstruction *target, std::vector<ref<Expr>> &arguments) {
-    callMathFunction(sin, state, target, arguments);
+void SpecialFunctionHandler::handleSin(ExecutionState &state, LLVMInterpreterState &llvmState, KInstruction *target,
+                                       std::vector<ref<Expr>> &arguments) {
+    callMathFunction(sin, state, llvmState, target, arguments);
 }
 
-void SpecialFunctionHandler::handleCos(ExecutionState &state, KInstruction *target, std::vector<ref<Expr>> &arguments) {
-    callMathFunction(cos, state, target, arguments);
+void SpecialFunctionHandler::handleCos(ExecutionState &state, LLVMInterpreterState &llvmState, KInstruction *target,
+                                       std::vector<ref<Expr>> &arguments) {
+    callMathFunction(cos, state, llvmState, target, arguments);
 }
 
-void SpecialFunctionHandler::handleTan(ExecutionState &state, KInstruction *target, std::vector<ref<Expr>> &arguments) {
-    callMathFunction(tan, state, target, arguments);
+void SpecialFunctionHandler::handleTan(ExecutionState &state, LLVMInterpreterState &llvmState, KInstruction *target,
+                                       std::vector<ref<Expr>> &arguments) {
+    callMathFunction(tan, state, llvmState, target, arguments);
 }

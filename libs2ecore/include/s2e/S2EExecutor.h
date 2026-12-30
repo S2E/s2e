@@ -204,12 +204,12 @@ protected:
 
 private:
     // If `condition` is a nullptr, then no path constraints will be added.
-    StatePair doFork(klee::ExecutionState &current, const klee::ref<klee::Expr> &condition,
+    StatePair doFork(S2EExecutionState &current, const klee::ref<klee::Expr> &condition,
                      bool keepConditionTrueInCurrentState, klee::ExecutionStatePtr &newState);
 
-    StatePair unconditionalFork(klee::ExecutionState &current, klee::ExecutionStatePtr &newState);
+    StatePair unconditionalFork(S2EExecutionState &current, klee::ExecutionStatePtr &newState);
 
-    StatePair conditionalFork(klee::ExecutionState &current, const klee::ref<klee::Expr> &condition_,
+    StatePair conditionalFork(S2EExecutionState &current, const klee::ref<klee::Expr> &condition_,
                               bool keepConditionTrueInCurrentState, klee::ExecutionStatePtr &newState);
 
     /// When the fork is complete and state properly updated,

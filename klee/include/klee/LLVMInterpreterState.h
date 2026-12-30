@@ -77,8 +77,6 @@ public:
     /// Copies the position and the frames. The copy runs on the given symbolic state.
     LLVMInterpreterState(const LLVMInterpreterState &o, SymbolicState &symbolic);
 
-    ~LLVMInterpreterState();
-
     // pc - pointer to current instruction stream
     // Both are null while there are no frames.
     KInstIterator pc = nullptr, prevPC = nullptr;

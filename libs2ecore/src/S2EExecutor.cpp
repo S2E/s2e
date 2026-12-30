@@ -901,8 +901,8 @@ S2EExecutionStatePtr S2EExecutor::selectNextState(S2EExecutionStatePtr state) {
 /** Simulate start of function execution, creating KLEE structs of required */
 void S2EExecutor::prepareFunctionExecution(S2EExecutionState *state, llvm::Function *function,
                                            const std::vector<klee::ref<klee::Expr>> &args) {
-    state->llvm.prepareFunction(m_kmodule->bindFunctionConstants(m_globalAddresses, function), args);
-    state->interpreters().push(state->llvm);
+    state->llvm().prepareFunction(m_kmodule->bindFunctionConstants(m_globalAddresses, function), args);
+    state->interpreters().push(state->llvm());
 }
 
 klee::ref<klee::Expr> S2EExecutor::runStack(S2EExecutionState *state) {
@@ -943,7 +943,7 @@ bool S2EExecutor::finalizeTranslationBlockExec(S2EExecutionState *state) {
 
     if (VerboseTbFinalize) {
         m_s2e->getDebugStream(state) << "Finalizing TB execution\n";
-        for (const auto &fr : state->llvm.stack) {
+        for (const auto &fr : state->llvm().stack) {
             m_s2e->getDebugStream() << fr.kf->getFunction()->getName().str() << '\n';
         }
     }
@@ -1211,15 +1211,17 @@ S2EExecutor::StatePair S2EExecutor::fork(ExecutionState &current, const klee::re
                                          bool keepConditionTrueInCurrentState,
                                          std::function<void(ExecutionStatePtr, const StatePair &)> onBeforeNotify) {
 
+    assert(dynamic_cast<S2EExecutionState *>(&current));
+    auto s2eState = static_cast<S2EExecutionState *>(&current);
+
     ExecutionStatePtr newState;
-    auto ret = doFork(current, condition, keepConditionTrueInCurrentState, newState);
+    auto ret = doFork(*s2eState, condition, keepConditionTrueInCurrentState, newState);
     onBeforeNotify(&current, ret);
 
     auto addNewState = [&]() {
         if (newState) {
             m_stateManager.addState(newState);
             StateSet addedStates = {newState};
-            auto s2eState = static_cast<S2EExecutionState *>(&current);
             m_s2e->getCorePlugin()->onUpdateStates.emit(s2eState, addedStates, StateSet());
         }
     };
@@ -1242,7 +1244,7 @@ S2EExecutor::StatePair S2EExecutor::fork(ExecutionState &current) {
     return fork(current, nullptr, false, [](ExecutionStatePtr state, const StatePair &sp) {});
 }
 
-Executor::StatePair S2EExecutor::conditionalFork(ExecutionState &current, const klee::ref<Expr> &condition_,
+Executor::StatePair S2EExecutor::conditionalFork(S2EExecutionState &current, const klee::ref<Expr> &condition_,
                                                  bool keepConditionTrueInCurrentState, ExecutionStatePtr &newState) {
     newState = nullptr;
     auto condition = current.symbolic().simplifyExpr(condition_);
@@ -1262,7 +1264,7 @@ Executor::StatePair S2EExecutor::conditionalFork(ExecutionState &current, const 
     check(ce, "Could not evaluate the expression to a constant.");
     bool conditionIsTrue = ce->isTrue();
 
-    if (current.forkDisabled) {
+    if (!current.isForkingEnabled()) {
         if (conditionIsTrue) {
             if (!current.symbolic().addConstraint(condition)) {
                 abort();
@@ -1347,8 +1349,8 @@ Executor::StatePair S2EExecutor::conditionalFork(ExecutionState &current, const 
     return StatePair(trueState, falseState);
 }
 
-Executor::StatePair S2EExecutor::unconditionalFork(ExecutionState &current, ExecutionStatePtr &newState) {
-    if (current.forkDisabled) {
+Executor::StatePair S2EExecutor::unconditionalFork(S2EExecutionState &current, ExecutionStatePtr &newState) {
+    if (!current.isForkingEnabled()) {
         return StatePair(&current, nullptr);
     }
 
@@ -1361,10 +1363,9 @@ Executor::StatePair S2EExecutor::unconditionalFork(ExecutionState &current, Exec
     return StatePair(&current, clonedState);
 }
 
-S2EExecutor::StatePair S2EExecutor::doFork(ExecutionState &current, const klee::ref<Expr> &condition,
+S2EExecutor::StatePair S2EExecutor::doFork(S2EExecutionState &current, const klee::ref<Expr> &condition,
                                            bool keepConditionTrueInCurrentState, ExecutionStatePtr &newState) {
-    S2EExecutionState *currentState = dynamic_cast<S2EExecutionState *>(&current);
-    assert(currentState);
+    S2EExecutionState *currentState = &current;
     assert(!currentState->isRunningConcrete());
 
     StatePair res;
@@ -1376,7 +1377,7 @@ S2EExecutor::StatePair S2EExecutor::doFork(ExecutionState &current, const klee::
     //    as the fork will not branch.
     bool forkOk = true;
     if (!condition || !dyn_cast<klee::ConstantExpr>(condition)) {
-        if (currentState->forkDisabled) {
+        if (currentState->m_forkDisabled) {
             g_s2e->getDebugStream(currentState) << "fork disabled at " << hexval(currentState->regs()->getPc()) << "\n";
         }
 
@@ -1386,9 +1387,9 @@ S2EExecutor::StatePair S2EExecutor::doFork(ExecutionState &current, const klee::
         }
     }
 
-    bool oldForkStatus = currentState->forkDisabled;
-    if (!forkOk && !currentState->forkDisabled) {
-        currentState->forkDisabled = true;
+    bool oldForkStatus = currentState->m_forkDisabled;
+    if (!forkOk && !currentState->m_forkDisabled) {
+        currentState->m_forkDisabled = true;
     }
 
     if (condition) {
@@ -1397,7 +1398,7 @@ S2EExecutor::StatePair S2EExecutor::doFork(ExecutionState &current, const klee::
         res = unconditionalFork(current, newState);
     }
 
-    currentState->forkDisabled = oldForkStatus;
+    currentState->m_forkDisabled = oldForkStatus;
 
     if (!(res.first && res.second)) {
         return res;
@@ -1436,7 +1437,7 @@ S2EExecutor::StatePair S2EExecutor::doFork(ExecutionState &current, const klee::
 
     if (VerboseFork) {
         std::stringstream ss;
-        currentState->llvm.printStack(ss);
+        currentState->llvm().printStack(ss);
         m_s2e->getDebugStream() << "Stack frame at fork:" << '\n' << ss.str() << "\n";
     }
 

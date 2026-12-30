@@ -31,6 +31,7 @@
 #include <s2e/Utils.h>
 #include <s2e/s2e_config.h>
 
+#include <klee/Common.h>
 #include <klee/Context.h>
 #include <klee/Memory.h>
 #include <klee/Solver.h>
@@ -64,6 +65,12 @@ namespace {
     StateSharedMemory("state-shared-memory",
             llvm::cl::desc("Allow unimportant memory regions (like video RAM) to be shared between states"),
             llvm::cl::init(true));
+
+    // This is false by default to avoid the overhead of printing large expressions.
+    llvm::cl::opt<bool>
+    PrintConcretizedExpression("print-concretized-expression",
+            llvm::cl::desc("Print concretized expression."),
+            llvm::cl::init(false));
 }
 // clang-format on
 
@@ -74,12 +81,12 @@ using namespace klee;
 unsigned S2EExecutionState::s_lastSymbolicId = 0;
 
 S2EExecutionState::S2EExecutionState(klee::Executor &executor)
-    : klee::ExecutionState(executor), m_stateID(g_s2e->fetchAndIncrementStateId()), m_startSymbexAtPC((uint64_t) -1),
-      m_active(true), m_zombie(false), m_yielded(false), m_runningConcrete(true), m_pinned(false),
-      m_isStateSwitchForbidden(false), m_asCache(&symbolic().addressSpace()),
-      m_registers(&m_active, &m_runningConcrete, this, &symbolic()), m_memory(), m_lastS2ETb(nullptr),
-      m_needFinalizeTBExec(false), m_forkAborted(false), m_nextSymbVarId(0), m_tlb(&m_asCache, &m_registers, &m_active),
-      m_runningExceptionEmulationCode(false) {
+    : m_symbolic(*this, *this), m_llvm(m_symbolic, executor), m_interpreters({&m_llvm}),
+      m_stateID(g_s2e->fetchAndIncrementStateId()), m_startSymbexAtPC((uint64_t) -1), m_active(true), m_zombie(false),
+      m_yielded(false), m_runningConcrete(true), m_pinned(false), m_isStateSwitchForbidden(false),
+      m_asCache(&symbolic().addressSpace()), m_registers(&m_active, &m_runningConcrete, this, &symbolic()), m_memory(),
+      m_lastS2ETb(nullptr), m_needFinalizeTBExec(false), m_forkAborted(false), m_nextSymbVarId(0),
+      m_tlb(&m_asCache, &m_registers, &m_active), m_runningExceptionEmulationCode(false) {
     m_guid = m_stateID;
 }
 
@@ -95,7 +102,7 @@ void S2EExecutionState::assignGuid(uint64_t guid) {
 
 /***/
 
-ExecutionStatePtr S2EExecutionState::clone() {
+S2EExecutionStatePtr S2EExecutionState::clone() {
     // When cloning, all ObjectState become not owned by neither of states.
     // This means that we must clean owned-by-us flag in S2E TLB.
     assert(m_active);
@@ -211,11 +218,11 @@ void S2EExecutionState::restoreSharedConcreteMemory() {
 /***/
 
 void S2EExecutionState::enableForking() {
-    if (!forkDisabled) {
+    if (!m_forkDisabled) {
         return;
     }
 
-    forkDisabled = false;
+    m_forkDisabled = false;
 
     if (PrintForkingStatus) {
         g_s2e->getInfoStream(this) << "Enabled forking"
@@ -225,11 +232,11 @@ void S2EExecutionState::enableForking() {
 }
 
 void S2EExecutionState::disableForking() {
-    if (forkDisabled) {
+    if (m_forkDisabled) {
         return;
     }
 
-    forkDisabled = true;
+    m_forkDisabled = true;
 
     if (PrintForkingStatus) {
         g_s2e->getInfoStream(this) << "Disabled forking"
@@ -560,6 +567,31 @@ bool S2EExecutionState::testConstraints(const std::vector<ref<Expr>> &c, Constra
 
 /***/
 
+void S2EExecutionState::onConcretize(const ref<Expr> &e, const ref<ConstantExpr> &value, const std::string &reason) {
+    std::string s;
+    llvm::raw_string_ostream os(s);
+
+    os << "silently concretizing ";
+
+    if (!m_interpreters.empty()) {
+        os << "(instruction: ";
+        m_interpreters.top().printInstruction(os);
+        os << ") ";
+    }
+
+    os << "(reason: " << reason << ") ";
+
+    if (PrintConcretizedExpression) {
+        os << " expression " << e;
+    }
+
+    os << " to value " << value;
+
+    os.flush();
+
+    klee_warning_external(reason.c_str(), "%s", s.c_str());
+}
+
 void S2EExecutionState::addressSpaceChange(const klee::ObjectKey &key, const klee::ObjectStateConstPtr &oldState,
                                            const klee::ObjectStatePtr &newState) {
 
@@ -607,11 +639,11 @@ void S2EExecutionState::addressSpaceObjectSplit(const ObjectStateConstPtr &oldOb
  * TODO: move this to the translator?
  */
 bool S2EExecutionState::getStaticBranchTargets(uint64_t *truePc, uint64_t *falsePc) {
-    if (interpreters().empty() || &interpreters().top() != &llvm) {
+    if (interpreters().empty() || &interpreters().top() != &m_llvm) {
         return false;
     }
 
-    const llvm::Instruction *instr = llvm.pc->inst;
+    const llvm::Instruction *instr = m_llvm.pc->inst;
 
     // Check whether we are the first instruction of the block.
     const llvm::BasicBlock *BB = instr->getParent();

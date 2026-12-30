@@ -23,16 +23,17 @@ namespace klee {
 class Executor;
 class Expr;
 class ExecutionState;
+class LLVMInterpreterState;
 struct KInstruction;
 template <typename T> class ref;
 
 class SpecialFunctionHandler {
 public:
-    typedef void (SpecialFunctionHandler::*Handler)(ExecutionState &state, KInstruction *target,
-                                                    std::vector<ref<Expr>> &arguments);
+    typedef void (SpecialFunctionHandler::*Handler)(ExecutionState &state, LLVMInterpreterState &llvmState,
+                                                    KInstruction *target, std::vector<ref<Expr>> &arguments);
 
-    typedef void (*FunctionHandler)(Executor *executor, ExecutionState *state, KInstruction *target,
-                                    std::vector<ref<Expr>> &arguments);
+    typedef void (*FunctionHandler)(Executor *executor, ExecutionState *state, LLVMInterpreterState &llvmState,
+                                    KInstruction *target, std::vector<ref<Expr>> &arguments);
 
     typedef std::map<const llvm::Function *, std::pair<Handler, bool>> handlers_ty;
 
@@ -63,19 +64,27 @@ public:
     void addUHandler(llvm::Function *f, FunctionHandler handler);
 
     /// Handles memcpy and memmove.
-    void handleMemMove(ExecutionState &state, KInstruction *target, std::vector<ref<Expr>> &arguments);
-    void handleMemSet(ExecutionState &state, KInstruction *target, std::vector<ref<Expr>> &arguments);
+    void handleMemMove(ExecutionState &state, LLVMInterpreterState &llvmState, KInstruction *target,
+                       std::vector<ref<Expr>> &arguments);
+    void handleMemSet(ExecutionState &state, LLVMInterpreterState &llvmState, KInstruction *target,
+                      std::vector<ref<Expr>> &arguments);
 
     /// Concretizes the argument and binds the result of @p function to the call.
-    void callMathFunction(double (*function)(double), ExecutionState &state, KInstruction *target,
-                          const std::vector<ref<Expr>> &arguments);
-    void handleSqrtf(ExecutionState &state, KInstruction *target, std::vector<ref<Expr>> &arguments);
-    void handleSqrt(ExecutionState &state, KInstruction *target, std::vector<ref<Expr>> &arguments);
-    void handleSin(ExecutionState &state, KInstruction *target, std::vector<ref<Expr>> &arguments);
-    void handleCos(ExecutionState &state, KInstruction *target, std::vector<ref<Expr>> &arguments);
-    void handleTan(ExecutionState &state, KInstruction *target, std::vector<ref<Expr>> &arguments);
+    void callMathFunction(double (*function)(double), ExecutionState &state, LLVMInterpreterState &llvmState,
+                          KInstruction *target, const std::vector<ref<Expr>> &arguments);
+    void handleSqrtf(ExecutionState &state, LLVMInterpreterState &llvmState, KInstruction *target,
+                     std::vector<ref<Expr>> &arguments);
+    void handleSqrt(ExecutionState &state, LLVMInterpreterState &llvmState, KInstruction *target,
+                    std::vector<ref<Expr>> &arguments);
+    void handleSin(ExecutionState &state, LLVMInterpreterState &llvmState, KInstruction *target,
+                   std::vector<ref<Expr>> &arguments);
+    void handleCos(ExecutionState &state, LLVMInterpreterState &llvmState, KInstruction *target,
+                   std::vector<ref<Expr>> &arguments);
+    void handleTan(ExecutionState &state, LLVMInterpreterState &llvmState, KInstruction *target,
+                   std::vector<ref<Expr>> &arguments);
 
-    bool handle(ExecutionState &state, llvm::Function *f, KInstruction *target, std::vector<ref<Expr>> &arguments);
+    bool handle(ExecutionState &state, LLVMInterpreterState &llvmState, llvm::Function *f, KInstruction *target,
+                std::vector<ref<Expr>> &arguments);
 };
 } // namespace klee
 

@@ -351,17 +351,17 @@ static Function *getTargetFunction(Value *calledVal) {
     }
 }
 
-void Executor::executeCall(ExecutionState &state, KInstruction *ki, Function *f, std::vector<ref<Expr>> &arguments) {
+void Executor::executeCall(ExecutionState &state, LLVMInterpreterState &llvmState, KInstruction *ki, Function *f,
+                           std::vector<ref<Expr>> &arguments) {
     Instruction *i = ki->inst;
-    auto &llvmState = state.llvm;
 
     if (f && m_overridenInternalFunctions.find(f) != m_overridenInternalFunctions.end()) {
-        callExternalFunction(state, ki, f, arguments);
+        callExternalFunction(state, llvmState, ki, f, arguments);
     } else if (f && f->isDeclaration()) {
         switch (f->getIntrinsicID()) {
             case Intrinsic::not_intrinsic:
                 // state may be destroyed by this call, cannot touch
-                callExternalFunction(state, ki, f, arguments);
+                callExternalFunction(state, llvmState, ki, f, arguments);
                 break;
 
             case Intrinsic::fabs: {
@@ -510,19 +510,23 @@ void Executor::executeCall(ExecutionState &state, KInstruction *ki, Function *f,
                 // size. This happens to work fir x86-32 and x86-64, however.
                 Expr::Width WordSize = Context::get().getPointerWidth();
                 if (WordSize == Expr::Int32) {
-                    executeMemoryOperation(state, true, arguments[0], sf.varargs[0].getBaseExpr(), 0);
+                    executeMemoryOperation(state, llvmState, true, arguments[0], sf.varargs[0].getBaseExpr(), 0);
                 } else {
                     assert(WordSize == Expr::Int64 && "Unknown word size!");
 
                     // X86-64 has quite complicated calling convention. However,
                     // instead of implementing it, we can do a simple hack: just
                     // make a function believe that all varargs are on stack.
-                    executeMemoryOperation(state, true, arguments[0], ConstantExpr::create(48, 32), 0); // gp_offset
-                    executeMemoryOperation(state, true, AddExpr::create(arguments[0], ConstantExpr::create(4, 64)),
+                    executeMemoryOperation(state, llvmState, true, arguments[0], ConstantExpr::create(48, 32),
+                                           0); // gp_offset
+                    executeMemoryOperation(state, llvmState, true,
+                                           AddExpr::create(arguments[0], ConstantExpr::create(4, 64)),
                                            ConstantExpr::create(304, 32), 0); // fp_offset
-                    executeMemoryOperation(state, true, AddExpr::create(arguments[0], ConstantExpr::create(8, 64)),
+                    executeMemoryOperation(state, llvmState, true,
+                                           AddExpr::create(arguments[0], ConstantExpr::create(8, 64)),
                                            sf.varargs[0].getBaseExpr(), 0); // overflow_arg_area
-                    executeMemoryOperation(state, true, AddExpr::create(arguments[0], ConstantExpr::create(16, 64)),
+                    executeMemoryOperation(state, llvmState, true,
+                                           AddExpr::create(arguments[0], ConstantExpr::create(16, 64)),
                                            ConstantExpr::create(0, 64), 0); // reg_save_area
                 }
                 break;
@@ -619,7 +623,7 @@ Executor::StatePair Executor::forkAndRestart(ExecutionState &state, const ref<Ex
     try {
         return fork(state, condition, false, reexecuteCurrentInstructionInForkedState);
     } catch (...) {
-        state.llvm.pc = state.llvm.prevPC;
+        state.interpreters().top().restartInstruction();
         throw;
     }
 }
@@ -627,7 +631,7 @@ Executor::StatePair Executor::forkAndRestart(ExecutionState &state, const ref<Ex
 void Executor::reexecuteCurrentInstructionInForkedState(ExecutionStatePtr state, const StatePair &sp) {
     assert(sp.first == state);
     if (sp.second) {
-        sp.second->llvm.pc = sp.second->llvm.prevPC;
+        sp.second->interpreters().top().restartInstruction();
     }
 }
 
@@ -635,9 +639,14 @@ void Executor::skipCurrentInstructionInForkedState(ExecutionStatePtr state, cons
     // This is a noop for llvm.
 }
 
+/// Returns the LLVM state, which must be at the top of the stack.
+static LLVMInterpreterState &getLLVMState(ExecutionState &state) {
+    assert(dynamic_cast<LLVMInterpreterState *>(&state.interpreters().top()));
+    return static_cast<LLVMInterpreterState &>(state.interpreters().top());
+}
+
 void Executor::run(ExecutionState &state) {
-    auto &llvmState = state.llvm;
-    assert(&state.interpreters().top() == &llvmState);
+    auto &llvmState = getLLVMState(state);
 
     // The return from the first function removes the last frame.
     while (!llvmState.stack.empty()) {
@@ -648,13 +657,11 @@ void Executor::run(ExecutionState &state) {
         }
 
         llvmState.stepInstruction();
-        executeInstruction(state, ki);
+        executeInstruction(state, llvmState, ki);
     }
 }
 
-void Executor::executeInstruction(ExecutionState &state, KInstruction *ki) {
-    auto &llvmState = state.llvm;
-
+void Executor::executeInstruction(ExecutionState &state, LLVMInterpreterState &llvmState, KInstruction *ki) {
     Instruction *i = ki->inst;
     switch (i->getOpcode()) {
         // Control flow
@@ -724,10 +731,10 @@ void Executor::executeInstruction(ExecutionState &state, KInstruction *ki) {
                 ref<Expr> cond = eval(ki, 0, llvmState).value;
                 fork(state, cond, false, [&](ExecutionStatePtr state, const StatePair &sp) {
                     if (sp.first) {
-                        sp.first->llvm.transferToBasicBlock(bi->getSuccessor(0), bi->getParent());
+                        getLLVMState(*sp.first).transferToBasicBlock(bi->getSuccessor(0), bi->getParent());
                     }
                     if (sp.second) {
-                        sp.second->llvm.transferToBasicBlock(bi->getSuccessor(1), bi->getParent());
+                        getLLVMState(*sp.second).transferToBasicBlock(bi->getSuccessor(1), bi->getParent());
                     }
                 });
             }
@@ -830,7 +837,7 @@ void Executor::executeInstruction(ExecutionState &state, KInstruction *ki) {
             }
 
             if (f) {
-                executeCall(state, ki, f, arguments);
+                executeCall(state, llvmState, ki, f, arguments);
             } else {
                 ref<Expr> v = eval(ki, 0, llvmState).value;
                 ref<ConstantExpr> constantTarget = dyn_cast<ConstantExpr>(v);
@@ -855,7 +862,7 @@ void Executor::executeInstruction(ExecutionState &state, KInstruction *ki) {
                 // TODO: don't require registering external functions
                 llvm::sys::DynamicLibrary::AddSymbol(ss.str(), (void *) addr);
 
-                executeCall(state, ki, f, arguments);
+                executeCall(state, llvmState, ki, f, arguments);
             }
             break;
         }
@@ -1100,13 +1107,13 @@ void Executor::executeInstruction(ExecutionState &state, KInstruction *ki) {
 
         case Instruction::Load: {
             ref<Expr> base = eval(ki, 0, llvmState).value;
-            executeMemoryOperation(state, false, base, 0, ki);
+            executeMemoryOperation(state, llvmState, false, base, 0, ki);
             break;
         }
         case Instruction::Store: {
             ref<Expr> base = eval(ki, 1, llvmState).value;
             ref<Expr> value = eval(ki, 0, llvmState).value;
-            executeMemoryOperation(state, true, base, value, 0);
+            executeMemoryOperation(state, llvmState, true, base, value, 0);
             break;
         }
 
@@ -1516,10 +1523,10 @@ uint64_t Executor::concretizeArgument(ExecutionState &state, ref<Expr> argument)
     return concreteArg->getZExtValue();
 }
 
-void Executor::callExternalFunction(ExecutionState &state, KInstruction *target, Function *function,
-                                    std::vector<ref<Expr>> &arguments) {
+void Executor::callExternalFunction(ExecutionState &state, LLVMInterpreterState &llvmState, KInstruction *target,
+                                    Function *function, std::vector<ref<Expr>> &arguments) {
     // check if specialFunctionHandler wants it
-    if (m_specialFunctionHandler->handle(state, function, target, arguments)) {
+    if (m_specialFunctionHandler->handle(state, llvmState, function, target, arguments)) {
         return;
     }
 
@@ -1589,14 +1596,15 @@ void Executor::callExternalFunction(ExecutionState &state, KInstruction *target,
                 break;
         }
 
-        state.llvm.bindLocal(target, resultExpr);
+        llvmState.bindLocal(target, resultExpr);
     }
 }
 
 /***/
 
-void Executor::executeMemoryOperation(ExecutionState &state, bool isWrite, ref<Expr> address,
-                                      ref<Expr> value /* undef if read */, KInstruction *target /* undef if write */) {
+void Executor::executeMemoryOperation(ExecutionState &state, LLVMInterpreterState &llvmState, bool isWrite,
+                                      ref<Expr> address, ref<Expr> value /* undef if read */,
+                                      KInstruction *target /* undef if write */) {
     Expr::Width type = (isWrite ? value->getWidth() : m_kmodule->getWidthForLLVMType(target->inst->getType()));
     unsigned bytes = Expr::getMinBytesForWidth(type);
 
@@ -1614,7 +1622,7 @@ void Executor::executeMemoryOperation(ExecutionState &state, bool isWrite, ref<E
             state.symbolic().executeMemoryWrite(ce, value);
         } else {
             auto result = state.symbolic().executeMemoryRead(ce, bytes);
-            state.llvm.bindLocal(target, result);
+            llvmState.bindLocal(target, result);
         }
         return;
     }
@@ -1635,7 +1643,7 @@ void Executor::executeMemoryOperation(ExecutionState &state, bool isWrite, ref<E
     // Split the object if necessary
     if (os->isSplittable()) {
         ResolutionList rl;
-        success = state.symbolic().addressSpace().splitMemoryObject(state, os, rl);
+        success = state.symbolic().addressSpace().splitMemoryObject(os, rl);
         if (!success) {
             pabort("could not split memory object");
         }
@@ -1672,7 +1680,7 @@ void Executor::executeMemoryOperation(ExecutionState &state, bool isWrite, ref<E
             state.symbolic().executeMemoryWrite(ce, value);
         } else {
             auto result = state.symbolic().executeMemoryRead(ce, bytes);
-            state.llvm.bindLocal(target, result);
+            llvmState.bindLocal(target, result);
         }
         return;
     }
@@ -1685,7 +1693,7 @@ void Executor::executeMemoryOperation(ExecutionState &state, bool isWrite, ref<E
     } else {
         auto result = os->read(offset, type);
         assert(result);
-        state.llvm.bindLocal(target, result);
+        llvmState.bindLocal(target, result);
     }
 }
 

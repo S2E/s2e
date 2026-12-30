@@ -10,79 +10,35 @@
 #ifndef KLEE_EXECUTIONSTATE_H
 #define KLEE_EXECUTIONSTATE_H
 
-#include "klee/IAddressSpaceListener.h"
-#include "klee/LLVMInterpreterState.h"
+#include "klee/InterpreterStack.h"
 #include "klee/SymbolicState.h"
 
 #include <boost/intrusive_ptr.hpp>
 
 #include <atomic>
-#include <string>
-#include <vector>
 
 namespace klee {
-llvm::raw_ostream &operator<<(llvm::raw_ostream &os, const MemoryMap &mm);
 
 class ExecutionState;
 using ExecutionStatePtr = boost::intrusive_ptr<ExecutionState>;
 
-class ExecutionState : public IAddressSpaceListener, private IConcretizationListener {
+/// The complete state of one path, as the searchers and the interpreters see it.
+class ExecutionState {
     std::atomic<unsigned> m_refCount = 0;
 
-    /// Must be declared before llvm, which refers to it.
-    SymbolicState m_symbolic;
-
-    /// Prints a warning with the current LLVM instruction.
-    void onConcretize(const ref<Expr> &e, const ref<ConstantExpr> &value, const std::string &reason) override;
-
-protected:
-    void addressSpaceChange(const klee::ObjectKey &key, const ObjectStateConstPtr &oldState,
-                            const ObjectStatePtr &newState) override;
-
-    void addressSpaceObjectSplit(const ObjectStateConstPtr &oldObject,
-                                 const std::vector<ObjectStatePtr> &newObjects) override;
-
-    ExecutionState(const ExecutionState &state)
-        : m_symbolic(state.m_symbolic, *this, *this), forkDisabled(state.forkDisabled), llvm(state.llvm, m_symbolic),
-          m_interpreters(state.m_interpreters, {&llvm}) {
-    }
-
 public:
-    /// Disables forking, set by user code.
-    bool forkDisabled = false;
-    LLVMInterpreterState llvm;
+    ExecutionState() = default;
+    ExecutionState(const ExecutionState &) = delete;
+    ExecutionState &operator=(const ExecutionState &) = delete;
+    virtual ~ExecutionState() = default;
 
-private:
-    /// Must be declared after llvm, which it refers to.
-    InterpreterStack m_interpreters;
+    /// Returns the data that does not depend on the kind of code that the path runs.
+    virtual SymbolicState &symbolic() = 0;
+    virtual const SymbolicState &symbolic() const = 0;
 
-public:
-    /// @param executor the interpreter that runs LLVM code
-    explicit ExecutionState(Executor &executor);
-
-    virtual ~ExecutionState();
-
-    SymbolicState &symbolic() {
-        return m_symbolic;
-    }
-
-    const SymbolicState &symbolic() const {
-        return m_symbolic;
-    }
-
-    InterpreterStack &interpreters() {
-        return m_interpreters;
-    }
-
-    const InterpreterStack &interpreters() const {
-        return m_interpreters;
-    }
-
-    // Fired whenever an object becomes all concrete or gets at least one symbolic byte.
-    // Only fired in the context of a memory operation (load/store)
-    void addressSpaceSymbolicStatusChange(const ObjectStatePtr &object, bool becameConcrete) override;
-
-    virtual ExecutionStatePtr clone();
+    /// Returns the interpreters that are running code in this path.
+    virtual InterpreterStack &interpreters() = 0;
+    virtual const InterpreterStack &interpreters() const = 0;
 
     friend void intrusive_ptr_add_ref(ExecutionState *ptr);
     friend void intrusive_ptr_release(ExecutionState *ptr);

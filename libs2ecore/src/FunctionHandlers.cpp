@@ -47,8 +47,8 @@ namespace s2e {
 
 using namespace klee;
 
-void handleForkAndConcretize(Executor *executor, ExecutionState *state, klee::KInstruction *target,
-                             std::vector<klee::ref<Expr>> &args) {
+void handleForkAndConcretize(Executor *executor, ExecutionState *state, klee::LLVMInterpreterState &llvmState,
+                             klee::KInstruction *target, std::vector<klee::ref<Expr>> &args) {
     S2EExecutionState *s2eState = dynamic_cast<S2EExecutionState *>(state);
 
     assert(args.size() == 4);
@@ -57,7 +57,7 @@ void handleForkAndConcretize(Executor *executor, ExecutionState *state, klee::KI
 
     // If address is already concrete, nothing to fork
     if (dyn_cast<klee::ConstantExpr>(address)) {
-        state->llvm.bindLocal(target, address);
+        llvmState.bindLocal(target, address);
         return;
     }
 
@@ -92,18 +92,18 @@ void handleForkAndConcretize(Executor *executor, ExecutionState *state, klee::KI
         if (!state->symbolic().addConstraint(condition)) {
             abort();
         }
-        state->llvm.bindLocal(target, concreteAddress);
+        llvmState.bindLocal(target, concreteAddress);
         return;
     }
 
     // XXX: may create deep paths!
     executor->forkAndRestart(*state, condition);
 
-    state->llvm.bindLocal(target, concreteAddress);
+    llvmState.bindLocal(target, concreteAddress);
 }
 
-static void handleGetValue(klee::Executor *executor, klee::ExecutionState *state, klee::KInstruction *target,
-                           std::vector<klee::ref<klee::Expr>> &args) {
+static void handleGetValue(klee::Executor *executor, klee::ExecutionState *state, klee::LLVMInterpreterState &llvmState,
+                           klee::KInstruction *target, std::vector<klee::ref<klee::Expr>> &args) {
     assert(args.size() == 2 && "Expected three args to tcg_llvm_get_value: value, add_constraint");
 
     // KLEE address of variable
@@ -120,10 +120,11 @@ static void handleGetValue(klee::Executor *executor, klee::ExecutionState *state
         result = state->symbolic().toConstantSilent(value);
     }
 
-    state->llvm.bindLocal(target, result);
+    llvmState.bindLocal(target, result);
 }
 
-static void handlerBeforeMemoryAccess(klee::Executor *executor, klee::ExecutionState *state, klee::KInstruction *target,
+static void handlerBeforeMemoryAccess(klee::Executor *executor, klee::ExecutionState *state,
+                                      klee::LLVMInterpreterState &llvmState, klee::KInstruction *target,
                                       std::vector<klee::ref<klee::Expr>> &args) {
     if (g_s2e->getCorePlugin()->onBeforeSymbolicDataMemoryAccess.empty()) {
         return;
@@ -158,8 +159,8 @@ static void handlerBeforeMemoryAccess(klee::Executor *executor, klee::ExecutionS
     g_s2e->getCorePlugin()->onBeforeSymbolicDataMemoryAccess.emit(s2eState, vaddr, value, flags);
 }
 
-void handlerAfterMemoryAccess(Executor *executor, ExecutionState *state, klee::KInstruction *target,
-                              std::vector<klee::ref<klee::Expr>> &args) {
+void handlerAfterMemoryAccess(Executor *executor, ExecutionState *state, klee::LLVMInterpreterState &llvmState,
+                              klee::KInstruction *target, std::vector<klee::ref<klee::Expr>> &args) {
     auto corePlugin = g_s2e->getCorePlugin();
 
     if (corePlugin->onAfterSymbolicDataMemoryAccess.empty() && corePlugin->onConcreteDataMemoryAccess.empty()) {
@@ -203,7 +204,7 @@ void handlerAfterMemoryAccess(Executor *executor, ExecutionState *state, klee::K
 
 // TODO: implement s2e_on_tlb_miss in symbolic mode
 #if 0
-static void handlerOnTlbMiss(Executor *executor, ExecutionState *state, klee::KInstruction *target,
+static void handlerOnTlbMiss(Executor *executor, ExecutionState *state, klee::LLVMInterpreterState &llvmState, klee::KInstruction *target,
                                    std::vector<klee::ref<klee::Expr>> &args) {
     assert(args.size() == 2);
 
@@ -242,15 +243,15 @@ static klee::ref<Expr> swapBytes(const klee::ref<Expr> &value) {
 /// size bytes hold the bytes that were written, least significant first. When
 /// the access does not hit symbolic hardware, the handler returns the value
 /// unchanged, so that symbolic bytes do not go through any computation.
-static void handlerTraceMmioAccess(Executor *executor, ExecutionState *state, klee::KInstruction *target,
-                                   std::vector<klee::ref<klee::Expr>> &args) {
+static void handlerTraceMmioAccess(Executor *executor, ExecutionState *state, klee::LLVMInterpreterState &llvmState,
+                                   klee::KInstruction *target, std::vector<klee::ref<klee::Expr>> &args) {
     assert(args.size() == 4);
 
     auto symbolicPhysAddress = args[0];
     klee::ref<Expr> value = args[1];
     if (!g_symbolicMemoryHook.hasHook()) {
         // Avoid forced concretizations if symbolic hardware is not enabled
-        state->llvm.bindLocal(target, value);
+        llvmState.bindLocal(target, value);
         return;
     }
 
@@ -258,7 +259,7 @@ static void handlerTraceMmioAccess(Executor *executor, ExecutionState *state, kl
     unsigned size = cast<klee::ConstantExpr>(args[2])->getZExtValue();
 
     if (!g_symbolicMemoryHook.symbolic(nullptr, physAddress, size)) {
-        state->llvm.bindLocal(target, value);
+        llvmState.bindLocal(target, value);
         return;
     }
 
@@ -267,7 +268,7 @@ static void handlerTraceMmioAccess(Executor *executor, ExecutionState *state, kl
 
     if (isWrite) {
         g_symbolicMemoryHook.write(nullptr, physAddress, resizedValue, SYMB_MMIO);
-        state->llvm.bindLocal(target, value);
+        llvmState.bindLocal(target, value);
     } else {
         // The plugins take and return the value in guest byte order.
         klee::ref<Expr> ret = g_symbolicMemoryHook.read(nullptr, physAddress, swapBytes(resizedValue), SYMB_MMIO);
@@ -276,12 +277,12 @@ static void handlerTraceMmioAccess(Executor *executor, ExecutionState *state, kl
         if (size < 8) {
             ret = klee::ConcatExpr::create(klee::ExtractExpr::create(value, size * 8, 64 - size * 8), ret);
         }
-        state->llvm.bindLocal(target, ret);
+        llvmState.bindLocal(target, ret);
     }
 }
 
-static void handlerTracePortAccess(Executor *executor, ExecutionState *state, klee::KInstruction *target,
-                                   std::vector<klee::ref<klee::Expr>> &args) {
+static void handlerTracePortAccess(Executor *executor, ExecutionState *state, klee::LLVMInterpreterState &llvmState,
+                                   klee::KInstruction *target, std::vector<klee::ref<klee::Expr>> &args) {
     assert(args.size() == 4);
     S2EExecutionState *s2eState = static_cast<S2EExecutionState *>(state);
 
@@ -302,7 +303,7 @@ static void handlerTracePortAccess(Executor *executor, ExecutionState *state, kl
             state->symbolic().toConstant(resizedValue, "Symbolic I/O port value");
         }
 
-        state->llvm.bindLocal(target, klee::ConstantExpr::create(callOrig, klee::Expr::Int64));
+        llvmState.bindLocal(target, klee::ConstantExpr::create(callOrig, klee::Expr::Int64));
 
     } else {
         /**
@@ -315,7 +316,7 @@ static void handlerTracePortAccess(Executor *executor, ExecutionState *state, kl
             outputValue = g_symbolicPortHook.read(port->getZExtValue(), width / 8, concreteInputValue->getZExtValue());
         }
 
-        state->llvm.bindLocal(target, klee::ZExtExpr::create(outputValue, klee::Expr::Int64));
+        llvmState.bindLocal(target, klee::ZExtExpr::create(outputValue, klee::Expr::Int64));
     }
 
     if (!g_s2e->getCorePlugin()->onPortAccess.empty()) {

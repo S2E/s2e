@@ -25,6 +25,7 @@
 #define S2E_EXECUTIONSTATE_H
 
 #include <klee/ExecutionState.h>
+#include <klee/LLVMInterpreterState.h>
 #include <klee/Memory.h>
 
 #include "AddressSpaceCache.h"
@@ -62,9 +63,24 @@ class S2EExecutionState;
 
 using S2EExecutionStatePtr = boost::intrusive_ptr<S2EExecutionState>;
 
-class S2EExecutionState : public klee::ExecutionState {
-protected:
+/// The complete state of one path.
+class S2EExecutionState final : public klee::ExecutionState,
+                                private klee::IAddressSpaceListener,
+                                private klee::IConcretizationListener {
     friend class S2EExecutor;
+
+    // Members refer to those that are declared before them, so the order matters.
+
+    /// The constraints, the concolic values, the symbolic arrays and the memory.
+    klee::SymbolicState m_symbolic;
+
+    /// The LLVM code that the path runs.
+    klee::LLVMInterpreterState m_llvm;
+
+    /// The interpreters that are running code.
+    klee::InterpreterStack m_interpreters;
+
+    bool m_forkDisabled = false;
 
     static unsigned s_lastSymbolicId;
 
@@ -151,23 +167,28 @@ protected:
 
     llvm::SmallVector<klee::ObjectKey, 8> m_saveOnContextSwitch;
 
-    virtual void addressSpaceChange(const klee::ObjectKey &key, const klee::ObjectStateConstPtr &oldState,
-                                    const klee::ObjectStatePtr &newState);
+    void addressSpaceChange(const klee::ObjectKey &key, const klee::ObjectStateConstPtr &oldState,
+                            const klee::ObjectStatePtr &newState) override;
 
-    virtual void addressSpaceObjectSplit(const klee::ObjectStateConstPtr &oldObject,
-                                         const std::vector<klee::ObjectStatePtr> &newObjects);
+    void addressSpaceObjectSplit(const klee::ObjectStateConstPtr &oldObject,
+                                 const std::vector<klee::ObjectStatePtr> &newObjects) override;
+
+    void addressSpaceSymbolicStatusChange(const klee::ObjectStatePtr &object, bool becameConcrete) override;
+
+    /// Prints a warning with the instruction that the current interpreter is running.
+    void onConcretize(const klee::ref<klee::Expr> &e, const klee::ref<klee::ConstantExpr> &value,
+                      const std::string &reason) override;
 
     std::string getUniqueVarName(const std::string &name, std::string &rawVar);
-
-public:
-    virtual void addressSpaceSymbolicStatusChange(const klee::ObjectStatePtr &object, bool becameConcrete);
 
 public:
     explicit S2EExecutionState(klee::Executor &executor);
     ~S2EExecutionState();
 
     S2EExecutionState(const S2EExecutionState &state)
-        : ExecutionState(state), m_pluginState(state.m_pluginState), m_toRunSymbolically(state.m_toRunSymbolically),
+        : m_symbolic(state.m_symbolic, *this, *this), m_llvm(state.m_llvm, m_symbolic),
+          m_interpreters(state.m_interpreters, {&m_llvm}), m_forkDisabled(state.m_forkDisabled),
+          m_pluginState(state.m_pluginState), m_toRunSymbolically(state.m_toRunSymbolically),
           m_deviceState(state.m_deviceState), m_asCache(state.m_asCache), m_registers(state.m_registers),
           m_memory(state.m_memory), m_tlb(&m_asCache, &m_registers, &m_active) {
         m_stateID = state.m_stateID; // To be updated in clone().
@@ -194,7 +215,28 @@ public:
         m_saveOnContextSwitch = state.m_saveOnContextSwitch;
     }
 
-    virtual klee::ExecutionStatePtr clone();
+    klee::SymbolicState &symbolic() override {
+        return m_symbolic;
+    }
+
+    const klee::SymbolicState &symbolic() const override {
+        return m_symbolic;
+    }
+
+    klee::InterpreterStack &interpreters() override {
+        return m_interpreters;
+    }
+
+    const klee::InterpreterStack &interpreters() const override {
+        return m_interpreters;
+    }
+
+    /// Returns the state of the LLVM interpreter, which may not be active.
+    klee::LLVMInterpreterState &llvm() {
+        return m_llvm;
+    }
+
+    S2EExecutionStatePtr clone();
 
     int getID() const {
         return m_stateID;
@@ -298,10 +340,10 @@ public:
     void restoreSharedConcreteMemory();
 
     bool isForkingEnabled() const {
-        return !forkDisabled;
+        return !m_forkDisabled;
     }
     void setForking(bool enable) {
-        forkDisabled = !enable;
+        m_forkDisabled = !enable;
     }
 
     void enableForking();

@@ -30,13 +30,16 @@
 
 namespace s2e {
 
-void handleForkAndConcretize(klee::Executor *executor, klee::ExecutionState *state, klee::KInstruction *target,
+void handleForkAndConcretize(klee::Executor *executor, klee::ExecutionState *state,
+                             klee::LLVMInterpreterState &llvmState, klee::KInstruction *target,
                              std::vector<klee::ref<klee::Expr>> &args);
 
-void handlerAfterMemoryAccess(klee::Executor *executor, klee::ExecutionState *state, klee::KInstruction *target,
+void handlerAfterMemoryAccess(klee::Executor *executor, klee::ExecutionState *state,
+                              klee::LLVMInterpreterState &llvmState, klee::KInstruction *target,
                               std::vector<klee::ref<klee::Expr>> &args);
 
-typedef void (*FunctionHandler)(klee::Executor *executor, klee::ExecutionState *state, klee::KInstruction *target,
+typedef void (*FunctionHandler)(klee::Executor *executor, klee::ExecutionState *state,
+                                klee::LLVMInterpreterState &llvmState, klee::KInstruction *target,
                                 std::vector<klee::ref<klee::Expr>> &arguments);
 
 struct Handler {

@@ -26,6 +26,7 @@
 #include "klee/Internal/Module/Cell.h"
 #include "klee/Internal/Module/KInstruction.h"
 #include "klee/Internal/Module/KModule.h"
+#include "klee/LLVMInterpreterState.h"
 #include "klee/StateManager.h"
 
 namespace llvm {
@@ -99,7 +100,7 @@ protected:
     // ======= Execution state management =======
     StateManager m_stateManager;
 
-    void executeInstruction(ExecutionState &state, KInstruction *ki);
+    void executeInstruction(ExecutionState &state, LLVMInterpreterState &llvmState, KInstruction *ki);
 
     /// Called before each instruction when m_traceInstructions is set.
     virtual void traceInstruction(ExecutionState &state, KInstruction *ki) {
@@ -109,20 +110,21 @@ protected:
                                 unsigned offset);
     void initializeGlobals(ExecutionState &state);
 
-    void callExternalFunction(ExecutionState &state, KInstruction *target, llvm::Function *function,
-                              std::vector<ref<Expr>> &arguments);
+    void callExternalFunction(ExecutionState &state, LLVMInterpreterState &llvmState, KInstruction *target,
+                              llvm::Function *function, std::vector<ref<Expr>> &arguments);
 
-    void executeCall(ExecutionState &state, KInstruction *ki, llvm::Function *f, std::vector<ref<Expr>> &arguments);
+    void executeCall(ExecutionState &state, LLVMInterpreterState &llvmState, KInstruction *ki, llvm::Function *f,
+                     std::vector<ref<Expr>> &arguments);
 
     // do address resolution / object binding / out of bounds checking
     // and perform the operation
-    void executeMemoryOperation(ExecutionState &state, bool isWrite, ref<Expr> address,
+    void executeMemoryOperation(ExecutionState &state, LLVMInterpreterState &llvmState, bool isWrite, ref<Expr> address,
                                 ref<Expr> value /* undef if read */, KInstruction *target /* undef if write */);
 
     const Cell &eval(KInstruction *ki, unsigned index, LLVMInterpreterState &state) const;
 
-    typedef void (*FunctionHandler)(Executor *executor, ExecutionState *state, KInstruction *target,
-                                    std::vector<ref<Expr>> &arguments);
+    typedef void (*FunctionHandler)(Executor *executor, ExecutionState *state, LLVMInterpreterState &llvmState,
+                                    KInstruction *target, std::vector<ref<Expr>> &arguments);
 
     /// Add a special function handler
     void addSpecialFunctionHandler(llvm::Function *function, FunctionHandler handler);

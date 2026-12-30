@@ -46,10 +46,6 @@ LLVMInterpreterState::LLVMInterpreterState(const LLVMInterpreterState &o, Symbol
       incomingBBIndex(o.incomingBBIndex) {
 }
 
-LLVMInterpreterState::~LLVMInterpreterState() {
-    reset();
-}
-
 void LLVMInterpreterState::reset() {
     while (!stack.empty()) {
         popFrame();
