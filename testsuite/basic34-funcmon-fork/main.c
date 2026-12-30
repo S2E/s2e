@@ -19,21 +19,27 @@
 // SOFTWARE.
 
 /// @file
-/// Calls a function that LuaFunctionInstrumentation instruments with "fork = true".
+/// Calls functions that LuaFunctionInstrumentation instruments with "fork = true".
 
 #include <s2e/s2e.h>
 
-__attribute__((noinline)) static void func_a_forks(int arg) {
+__attribute__((noinline)) static void func_a_concrete(void) {
     s2e_printf("func_a runs");
+}
+
+__attribute__((noinline)) static void func_b_symbolic(int arg) {
+    s2e_printf("func_b runs");
 }
 
 int main(int argc, char **argv) {
     int arg;
 
-    // A state can only fork while S2E runs it in symbolic mode. A register contains the
-    // symbolic argument during the call, which selects this mode.
+    // The registers contain no symbolic data, so S2E runs this call in concrete mode.
+    func_a_concrete();
+
+    // S2E runs this call in symbolic mode, because a register contains the argument.
     s2e_make_symbolic(&arg, sizeof(arg), "arg");
-    func_a_forks(arg);
+    func_b_symbolic(arg);
 
     s2e_kill_state(0, "done");
     return 0;

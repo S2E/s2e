@@ -156,6 +156,10 @@ void LuaFunctionInstrumentation::onCall(S2EExecutionState *state, const ModuleDe
     // TODO: need faster lookup
     for (auto const &instrumentation : m_instrumentations) {
         if (instrumentation->pc == calleePc && instrumentation->moduleName == dest->Name) {
+            if (instrumentation->fork && state->isRunningConcrete()) {
+                repeatCallInSymbolicMode(state, source, callerPc);
+            }
+
             invokeInstrumentation(state, *instrumentation, true);
             returnSignal->connect(
                 sigc::bind(sigc::mem_fun(*this, &LuaFunctionInstrumentation::onRet), instrumentation));
@@ -186,6 +190,27 @@ bool LuaFunctionInstrumentation::registerInstrumentation(const Instrumentation &
     return true;
 }
 
+/// Executes the call instruction again in symbolic mode, because a state cannot fork in
+/// concrete mode. FunctionMonitor then reports the call again. This function does not
+/// return, it throws CpuExitException.
+///
+/// @param state the state that runs in concrete mode and has just executed the call
+/// @param source the module that contains the call instruction, or null if it is unknown
+/// @param callerPc the address of the call instruction, relative to the native base of the
+/// module if there is one
+void LuaFunctionInstrumentation::repeatCallInSymbolicMode(S2EExecutionState *state,
+                                                          const ModuleDescriptorConstPtr &source, uint64_t callerPc) {
+    uint64_t pc = callerPc;
+    if (source && !source->ToRuntime(callerPc, pc)) {
+        s2e()->getExecutor()->terminateState(state, "LuaFunctionInstrumentation: could not get the caller address");
+    }
+
+    // Remove the return address from the stack. The call instruction writes it again.
+    state->regs()->setSp(state->regs()->getSp() + state->getPointerSize());
+    state->regs()->setPc(pc);
+    state->jumpToSymbolicCpp();
+}
+
 void LuaFunctionInstrumentation::forkInstrumentation(S2EExecutionState *state, const Instrumentation &entry) {
     DECLARE_PLUGINSTATE_N(LuaFunctionInstrumentationPluginState, p, state);
     if (p->isChild()) {
@@ -206,15 +231,22 @@ void LuaFunctionInstrumentation::forkInstrumentation(S2EExecutionState *state, c
 
     klee::ref<klee::Expr> cond = state->createSymbolicValue<uint8_t>(ss.str(), 0);
     cond = klee::Expr::createIsZero(cond);
-    S2EExecutor::StatePair sp = s2e()->getExecutor()->forkCondition(state, cond);
-    S2EExecutionState *s1 = static_pointer_cast<S2EExecutionState>(sp.first).get();
-    S2EExecutionState *s2 = static_pointer_cast<S2EExecutionState>(sp.second).get();
 
-    DECLARE_PLUGINSTATE_N(LuaFunctionInstrumentationPluginState, p1, s1);
-    p1->makeChild(false);
+    // The child executes the end of the call instruction again, so that FunctionMonitor
+    // reports the call in the child too.
+    auto prepareChild = [this](klee::ExecutionStatePtr parent, const S2EExecutor::StatePair &sp) {
+        if (!sp.second) {
+            return;
+        }
 
-    DECLARE_PLUGINSTATE_N(LuaFunctionInstrumentationPluginState, p2, s2);
-    p2->makeChild(true);
+        S2EExecutor::reexecuteCurrentInstructionInForkedState(parent, sp);
+
+        auto child = static_pointer_cast<S2EExecutionState>(sp.second).get();
+        DECLARE_PLUGINSTATE_N(LuaFunctionInstrumentationPluginState, childState, child);
+        childState->makeChild(true);
+    };
+
+    s2e()->getExecutor()->fork(*state, cond, false, prepareChild);
 }
 
 void LuaFunctionInstrumentation::invokeInstrumentation(S2EExecutionState *state, const Instrumentation &entry,

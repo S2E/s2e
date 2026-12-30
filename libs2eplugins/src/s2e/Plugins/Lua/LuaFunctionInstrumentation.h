@@ -83,6 +83,7 @@ private:
 
     bool registerInstrumentation(const Instrumentation &instrumentation);
     void invokeInstrumentation(S2EExecutionState *state, const Instrumentation &entry, bool isCall);
+    void repeatCallInSymbolicMode(S2EExecutionState *state, const ModuleDescriptorConstPtr &source, uint64_t callerPc);
     void forkInstrumentation(S2EExecutionState *state, const Instrumentation &entry);
 
     void onCall(S2EExecutionState *state, const ModuleDescriptorConstPtr &source, const ModuleDescriptorConstPtr &dest,
