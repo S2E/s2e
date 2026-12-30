@@ -34,6 +34,7 @@
 #include "S2EExecutionStateMemory.h"
 #include "S2EExecutionStateRegisters.h"
 #include "S2EExecutionStateTlb.h"
+#include "S2EInheritedState.h"
 
 #include "S2EStatsTracker.h"
 #include "S2ETranslationBlock.h"
@@ -69,20 +70,12 @@ class S2EExecutionState final : public klee::ExecutionState,
                                 private klee::IConcretizationListener {
     friend class S2EExecutor;
 
-    // Members refer to those that are declared before them, so the order matters.
-
-    /// The constraints, the concolic values, the symbolic arrays and the memory.
-    klee::SymbolicState m_symbolic;
-
-    /// The LLVM code that the path runs.
-    klee::LLVMInterpreterState m_llvm;
-
-    /// The interpreters that are running code.
-    klee::InterpreterStack m_interpreters;
-
-    bool m_forkDisabled = false;
-
     static unsigned s_lastSymbolicId;
+
+    // The constructors initialize the members in the order of their declaration, and
+    // some members refer to those that are declared before them.
+
+    // A forked state does not inherit the values of these fields.
 
     ///
     /// \brief State identifier
@@ -100,47 +93,25 @@ class S2EExecutionState final : public klee::ExecutionState,
     ///
     unsigned m_guid;
 
-    PluginStateManager m_pluginState;
-
-    /* Internal variable - set to PC where execution should be
-       switched to symbolic (e.g., due to access to symbolic memory). */
-    uint64_t m_startSymbexAtPC;
-
-    /** Set to true when the state is active (i.e., currently selected).
-        NOTE: for active states, SharedConcrete memory objects are stored
-              in shared locations, for inactive - in ObjectStates. */
+    /// Set to true when the state is active (i.e., currently selected).
+    /// NOTE: for active states, SharedConcrete memory objects are stored
+    /// in shared locations, for inactive - in ObjectStates.
     bool m_active;
 
-    /** Set to true when the state is killed. The cpu loop actively checks
-        for such a condition, and, when met, asks the scheduler to get a new
-        state */
-    bool m_zombie;
+    bool m_needFinalizeTBExec;
 
-    /** Set to true if this state is yielding. */
-    bool m_yielded;
+    // A fork copies these members.
 
-    /** Set to true when the state executes code in concrete mode.
-        NOTE: When m_runningConcrete is true, CPU registers that contain
-              concrete values are stored in the shared region (env global
-              variable), all other CPU registers are stored in ObjectState.
-    */
-    bool m_runningConcrete;
+    /// The constraints, the concolic values, the symbolic arrays and the memory.
+    klee::SymbolicState m_symbolic;
 
-    /**
-     * The state will stay in the current S2E process.
-     * The load balancer will not send it to a different process;
-     */
-    bool m_pinned;
+    /// The LLVM code that the path runs.
+    klee::LLVMInterpreterState m_llvm;
 
-    /**
-     * Do not switch to any other state until this state is killed.
-     */
-    bool m_isStateSwitchForbidden;
+    /// The interpreters that are running code.
+    klee::InterpreterStack m_interpreters;
 
-    typedef std::set<std::pair<uint64_t, uint64_t>> ToRunSymbolically;
-    ToRunSymbolically m_toRunSymbolically;
-
-    S2EDeviceState m_deviceState;
+    S2EInheritedState m_inherited;
 
     AddressSpaceCache m_asCache;
 
@@ -148,24 +119,23 @@ class S2EExecutionState final : public klee::ExecutionState,
 
     S2EExecutionStateMemory m_memory;
 
-    /* The following structure is used to store libcpu time accounting
-       variables while the state is inactive */
-    TimersState m_timersState = {};
+    S2EDeviceState m_deviceState;
 
-    S2ETranslationBlockPtr m_lastS2ETb;
+    PluginStateManager m_pluginState;
 
-    bool m_needFinalizeTBExec;
-
-    bool m_forkAborted;
-
-    unsigned m_nextSymbVarId;
-
+    // The TLB is empty in a forked state.
     S2EExecutionStateTlb m_tlb;
 
-    /** Set when execution enters doInterrupt, reset when it exits. */
-    bool m_runningExceptionEmulationCode;
+    /// Copies the state for clone().
+    S2EExecutionState(const S2EExecutionState &o, const klee::AssignmentPtr &concolics);
 
-    llvm::SmallVector<klee::ObjectKey, 8> m_saveOnContextSwitch;
+    /// Saves the data that only the active state keeps outside of its own objects.
+    void saveActiveState();
+
+    /// Gets writable copies of the objects that the registers and the memory access
+    /// directly. The two states share these objects after a fork. The constructor
+    /// cannot do this, because it sends notifications that use all the members.
+    void acquireObjects();
 
     void addressSpaceChange(const klee::ObjectKey &key, const klee::ObjectStateConstPtr &oldState,
                             const klee::ObjectStatePtr &newState) override;
@@ -184,36 +154,6 @@ class S2EExecutionState final : public klee::ExecutionState,
 public:
     explicit S2EExecutionState(klee::Executor &executor);
     ~S2EExecutionState();
-
-    S2EExecutionState(const S2EExecutionState &state)
-        : m_symbolic(state.m_symbolic, *this, *this), m_llvm(state.m_llvm, m_symbolic),
-          m_interpreters(state.m_interpreters, {&m_llvm}), m_forkDisabled(state.m_forkDisabled),
-          m_pluginState(state.m_pluginState), m_toRunSymbolically(state.m_toRunSymbolically),
-          m_deviceState(state.m_deviceState), m_asCache(state.m_asCache), m_registers(state.m_registers),
-          m_memory(state.m_memory), m_tlb(&m_asCache, &m_registers, &m_active) {
-        m_stateID = state.m_stateID; // To be updated in clone().
-        m_guid = state.m_guid;
-        m_startSymbexAtPC = state.m_startSymbexAtPC;
-        m_active = state.m_active;
-        m_zombie = state.m_zombie;
-        m_yielded = state.m_yielded;
-        m_runningConcrete = state.m_runningConcrete;
-        m_pinned = state.m_pinned;
-        m_isStateSwitchForbidden = state.m_isStateSwitchForbidden;
-
-        // m_tlb is deliberately not copied. The fork logic deactivates the
-        // copy, and it has no TLB until doStateSwitch() activates it with a
-        // flushed one, so its map must start empty.
-
-        m_timersState = state.m_timersState;
-        m_lastS2ETb = state.m_lastS2ETb;
-        m_needFinalizeTBExec = state.m_needFinalizeTBExec;
-        m_forkAborted = state.m_forkAborted;
-        m_nextSymbVarId = state.m_nextSymbVarId;
-
-        m_runningExceptionEmulationCode = state.m_runningExceptionEmulationCode;
-        m_saveOnContextSwitch = state.m_saveOnContextSwitch;
-    }
 
     klee::SymbolicState &symbolic() override {
         return m_symbolic;
@@ -236,7 +176,11 @@ public:
         return m_llvm;
     }
 
-    S2EExecutionStatePtr clone();
+    /// Forks the state, which must be active.
+    ///
+    /// @param concolics the concolic values of the new state, which must not share them
+    /// with another state
+    S2EExecutionStatePtr clone(const klee::AssignmentPtr &concolics);
 
     int getID() const {
         return m_stateID;
@@ -272,19 +216,19 @@ public:
     }
 
     inline bool isZombie() const {
-        return m_zombie;
+        return m_inherited.m_zombie;
     }
     inline void zombify() {
-        m_zombie = true;
+        m_inherited.m_zombie = true;
     }
 
     /** Yield the state. */
     bool isYielded() const {
-        return m_yielded;
+        return m_inherited.m_yielded;
     }
 
     void setYieldState(bool new_yield_state) {
-        m_yielded = new_yield_state;
+        m_inherited.m_yielded = new_yield_state;
     }
 
     ///
@@ -299,23 +243,23 @@ public:
     void yield();
 
     bool isPinned() const {
-        return m_pinned;
+        return m_inherited.m_pinned;
     }
 
     void setPinned(bool p) {
-        m_pinned = p;
+        m_inherited.m_pinned = p;
     }
 
     inline bool isStateSwitchForbidden() const {
-        return m_isStateSwitchForbidden;
+        return m_inherited.m_isStateSwitchForbidden;
     }
     inline void setStateSwitchForbidden(bool v) {
-        m_isStateSwitchForbidden = v;
+        m_inherited.m_isStateSwitchForbidden = v;
     }
 
     /** Returns true if this state is currently running in concrete mode */
     inline bool isRunningConcrete() const {
-        return m_runningConcrete;
+        return m_inherited.m_runningConcrete;
     }
 
     bool getReturnAddress(uint64_t *retAddr);
@@ -340,17 +284,17 @@ public:
     void restoreSharedConcreteMemory();
 
     bool isForkingEnabled() const {
-        return !m_forkDisabled;
+        return !m_inherited.m_forkDisabled;
     }
     void setForking(bool enable) {
-        m_forkDisabled = !enable;
+        m_inherited.m_forkDisabled = !enable;
     }
 
     void enableForking();
     void disableForking();
 
     inline void setRunningExceptionEmulationCode(bool val) {
-        m_runningExceptionEmulationCode = val;
+        m_inherited.m_runningExceptionEmulationCode = val;
     }
 
     bool testConstraints(const std::vector<klee::ref<klee::Expr>> &c, klee::ConstraintManager *newConstraints = nullptr,

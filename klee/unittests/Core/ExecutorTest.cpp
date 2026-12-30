@@ -98,9 +98,8 @@ public:
     }
 
     TestExecutionState(const TestExecutionState &o)
-        : m_symbolic(o.m_symbolic, *this, *this), m_llvm(o.m_llvm, m_symbolic),
-          m_interpreters(o.m_interpreters, {&m_llvm}) {
-        m_symbolic.setConcolics(Assignment::create(o.m_symbolic.concolics()));
+        : m_symbolic(o.m_symbolic, Assignment::create(o.m_symbolic.concolics()), *this, *this),
+          m_llvm(o.m_llvm, m_symbolic), m_interpreters(o.m_interpreters, {&m_llvm}) {
     }
 
     SymbolicState &symbolic() override {

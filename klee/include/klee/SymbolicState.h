@@ -95,9 +95,15 @@ public:
     /// The copy would send its notifications to the owner of the original.
     SymbolicState(const SymbolicState &) = delete;
 
-    /// Copies everything except the concolic values. The caller must set them, because
-    /// they depend on the constraint that the fork adds.
-    SymbolicState(const SymbolicState &o, IAddressSpaceListener &addressSpaceListener,
+    /// Creates a copy with other concolic values, because they depend on the constraint
+    /// that the fork adds.
+    ///
+    /// @param o the original
+    /// @param concolics the concolic values of the copy, which must not share them with
+    /// another state
+    /// @param addressSpaceListener receives the notifications of the address space of the copy
+    /// @param listener receives the concretizations of the copy
+    SymbolicState(const SymbolicState &o, const AssignmentPtr &concolics, IAddressSpaceListener &addressSpaceListener,
                   IConcretizationListener &listener);
 
     const SolverPtr &solver() const {

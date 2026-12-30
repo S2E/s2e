@@ -81,13 +81,21 @@ using namespace klee;
 unsigned S2EExecutionState::s_lastSymbolicId = 0;
 
 S2EExecutionState::S2EExecutionState(klee::Executor &executor)
-    : m_symbolic(*this, *this), m_llvm(m_symbolic, executor), m_interpreters({&m_llvm}),
-      m_stateID(g_s2e->fetchAndIncrementStateId()), m_startSymbexAtPC((uint64_t) -1), m_active(true), m_zombie(false),
-      m_yielded(false), m_runningConcrete(true), m_pinned(false), m_isStateSwitchForbidden(false),
-      m_asCache(&symbolic().addressSpace()), m_registers(&m_active, &m_runningConcrete, this, &symbolic()), m_memory(),
-      m_lastS2ETb(nullptr), m_needFinalizeTBExec(false), m_forkAborted(false), m_nextSymbVarId(0),
-      m_tlb(&m_asCache, &m_registers, &m_active), m_runningExceptionEmulationCode(false) {
-    m_guid = m_stateID;
+    : m_stateID(g_s2e->fetchAndIncrementStateId()), m_guid(m_stateID), m_active(true), m_needFinalizeTBExec(false),
+      m_symbolic(*this, *this), m_llvm(m_symbolic, executor), m_interpreters({&m_llvm}), m_inherited(InitialStateTag()),
+      m_asCache(m_symbolic.addressSpace()), m_registers(m_active, m_inherited.m_runningConcrete, *this, m_symbolic),
+      m_memory(m_symbolic.addressSpace(), m_asCache, m_active, m_symbolic), m_deviceState(InitialStateTag()),
+      m_pluginState(InitialStateTag()), m_tlb(m_asCache, m_registers, m_active) {
+}
+
+S2EExecutionState::S2EExecutionState(const S2EExecutionState &o, const AssignmentPtr &concolics)
+    : m_stateID(g_s2e->fetchAndIncrementStateId()), m_guid(m_stateID), m_active(false), m_needFinalizeTBExec(true),
+      m_symbolic(o.m_symbolic, concolics, *this, *this), m_llvm(o.m_llvm, m_symbolic),
+      m_interpreters(o.m_interpreters, {&m_llvm}), m_inherited(o.m_inherited),
+      m_asCache(o.m_asCache, m_symbolic.addressSpace()),
+      m_registers(o.m_registers, m_active, m_inherited.m_runningConcrete, *this, m_symbolic),
+      m_memory(o.m_memory, m_symbolic.addressSpace(), m_asCache, m_active, m_symbolic), m_deviceState(o.m_deviceState),
+      m_pluginState(o.m_pluginState), m_tlb(m_asCache, m_registers, m_active) {
 }
 
 S2EExecutionState::~S2EExecutionState() {
@@ -102,16 +110,14 @@ void S2EExecutionState::assignGuid(uint64_t guid) {
 
 /***/
 
-S2EExecutionStatePtr S2EExecutionState::clone() {
-    // When cloning, all ObjectState become not owned by neither of states.
-    // This means that we must clean owned-by-us flag in S2E TLB.
-    assert(m_active);
-
+void S2EExecutionState::saveActiveState() {
     // The kvm client must not touch the devices between the flush and the save
     s2e_kvm_begin_state_switch();
 
     s2e_kvm_flush_disk();
 
+    // The copy of the address space takes the ownership of all objects away from both
+    // states, so the TLB must not mark any object as owned.
     m_tlb.clearTlbOwnership();
 #if defined(SE_ENABLE_PHYSRAM_TLB)
     m_tlb.clearRamTlb();
@@ -123,24 +129,24 @@ S2EExecutionStatePtr S2EExecutionState::clone() {
 
     cpu_disable_ticks();
     s2e_kvm_save_device_state();
-    m_timersState = timers_state;
+    m_inherited.m_timersState = timers_state;
     s2e_kvm_end_state_switch();
     cpu_enable_ticks();
+}
 
-    S2EExecutionState *ret = new S2EExecutionState(*this);
+void S2EExecutionState::acquireObjects() {
+    m_registers.acquireObjects(m_symbolic.addressSpace());
+    m_memory.acquireObjects();
+}
 
-    ret->m_stateID = g_s2e->fetchAndIncrementStateId();
-    ret->m_guid = ret->m_stateID;
+S2EExecutionStatePtr S2EExecutionState::clone(const AssignmentPtr &concolics) {
+    assert(m_active);
 
-    ret->m_tlb.assignNewState(&ret->m_asCache, &ret->m_registers, &ret->m_active);
-    ret->m_registers.update(ret->symbolic().addressSpace(), &ret->m_active, &ret->m_runningConcrete, ret,
-                            &ret->symbolic());
-    ret->m_asCache.update(&ret->symbolic().addressSpace());
-    m_registers.update(symbolic().addressSpace(), &m_active, &m_runningConcrete, this, &symbolic());
-    m_memory.update(&symbolic().addressSpace(), &m_asCache, &m_active, this, &symbolic());
-    ret->m_memory.update(&ret->symbolic().addressSpace(), &ret->m_asCache, &ret->m_active, ret, &ret->symbolic());
-
-    return ret;
+    saveActiveState();
+    S2EExecutionStatePtr child = new S2EExecutionState(*this, concolics);
+    acquireObjects();
+    child->acquireObjects();
+    return child;
 }
 
 void S2EExecutionState::registerRam(uint64_t size, uint64_t hostAddress, bool isSharedConcrete, const char *name) {
@@ -170,7 +176,7 @@ void S2EExecutionState::registerRam(uint64_t size, uint64_t hostAddress, bool is
 #endif
 
         if (isSharedConcrete && !StateSharedMemory) {
-            m_saveOnContextSwitch.push_back(os->getKey());
+            m_inherited.m_saveOnContextSwitch.push_back(os->getKey());
         }
     }
 
@@ -197,7 +203,7 @@ void S2EExecutionState::registerRam(uint64_t size, uint64_t hostAddress, bool is
 }
 
 void S2EExecutionState::saveSharedConcreteMemory() {
-    for (auto &mo : m_saveOnContextSwitch) {
+    for (auto &mo : m_inherited.m_saveOnContextSwitch) {
         auto os = symbolic().addressSpace().findObject(mo.address);
         auto wos = symbolic().addressSpace().getWriteable(os);
         uint8_t *store = wos->getConcreteBuffer();
@@ -207,7 +213,7 @@ void S2EExecutionState::saveSharedConcreteMemory() {
 }
 
 void S2EExecutionState::restoreSharedConcreteMemory() {
-    for (auto &mo : m_saveOnContextSwitch) {
+    for (auto &mo : m_inherited.m_saveOnContextSwitch) {
         auto os = symbolic().addressSpace().findObject(mo.address);
         const uint8_t *store = os->getConcreteBuffer();
         assert(store);
@@ -218,11 +224,11 @@ void S2EExecutionState::restoreSharedConcreteMemory() {
 /***/
 
 void S2EExecutionState::enableForking() {
-    if (!m_forkDisabled) {
+    if (!m_inherited.m_forkDisabled) {
         return;
     }
 
-    m_forkDisabled = false;
+    m_inherited.m_forkDisabled = false;
 
     if (PrintForkingStatus) {
         g_s2e->getInfoStream(this) << "Enabled forking"
@@ -232,11 +238,11 @@ void S2EExecutionState::enableForking() {
 }
 
 void S2EExecutionState::disableForking() {
-    if (m_forkDisabled) {
+    if (m_inherited.m_forkDisabled) {
         return;
     }
 
-    m_forkDisabled = true;
+    m_inherited.m_forkDisabled = true;
 
     if (PrintForkingStatus) {
         g_s2e->getInfoStream(this) << "Disabled forking"
@@ -246,7 +252,7 @@ void S2EExecutionState::disableForking() {
 }
 
 void S2EExecutionState::switchToConcrete() {
-    assert(!m_runningConcrete);
+    assert(!m_inherited.m_runningConcrete);
 
     if (PrintModeSwitch) {
         g_s2e->getInfoStream(this) << "Switching to concrete execution at pc = " << hexval(regs()->getPc()) << '\n';
@@ -255,11 +261,11 @@ void S2EExecutionState::switchToConcrete() {
     // assert(os->isAllConcrete());
     m_registers.copySymbRegs(true);
 
-    m_runningConcrete = true;
+    m_inherited.m_runningConcrete = true;
 }
 
 void S2EExecutionState::switchToSymbolic() {
-    assert(m_runningConcrete);
+    assert(m_inherited.m_runningConcrete);
 
     if (PrintModeSwitch) {
         g_s2e->getInfoStream(this) << "Switching to symbolic execution at pc = " << hexval(regs()->getPc()) << '\n';
@@ -272,7 +278,7 @@ void S2EExecutionState::switchToSymbolic() {
     // translated code.
 
     m_registers.copySymbRegs(false);
-    m_runningConcrete = false;
+    m_inherited.m_runningConcrete = false;
 }
 
 // This function must be called just after the machine call instruction
@@ -324,7 +330,7 @@ TranslationBlock *S2EExecutionState::getTb() const {
 std::string S2EExecutionState::getUniqueVarName(const std::string &name, std::string &rawVar) {
     std::stringstream ss;
 
-    ss << "v" << (m_nextSymbVarId++) << "_" << name << "_" << s_lastSymbolicId;
+    ss << "v" << (m_inherited.m_nextSymbVarId++) << "_" << name << "_" << s_lastSymbolicId;
     s_lastSymbolicId++;
 
     std::string original = ss.str();
@@ -450,8 +456,8 @@ void S2EExecutionState::jumpToSymbolicCpp() {
     if (!isRunningConcrete()) {
         return;
     }
-    m_toRunSymbolically.insert(std::make_pair(regs()->getPc(), regs()->getPageDir()));
-    m_startSymbexAtPC = regs()->getPc();
+    m_inherited.m_toRunSymbolically.insert(std::make_pair(regs()->getPc(), regs()->getPageDir()));
+    m_inherited.m_startSymbexAtPC = regs()->getPc();
 
     // XXX: how to make this cleaner?
     g_s2e->getExecutor()->updateConcreteFastPath(this);
@@ -463,8 +469,8 @@ void S2EExecutionState::jumpToSymbolicCpp() {
 void S2EExecutionState::jumpToSymbolic() {
     assert(isActive() && isRunningConcrete());
 
-    m_toRunSymbolically.insert(std::make_pair(regs()->getPc(), regs()->getPageDir()));
-    m_startSymbexAtPC = regs()->getPc();
+    m_inherited.m_toRunSymbolically.insert(std::make_pair(regs()->getPc(), regs()->getPageDir()));
+    m_inherited.m_startSymbexAtPC = regs()->getPc();
 
     // XXX: how to make this cleaner?
     g_s2e->getExecutor()->updateConcreteFastPath(this);

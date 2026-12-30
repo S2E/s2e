@@ -64,12 +64,10 @@ void S2EExecutionStateRegisters::initialize(klee::AddressSpace &addressSpace, co
     /* The fast path in the cpu loop relies on this */
     symbolicRegs->setNotifyOnConcretenessChange(true);
 
-    update(addressSpace, nullptr, nullptr, nullptr, nullptr);
+    acquireObjects(addressSpace);
 }
 
-void S2EExecutionStateRegisters::update(klee::AddressSpace &addressSpace, const bool *active,
-                                        const bool *running_concrete, klee::IAddressSpaceListener *listener,
-                                        klee::IConcretizer *concretizer) {
+void S2EExecutionStateRegisters::acquireObjects(klee::AddressSpace &addressSpace) {
     auto concreteState = addressSpace.findObject(s_concreteRegs.address);
     auto symbolicState = addressSpace.findObject(s_symbolicRegs.address);
     auto cpuExecState = addressSpace.findObject(s_cpuExecState.address);
@@ -77,13 +75,6 @@ void S2EExecutionStateRegisters::update(klee::AddressSpace &addressSpace, const 
     m_symbolicRegs = addressSpace.getWriteable(symbolicState);
     m_concreteRegs = addressSpace.getWriteable(concreteState);
     m_cpuExecState = addressSpace.getWriteable(cpuExecState);
-
-    if (active && running_concrete) {
-        m_runningConcrete = running_concrete;
-        m_active = active;
-        m_listener = listener;
-        m_concretizer = concretizer;
-    }
 }
 
 void S2EExecutionStateRegisters::copySymbRegs(bool toNative) {
@@ -92,10 +83,10 @@ void S2EExecutionStateRegisters::copySymbRegs(bool toNative) {
     // assert(m_symbolicRegs->isAllConcrete());
 
     if (toNative) {
-        assert(!*m_runningConcrete);
+        assert(!m_runningConcrete);
         memcpy((void *) s_symbolicRegs.address, m_symbolicRegs->getConcreteBuffer(true), m_symbolicRegs->getSize());
     } else {
-        assert(*m_runningConcrete);
+        assert(m_runningConcrete);
         memcpy(m_symbolicRegs->getConcreteBuffer(true), (void *) s_symbolicRegs.address, m_symbolicRegs->getSize());
     }
 }
@@ -103,7 +94,7 @@ void S2EExecutionStateRegisters::copySymbRegs(bool toNative) {
 // XXX: The returned pointer cannot be used to modify symbolic state
 // It's gonna crash the system. We should really fix that.
 CPUX86State *S2EExecutionStateRegisters::getCpuState() const {
-    CPUX86State *cpu = *m_active
+    CPUX86State *cpu = m_active
                            ? (CPUX86State *) (s_concreteRegs.address - offsetof(CPUX86State, eip))
                            : (CPUX86State *) (m_concreteRegs->getConcreteBuffer(true) - offsetof(CPUX86State, eip));
 
@@ -111,11 +102,11 @@ CPUX86State *S2EExecutionStateRegisters::getCpuState() const {
 }
 
 CPUState *S2EExecutionStateRegisters::getCpu() const {
-    return *m_active ? (CPUState *) s_cpuExecState.address : (CPUState *) m_cpuExecState->getConcreteBuffer(true);
+    return m_active ? (CPUState *) s_cpuExecState.address : (CPUState *) m_cpuExecState->getConcreteBuffer(true);
 }
 
 CPUState *S2EExecutionStateRegisters::getCpuCaches() const {
-    if (!*m_active) {
+    if (!m_active) {
         pabort("CPU caches accessed from an inactive state");
     }
     // The object starts at the neg member, so step back to the CPUState
@@ -209,12 +200,12 @@ static std::string getSymbolicRegionName(unsigned offset) {
 }
 
 bool S2EExecutionStateRegisters::readSymbolicRegion(unsigned offset, void *_buf, unsigned size, bool concretize) const {
-    assert(*m_active);
+    assert(m_active);
     // assert(((uint64_t) env) == s_symbolicRegs->address);
     assert(offset + size <= CPU_OFFSET(eip));
 
     /* Simple case, the register is concrete */
-    if (likely(*m_runningConcrete &&
+    if (likely(m_runningConcrete &&
                (m_symbolicRegs->isAllConcrete() || m_symbolicRegs->isConcrete(offset, size * 8)))) {
         // XXX: check if the size if always small enough
         small_memcpy(_buf, ((uint8_t *) env) + offset, size);
@@ -242,7 +233,7 @@ bool S2EExecutionStateRegisters::readSymbolicRegion(unsigned offset, void *_buf,
 
             std::string reason = "access to " + getSymbolicRegionName(offset + i) + " register from libcpu helper";
 
-            concreteValue = m_concretizer->concretize(value, reason.c_str());
+            concreteValue = m_concretizer.concretize(value, reason.c_str());
             wos->write(offset + i, ConstantExpr::create(concreteValue, csize * 8));
         } else {
             ConstantExpr *ce = dyn_cast<ConstantExpr>(value);
@@ -251,7 +242,7 @@ bool S2EExecutionStateRegisters::readSymbolicRegion(unsigned offset, void *_buf,
 
         bool newAllConcrete = wos->isAllConcrete();
         if ((oldAllConcrete != newAllConcrete) && (wos->notifyOnConcretenessChange())) {
-            m_listener->addressSpaceSymbolicStatusChange(wos, newAllConcrete);
+            m_listener.addressSpaceSymbolicStatusChange(wos, newAllConcrete);
         }
 
         // XXX: endianness issues on the host...
@@ -268,13 +259,13 @@ bool S2EExecutionStateRegisters::readSymbolicRegion(unsigned offset, void *_buf,
 }
 
 void S2EExecutionStateRegisters::writeSymbolicRegion(unsigned offset, const void *_buf, unsigned size) {
-    assert(*m_active);
+    assert(m_active);
     assert(((uint64_t) env) == s_symbolicRegs.address);
     assert(offset + size <= CPU_OFFSET(eip));
 
     const uint8_t *buf = (const uint8_t *) _buf;
 
-    if (likely(*m_runningConcrete &&
+    if (likely(m_runningConcrete &&
                (m_symbolicRegs->isAllConcrete() || m_symbolicRegs->isConcrete(offset, size * 8)))) {
         small_memcpy(((uint8_t *) env) + offset, buf, size);
     } else {
@@ -288,7 +279,7 @@ void S2EExecutionStateRegisters::writeSymbolicRegion(unsigned offset, const void
 
         bool newAllConcrete = wos->isAllConcrete();
         if ((oldAllConcrete != newAllConcrete) && (wos->notifyOnConcretenessChange())) {
-            m_listener->addressSpaceSymbolicStatusChange(wos, newAllConcrete);
+            m_listener.addressSpaceSymbolicStatusChange(wos, newAllConcrete);
         }
     }
 
@@ -304,7 +295,7 @@ ref<Expr> S2EExecutionStateRegisters::readSymbolicRegion(unsigned offset, Expr::
     assert((width == 1 || (width & 7) == 0) && width <= 64);
     assert(offset + Expr::getMinBytesForWidth(width) <= CPU_OFFSET(eip));
 
-    if (!(*m_runningConcrete) || !m_symbolicRegs->isConcrete(offset, width)) {
+    if (!m_runningConcrete || !m_symbolicRegs->isConcrete(offset, width)) {
         klee::BitfieldSimplifier simpl;
         auto ret = m_symbolicRegs->read(offset, width);
         return simpl.simplify(ret);
@@ -321,14 +312,14 @@ void S2EExecutionStateRegisters::writeSymbolicRegion(unsigned offset, klee::ref<
     assert((width == 1 || (width & 7) == 0) && width <= 64);
     assert(offset + Expr::getMinBytesForWidth(width) <= CPU_OFFSET(eip));
 
-    if (!(*m_runningConcrete) || !m_symbolicRegs->isConcrete(offset, width)) {
+    if (!m_runningConcrete || !m_symbolicRegs->isConcrete(offset, width)) {
         bool oldAllConcrete = m_symbolicRegs->isAllConcrete();
 
         m_symbolicRegs->write(offset, value);
 
         bool newAllConcrete = m_symbolicRegs->isAllConcrete();
         if ((oldAllConcrete != newAllConcrete) && (m_symbolicRegs->notifyOnConcretenessChange())) {
-            m_listener->addressSpaceSymbolicStatusChange(m_symbolicRegs, newAllConcrete);
+            m_listener.addressSpaceSymbolicStatusChange(m_symbolicRegs, newAllConcrete);
         }
 
     } else {
@@ -356,7 +347,7 @@ void S2EExecutionStateRegisters::writeSymbolicRegionUnsafe(unsigned offset, klee
 
     bool newAllConcrete = m_symbolicRegs->isAllConcrete();
     if ((oldAllConcrete != newAllConcrete) && (m_symbolicRegs->notifyOnConcretenessChange())) {
-        m_listener->addressSpaceSymbolicStatusChange(m_symbolicRegs, newAllConcrete);
+        m_listener.addressSpaceSymbolicStatusChange(m_symbolicRegs, newAllConcrete);
     }
 }
 
@@ -367,7 +358,7 @@ void S2EExecutionStateRegisters::readConcreteRegion(unsigned offset, void *buffe
     assert(offset + size <= sizeof(CPUX86State));
 
     const uint8_t *address;
-    if (*m_active) {
+    if (m_active) {
         address = (uint8_t *) s_concreteRegs.address - CPU_OFFSET(eip);
     } else {
         address = m_concreteRegs->getConcreteBuffer();
@@ -383,7 +374,7 @@ void S2EExecutionStateRegisters::writeConcreteRegion(unsigned offset, const void
     assert(offset + size <= sizeof(CPUX86State));
 
     uint8_t *address;
-    if (*m_active) {
+    if (m_active) {
         address = (uint8_t *) s_concreteRegs.address - CPU_OFFSET(eip);
     } else {
         address = m_concreteRegs->getConcreteBuffer();
@@ -490,7 +481,7 @@ bool S2EExecutionStateRegisters::write(unsigned offset, const klee::ref<klee::Ex
     }
 
     if (isConcrete) {
-        uint64_t val = m_concretizer->concretize(value, "Writing symbolic value to concrete area");
+        uint64_t val = m_concretizer.concretize(value, "Writing symbolic value to concrete area");
         writeConcreteRegion(offset, &val, size);
     } else {
         writeSymbolicRegion(offset, value);

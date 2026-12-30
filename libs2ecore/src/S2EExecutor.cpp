@@ -448,8 +448,6 @@ S2EExecutionState *S2EExecutor::createInitialState() {
     auto solver = factory->decorateSolver(endSolver);
     state->symbolic().setSolver(solver);
 
-    state->m_runningConcrete = true;
-    state->m_active = true;
     state->setForking(EnableForking);
 
     m_stateManager.addState(state);
@@ -475,7 +473,7 @@ S2EExecutionState *S2EExecutor::createInitialState() {
 
     m_s2e->getInfoStream(state) << "Created initial state" << '\n';
 
-    g_s2e_running_exception_emulation_code = (char *) &state->m_runningExceptionEmulationCode;
+    g_s2e_running_exception_emulation_code = (char *) &state->m_inherited.m_runningExceptionEmulationCode;
 
     return state;
 }
@@ -547,8 +545,7 @@ void S2EExecutor::registerDirtyMask(S2EExecutionState *state, uint64_t hostAddre
     // Assume that dirty mask is small enough, so no need to split it in small pages
     auto dirtyMask = state->symbolic().addExternalObject((void *) hostAddress, size, false, true);
 
-    state->m_memory.initialize(&state->symbolic().addressSpace(), &state->m_asCache, &state->m_active, state,
-                               &state->symbolic(), dirtyMask);
+    state->m_memory.initialize(dirtyMask);
 
     klee::SymbolicState::s_ignoredMergeObjects.insert(state->m_memory.getDirtyMask());
 
@@ -745,7 +742,7 @@ void S2EExecutor::doStateSwitch(S2EExecutionStatePtr oldState, S2EExecutionState
         // XXX: specify which state should be used
         s2e_kvm_save_device_state();
 
-        oldState->m_timersState = timers_state;
+        oldState->m_inherited.m_timersState = timers_state;
 
 #if defined(SE_ENABLE_PHYSRAM_TLB)
         // The RAM TLB is not snapshotted. It is cleared here, while the
@@ -769,7 +766,7 @@ void S2EExecutor::doStateSwitch(S2EExecutionStatePtr oldState, S2EExecutionState
             m_s2e->getDebugStream(newState.get()) << "Restoring state\n";
         }
 
-        timers_state = newState->m_timersState;
+        timers_state = newState->m_inherited.m_timersState;
         if (g_sqi.exec.clock_scaling_factor) {
             *g_sqi.exec.clock_scaling_factor = timers_state.cpu_clock_scale_factor;
         }
@@ -931,7 +928,7 @@ bool S2EExecutor::finalizeTranslationBlockExec(S2EExecutionState *state) {
         return false;
 
     state->m_needFinalizeTBExec = false;
-    state->m_forkAborted = false;
+    state->m_inherited.m_forkAborted = false;
 
     if (state->interpreters().empty()) {
         // The fork happened outside of a block, e.g., in an onTimer handler. There is
@@ -994,8 +991,8 @@ void S2EExecutor::updateClockScaling() {
 
 void S2EExecutor::updateConcreteFastPath(S2EExecutionState *state) {
     bool allConcrete = state->regs()->allConcrete();
-    g_s2e_fast_concrete_invocation = (allConcrete) && (state->m_toRunSymbolically.size() == 0) &&
-                                     (state->m_startSymbexAtPC == (uint64_t) -1) &&
+    g_s2e_fast_concrete_invocation = (allConcrete) && (state->m_inherited.m_toRunSymbolically.size() == 0) &&
+                                     (state->m_inherited.m_startSymbexAtPC == (uint64_t) -1) &&
 
                                      // Check that we are not currently running in KLEE
                                      //(CPU register access from concrete code depend on g_s2e_fast_concrete_invocation)
@@ -1003,7 +1000,7 @@ void S2EExecutor::updateConcreteFastPath(S2EExecutionState *state) {
 
                                      (m_executeAlwaysKlee == false) && (state->isRunningConcrete());
 
-    g_s2e_running_exception_emulation_code = (char *) &state->m_runningExceptionEmulationCode;
+    g_s2e_running_exception_emulation_code = (char *) &state->m_inherited.m_runningExceptionEmulationCode;
 
     if (g_s2e_fast_concrete_invocation) {
         env_cpu(env)->generate_llvm = 0;
@@ -1020,7 +1017,7 @@ uintptr_t S2EExecutor::executeTranslationBlockKlee(S2EExecutionState *state, Tra
         abort();
     }
 
-    state->m_lastS2ETb = S2ETranslationBlockPtr(static_cast<S2ETranslationBlock *>(tb->se_tb));
+    state->m_inherited.m_lastS2ETb = S2ETranslationBlockPtr(static_cast<S2ETranslationBlock *>(tb->se_tb));
 
     /* Prepare function execution */
     std::vector<klee::ref<Expr>> args;
@@ -1030,7 +1027,7 @@ uintptr_t S2EExecutor::executeTranslationBlockKlee(S2EExecutionState *state, Tra
 
     runStack(state);
 
-    state->m_lastS2ETb = nullptr;
+    state->m_inherited.m_lastS2ETb = nullptr;
 
     // XXX: TBs may be reused, persisted, etc.
     // The returned value stored has no meaning (could refer to
@@ -1088,27 +1085,27 @@ uintptr_t S2EExecutor::executeTranslationBlock(S2EExecutionState *state, Transla
 
     bool executeKlee = m_executeAlwaysKlee;
 
-    if (state->m_startSymbexAtPC != (uint64_t) -1) {
-        executeKlee |= (state->regs()->getPc() == state->m_startSymbexAtPC);
+    if (state->m_inherited.m_startSymbexAtPC != (uint64_t) -1) {
+        executeKlee |= (state->regs()->getPc() == state->m_inherited.m_startSymbexAtPC);
 
         if (executeKlee && !tb->llvm_function) {
             env_cpu(env)->generate_llvm = 1;
             return SE_TB_EXEC_DECLINED;
         }
 
-        state->m_startSymbexAtPC = (uint64_t) -1;
+        state->m_inherited.m_startSymbexAtPC = (uint64_t) -1;
     }
 
     // XXX: hack to run code symbolically that may be delayed because of interrupts.
     // Size check is important to avoid expensive calls to getPc/getPid in the common case
-    if (state->m_toRunSymbolically.size() > 0) {
+    if (state->m_inherited.m_toRunSymbolically.size() > 0) {
         auto pair = std::make_pair(state->regs()->getPc(), state->regs()->getPageDir());
-        if (state->m_toRunSymbolically.find(pair) != state->m_toRunSymbolically.end()) {
+        if (state->m_inherited.m_toRunSymbolically.find(pair) != state->m_inherited.m_toRunSymbolically.end()) {
             if (!tb->llvm_function) {
                 env_cpu(env)->generate_llvm = 1;
                 return SE_TB_EXEC_DECLINED;
             }
-            state->m_toRunSymbolically.erase(pair);
+            state->m_inherited.m_toRunSymbolically.erase(pair);
         }
     }
 
@@ -1147,7 +1144,7 @@ uintptr_t S2EExecutor::executeTranslationBlock(S2EExecutionState *state, Transla
 void S2EExecutor::cleanupTranslationBlock(S2EExecutionState *state) {
     assert(state->m_active);
 
-    if (state->m_forkAborted) {
+    if (state->m_inherited.m_forkAborted) {
         return;
     }
 
@@ -1201,7 +1198,7 @@ void S2EExecutor::notifyFork(ExecutionState &originalState, const klee::ref<Expr
     } catch (CpuExitException e) {
         if (!state->interpreters().empty()) {
             state->m_needFinalizeTBExec = true;
-            state->m_forkAborted = true;
+            state->m_inherited.m_forkAborted = true;
         }
         throw e;
     }
@@ -1311,13 +1308,10 @@ Executor::StatePair S2EExecutor::conditionalFork(S2EExecutionState &current, con
     }
 
     // Branch
-    auto branchedState = current.clone();
+    auto branchedState = current.clone(concolics);
     newState = branchedState;
 
     *klee::stats::forks += 1;
-
-    // Update concrete values for the branched state
-    branchedState->symbolic().setConcolics(concolics);
 
     // Add constraint to both states
     if (conditionIsTrue) {
@@ -1354,11 +1348,9 @@ Executor::StatePair S2EExecutor::unconditionalFork(S2EExecutionState &current, E
         return StatePair(&current, nullptr);
     }
 
-    auto clonedState = current.clone();
-    newState = clonedState;
-
     // Deep copy concolics().
-    clonedState->symbolic().setConcolics(Assignment::create(current.symbolic().concolics()));
+    auto clonedState = current.clone(Assignment::create(current.symbolic().concolics()));
+    newState = clonedState;
 
     return StatePair(&current, clonedState);
 }
@@ -1377,7 +1369,7 @@ S2EExecutor::StatePair S2EExecutor::doFork(S2EExecutionState &current, const kle
     //    as the fork will not branch.
     bool forkOk = true;
     if (!condition || !dyn_cast<klee::ConstantExpr>(condition)) {
-        if (currentState->m_forkDisabled) {
+        if (currentState->m_inherited.m_forkDisabled) {
             g_s2e->getDebugStream(currentState) << "fork disabled at " << hexval(currentState->regs()->getPc()) << "\n";
         }
 
@@ -1387,9 +1379,9 @@ S2EExecutor::StatePair S2EExecutor::doFork(S2EExecutionState &current, const kle
         }
     }
 
-    bool oldForkStatus = currentState->m_forkDisabled;
-    if (!forkOk && !currentState->m_forkDisabled) {
-        currentState->m_forkDisabled = true;
+    bool oldForkStatus = currentState->m_inherited.m_forkDisabled;
+    if (!forkOk && !currentState->m_inherited.m_forkDisabled) {
+        currentState->m_inherited.m_forkDisabled = true;
     }
 
     if (condition) {
@@ -1398,7 +1390,7 @@ S2EExecutor::StatePair S2EExecutor::doFork(S2EExecutionState &current, const kle
         res = unconditionalFork(current, newState);
     }
 
-    currentState->m_forkDisabled = oldForkStatus;
+    currentState->m_inherited.m_forkDisabled = oldForkStatus;
 
     if (!(res.first && res.second)) {
         return res;
@@ -1426,12 +1418,6 @@ S2EExecutor::StatePair S2EExecutor::doFork(S2EExecutionState &current, const kle
                 out << " with condition " << newConditions[i];
             }
             out << '\n';
-        }
-
-        // Handled in ::branch
-        if (newStates[i] != currentState) {
-            newStates[i]->m_needFinalizeTBExec = true;
-            newStates[i]->m_active = false;
         }
     }
 

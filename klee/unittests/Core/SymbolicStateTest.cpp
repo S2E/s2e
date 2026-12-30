@@ -43,8 +43,8 @@ public:
     TestOwner() : m_symbolic(*this, *this) {
     }
 
-    TestOwner(const TestOwner &o) : m_symbolic(o.m_symbolic, *this, *this) {
-        m_symbolic.setConcolics(Assignment::create(o.m_symbolic.concolics()));
+    TestOwner(const TestOwner &o)
+        : m_symbolic(o.m_symbolic, Assignment::create(o.m_symbolic.concolics()), *this, *this) {
     }
 
     void addressSpaceChange(const ObjectKey &key, const ObjectStateConstPtr &oldState,

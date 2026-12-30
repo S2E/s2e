@@ -79,10 +79,10 @@ protected:
     klee::ObjectStatePtr m_concreteRegs;
     klee::ObjectStatePtr m_cpuExecState;
 
-    const bool *m_active;
-    const bool *m_runningConcrete;
-    klee::IAddressSpaceListener *m_listener;
-    klee::IConcretizer *m_concretizer;
+    const bool &m_active;
+    const bool &m_runningConcrete;
+    klee::IAddressSpaceListener &m_listener;
+    klee::IConcretizer &m_concretizer;
 
 private:
     /// Read CPU general purpose register
@@ -111,16 +111,29 @@ public:
     // The APIs below are for use by the engine only
     ////////////////////////////////////////////////////////////
 
-    S2EExecutionStateRegisters(const bool *active, const bool *running_concrete, klee::IAddressSpaceListener *listener,
-                               klee::IConcretizer *concretizer)
-        : m_active(active), m_runningConcrete(running_concrete), m_listener(listener), m_concretizer(concretizer) {};
+    S2EExecutionStateRegisters(const bool &active, const bool &runningConcrete, klee::IAddressSpaceListener &listener,
+                               klee::IConcretizer &concretizer)
+        : m_active(active), m_runningConcrete(runningConcrete), m_listener(listener), m_concretizer(concretizer) {
+    }
+
+    /// The copy would refer to the flags of the original.
+    S2EExecutionStateRegisters(const S2EExecutionStateRegisters &) = delete;
+
+    /// Copies the registers for a new state, whose parts are the other arguments. The
+    /// copy shares the register objects with the original until acquireObjects() runs.
+    S2EExecutionStateRegisters(const S2EExecutionStateRegisters &o, const bool &active, const bool &runningConcrete,
+                               klee::IAddressSpaceListener &listener, klee::IConcretizer &concretizer)
+        : m_symbolicRegs(o.m_symbolicRegs), m_concreteRegs(o.m_concreteRegs), m_cpuExecState(o.m_cpuExecState),
+          m_active(active), m_runningConcrete(runningConcrete), m_listener(listener), m_concretizer(concretizer) {
+    }
 
     void initialize(klee::AddressSpace &addressSpace, const klee::ObjectStatePtr &symbolicRegs,
                     const klee::ObjectStatePtr &concreteRegs, const klee::ObjectStatePtr &cpuExecState,
                     const klee::ObjectStatePtr &cpuCaches);
 
-    void update(klee::AddressSpace &addressSpace, const bool *active, const bool *running_concrete,
-                klee::IAddressSpaceListener *listener, klee::IConcretizer *concretizer);
+    /// Gets writable register objects from the address space of the state. Both states
+    /// must do this after a fork, see S2EExecutionState::acquireObjects().
+    void acquireObjects(klee::AddressSpace &addressSpace);
 
     void copySymbRegs(bool toNative);
 

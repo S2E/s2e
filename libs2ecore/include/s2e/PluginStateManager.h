@@ -29,6 +29,7 @@
 #include <vector>
 
 #include <s2e/Plugin.h>
+#include "InitialStateTag.h"
 
 namespace s2e {
 
@@ -57,7 +58,9 @@ private:
     }
 
 public:
-    PluginStateManager() = default;
+    explicit PluginStateManager(InitialStateTag) {
+    }
+
     PluginStateManager(const PluginStateManager &other) {
         m_states.reserve(other.m_states.size());
         for (const auto &state : other.m_states) {

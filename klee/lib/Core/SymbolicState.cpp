@@ -55,10 +55,10 @@ SymbolicState::SymbolicState(IAddressSpaceListener &addressSpaceListener, IConcr
     : m_addressSpace(&addressSpaceListener), m_concolics(Assignment::create(true)), m_listener(listener) {
 }
 
-SymbolicState::SymbolicState(const SymbolicState &o, IAddressSpaceListener &addressSpaceListener,
-                             IConcretizationListener &listener)
+SymbolicState::SymbolicState(const SymbolicState &o, const AssignmentPtr &concolics,
+                             IAddressSpaceListener &addressSpaceListener, IConcretizationListener &listener)
     : m_solver(o.m_solver), m_constraints(o.m_constraints), m_addressSpace(o.m_addressSpace), m_arrays(o.m_arrays),
-      m_concolics(Assignment::create(true)), m_listener(listener) {
+      m_concolics(concolics), m_listener(listener) {
     m_addressSpace.setListener(&addressSpaceListener);
 }
 
