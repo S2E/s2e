@@ -224,9 +224,9 @@ void S2EExecutor::flushTb() {
 S2EExecutor::~S2EExecutor() {
 }
 
-S2EExecutionState *S2EExecutor::createInitialState() {
+S2EExecutionStatePtr S2EExecutor::createInitialState() {
     /* Create initial execution state */
-    S2EExecutionState *state = new S2EExecutionState(m_llvmInterpreter);
+    S2EExecutionStatePtr state = new S2EExecutionState(m_llvmInterpreter);
 
     auto factory = klee::DefaultSolverFactory::create(g_s2e->getOutputDirectory());
     auto endSolver = factory->createEndSolver();
@@ -239,7 +239,7 @@ S2EExecutionState *S2EExecutor::createInitialState() {
 
     m_llvmInterpreter.registerExternalObjects(*state);
 
-    m_s2e->getInfoStream(state) << "Created initial state" << '\n';
+    m_s2e->getInfoStream(state.get()) << "Created initial state" << '\n';
 
     g_s2e_running_exception_emulation_code = (char *) &state->m_inherited.m_runningExceptionEmulationCode;
 

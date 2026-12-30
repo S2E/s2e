@@ -107,7 +107,7 @@ public:
     void flushTb();
 
     /** Create initial execution state */
-    S2EExecutionState *createInitialState();
+    S2EExecutionStatePtr createInitialState();
 
     void initializeExecution(S2EExecutionState *initialState, bool executeAlwaysKlee);
 
