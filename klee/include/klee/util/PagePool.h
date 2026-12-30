@@ -103,8 +103,6 @@ class PagePool : public RefCount {
     std::unordered_map<uintptr_t, PagesPtr> m_freePages;
     PagesPtr m_cachedPages;
 
-    static PagePoolPtr s_pool;
-
     PagePool() {
     }
 
@@ -119,9 +117,9 @@ public:
 
     void free(uint8_t *_ptr);
 
-    static PagePoolPtr get() {
-        return s_pool;
-    }
+    /// Returns the pool that ConcreteBuffer uses. It is never destroyed, because global
+    /// objects can free their pages while the process exits.
+    static PagePool *get();
 
     inline int getPoolCount() const {
         return m_map.size();
