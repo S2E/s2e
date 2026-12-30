@@ -20,6 +20,7 @@
 /// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 /// SOFTWARE.
 
+#include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
@@ -34,6 +35,8 @@
 #include <unistd.h>
 
 #include <libpov.h>
+
+#include "gdb_client.h"
 
 // TODO: randomize these values.
 static type_request s_pov_req;
@@ -233,6 +236,52 @@ static int intercept_segfault_in_cb(int pid) {
     return 0;
 }
 
+/// @brief Checks whether ptrace is available.
+/// QEMU's user mode emulation does not have it, e.g., when running in an x86 container on an ARM host.
+static int has_ptrace() {
+    pid_t pid = fork();
+    if (pid == 0) {
+        _exit(ptrace(PTRACE_TRACEME, 0, NULL, NULL) == -1 && errno == ENOSYS);
+    }
+
+    int status;
+    if (pid < 0 || waitpid(pid, &status, 0) < 0) {
+        return 1;
+    }
+
+    return !WIFEXITED(status) || WEXITSTATUS(status) == 0;
+}
+
+/// Does the same as intercept_segfault_in_cb, but using the gdb server of QEMU's user mode emulation.
+static int intercept_segfault_in_emulated_cb(int pid, const char *gdb_socket) {
+    uint32_t regs[GDB_REG_COUNT];
+
+    int fd = gdb_connect(gdb_socket);
+    int ret = fd < 0 ? -1 : gdb_run_until_segfault(fd, regs);
+    if (ret > 0) {
+        s_has_segfault = 1;
+        s_segfault_regs.eax = regs[GDB_EAX];
+        s_segfault_regs.ecx = regs[GDB_ECX];
+        s_segfault_regs.edx = regs[GDB_EDX];
+        s_segfault_regs.ebx = regs[GDB_EBX];
+        s_segfault_regs.esp = regs[GDB_ESP];
+        s_segfault_regs.ebp = regs[GDB_EBP];
+        s_segfault_regs.esi = regs[GDB_ESI];
+        s_segfault_regs.edi = regs[GDB_EDI];
+        s_segfault_regs.eip = regs[GDB_EIP];
+        print_registers(&s_segfault_regs);
+    }
+
+    if (fd >= 0) {
+        close(fd);
+    }
+
+    // The program is still stopped if it crashed
+    kill(pid, SIGKILL);
+    waitpid(pid, NULL, 0);
+    return ret < 0 ? -1 : 0;
+}
+
 int main(int argc, char **argv) {
     if (argc < 3) {
         fprintf(stderr, "Usage: %s --pov=/path/to/pov/binary -- /path/to/cgcload /path/to/challenge/binary\n", argv[0]);
@@ -266,6 +315,10 @@ int main(int argc, char **argv) {
         fprintf(stderr, "%s does not exist\n", cgcload_args[0]);
         exit(EXIT_FAILURE);
     }
+
+    int use_ptrace = has_ptrace();
+    char gdb_socket[64];
+    snprintf(gdb_socket, sizeof(gdb_socket), "/tmp/povtest-%d.sock", getpid());
 
     int pipe1[2];
     int pipe2[2];
@@ -312,7 +365,9 @@ int main(int argc, char **argv) {
 
     if (cgcload_pid == 0) {
         // Allow parent to trace this process
-        if (ptrace(PTRACE_TRACEME, 0, NULL, NULL) == -1) {
+        if (!use_ptrace) {
+            setenv("QEMU_GDB", gdb_socket, 1);
+        } else if (ptrace(PTRACE_TRACEME, 0, NULL, NULL) == -1) {
             fprintf(stderr, "Could not init ptrace inside cgcload\n");
             exit(EXIT_FAILURE);
         }
@@ -327,7 +382,10 @@ int main(int argc, char **argv) {
         exit(EXIT_FAILURE);
     }
 
-    if (intercept_segfault_in_cb(cgcload_pid) < 0) {
+    int ret =
+        use_ptrace ? intercept_segfault_in_cb(cgcload_pid) : intercept_segfault_in_emulated_cb(cgcload_pid, gdb_socket);
+    unlink(gdb_socket);
+    if (ret < 0) {
         fprintf(stderr, "Failed to intercept segfault in CB\n");
         exit(EXIT_FAILURE);
     }
