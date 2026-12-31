@@ -8,15 +8,16 @@ to run them manually.
 
 .. note::
 
-    S2E builds and runs on Ubuntu 22.04 LTS and Debian 11/12 (64-bit).
-    Earlier versions may still work, but we do not support them anymore.
+    S2E builds and runs on Ubuntu 24.04, 26.04 and Debian 12/13 (64-bit), and on macOS 27 with Apple silicon.
+    Earlier versions may still work, but we do not support them.
 
 
 Building in a container
 =======================
 
 You can create a self-contained container image that lets you analyze any supported binary. S2E builds and runs its
-container images with rootless Podman.
+container images with rootless Podman. This section applies to Linux hosts only. On macOS, build S2E with ``s2e-env`` or
+manually as described below.
 
 Host requirements
 -----------------
@@ -95,6 +96,10 @@ very quickly, we will give you some pointers that should be always up-to-date:
 - The packages for the build toolchain and S2E dependencies can be found in the S2E
   `Dockerfile <https://github.com/S2E/s2e/blob/master/Dockerfile>`__.
 
+- On macOS, ``s2e init`` installs the Homebrew packages listed under ``macos_dependencies`` in the ``s2e-env``
+  `configuration file <https://github.com/S2E/s2e-env/blob/master/s2e_env/dat/config.yaml>`__. Install
+  `Podman <https://podman.io/docs/installation>`__ separately.
+
 - The packages required to build the guest images can be found
   `here <https://github.com/S2E/guest-images/blob/master/README.md>`__.
 
@@ -117,7 +122,7 @@ In order to contribute to S2E (e.g., submit new features or report bugs), please
 Building
 --------
 
-The S2E Makefile can be run as follows:
+The S2E Makefile can be run as follows, on both Linux and macOS:
 
 .. code-block:: console
 
@@ -131,6 +136,11 @@ By default, the ``make`` command compiles and installs S2E in release mode to ``
 location, set the ``S2E_PREFIX`` environment variable when running ``make``.
 
 To compile S2E in debug mode, use ``make install-debug``.
+
+This does not build the guest tools, which run inside the guest. ``s2e build`` builds them in a container.
+`Dockerfile.tools <https://github.com/S2E/s2e/blob/master/Dockerfile.tools>`__ shows how to do this manually. On macOS,
+use ``podman --connection s2e`` to select the Podman machine that ``s2e init`` creates, and add
+``--platform linux/amd64`` after ``build`` and ``run``.
 
 Note that the Makefile automatically uses the maximum number of available processors in order to speed up compilation.
 
@@ -150,8 +160,7 @@ documentation can be built as follows:
 
 .. code-block:: console
 
-    $ sudo apt-get install linkchecker
-    $ pip install sphinx_rtd_theme
+    $ pip install sphinx_rtd_theme linkchecker
     $ cd $S2EDIR/s2e/docs/sphinx
     $ ./build.sh
 

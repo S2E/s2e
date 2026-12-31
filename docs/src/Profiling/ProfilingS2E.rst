@@ -2,7 +2,7 @@
 Profiling S2E
 =============
 
-This page explains how to profile memory and CPU performance.
+This page explains how to profile memory and CPU performance. The tools that it uses require a Linux host.
 
 
 Profiling memory usage

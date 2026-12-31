@@ -40,8 +40,24 @@ Valgrind
 Valgrind works for small-sized VMs only (typically 1-8MB of guest RAM and very little code). It is mostly useful when
 debugging the internals of the execution engine, which does not require a lot of environment to run.
 
-Debugging with gdb
-------------------
+Debugging with s2e-env
+----------------------
+
+If you use `s2e-env <s2e-env.rst>`__, build S2E in debug mode, then pass ``debug`` to the launch script of your project:
+
+.. code-block:: console
+
+    s2e build --debug
+    cd $S2EDIR/projects/my_project
+    ./launch-s2e.sh debug
+
+This starts GDB on Linux and LLDB on macOS, with the environment variables that S2E needs. Type ``run`` to start S2E.
+You can set breakpoints in ``libs2e.so`` before that. The debugger resolves them when it loads the library.
+
+Debugging with gdb manually
+---------------------------
+
+This section applies to Linux. On macOS, use the launch script as described above.
 
 S2E should be compiled with both symbol and debug information in order to use it with gdb:
 
@@ -99,7 +115,7 @@ s2e_print_expr(void \*expr)
 s2e_print_value(void \*value)
     Print an ``llvm::Value``.
 
-To invoke these functions use GDB's ``call`` command. For example::
+To invoke these functions use the ``call`` command of GDB or LLDB. For example::
 
     call s2e_print_expr(&param)
 

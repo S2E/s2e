@@ -13,8 +13,11 @@ You will find in the documentation various tutorials that go deeper into various
 
 .. note::
 
-    S2E builds and runs on Ubuntu 24.04, 26.04 and Debian 12/13 (64-bit).
-    Earlier versions may still work, but we do not support them anymore.
+    S2E builds and runs on Ubuntu 24.04, 26.04 and Debian 12/13 (64-bit), and on macOS 27 with Apple silicon.
+    Earlier versions may still work, but we do not support them.
+
+    The steps below are the same on Linux and macOS, except where noted. On macOS, S2E analyzes the same Linux, Windows
+    and Decree programs as on Linux. It cannot analyze macOS programs, and it cannot build guest images yet.
 
 
 .. contents::
@@ -22,11 +25,29 @@ You will find in the documentation various tutorials that go deeper into various
 Installing s2e-env
 ==================
 
-``s2e-env`` can be obtained and built from GitHub using the following commands:
+First, install the required packages. On Linux, run:
 
 .. code-block:: console
 
     sudo apt-get install git gcc python3 python3-dev python3-venv
+
+On macOS, install `Homebrew <https://brew.sh>`__, which also installs the Xcode command line tools, then run:
+
+.. code-block:: console
+
+    brew install python@3.13
+
+Then install Podman 6 or later in one of the following ways:
+
+* Use the `installer <https://podman.io/docs/installation>`__ that the Podman project recommends. It requires
+  administrator rights.
+* Run ``brew install podman``. This package is maintained by the Homebrew community.
+
+``s2e-env`` can then be obtained and built from GitHub using the following commands. On macOS, use ``python3.13``
+instead of ``python3`` to create the virtual environment, because the Python version that comes with the Xcode command
+line tools is too old.
+
+.. code-block:: console
 
     git clone https://github.com/s2e/s2e-env.git
     cd s2e-env
@@ -63,9 +84,20 @@ To create a new S2E environment in ``/home/user/s2e``, run:
 
     s2e init /home/user/s2e
 
-This will fetch the required source code, install S2E's dependencies (via apt) and create the directory structure
-described `here <https://github.com/s2e/s2e-env/blob/master/README.md>`__. If you want to skip the dependency
-installation step (e.g. if you have already installed the dependencies) use the ``--skip-dependencies`` flag.
+This will fetch the required source code, install S2E's dependencies (via apt on Linux and Homebrew on macOS) and create
+the directory structure described `here <https://github.com/s2e/s2e-env/blob/master/README.md>`__. If you want to skip
+the dependency installation step (e.g. if you have already installed the dependencies) use the ``--skip-dependencies``
+flag.
+
+S2E builds its guest tools in a rootless Podman container:
+
+* On Linux, ``s2e init`` installs Podman. Log out and log in again after it completes. Rootless Podman needs the user
+  session bus, which starts with the next login.
+* On macOS, Podman runs containers in a virtual machine. ``s2e init`` creates and starts a machine named ``s2e``, which
+  is separate from your other Podman machines and does not replace your default one. It does not start automatically
+  after a reboot. ``s2e build`` and ``s2e testsuite generate`` start it when they need it. To start it yourself, run
+  ``podman machine start --update-connection=false s2e``. Podman can run only one machine at a time, so stop any other
+  machine first with ``podman machine stop <name>``. S2E does not stop it for you.
 
 ``s2e_activate``
 ~~~~~~~~~~~~~~~~
@@ -123,6 +155,11 @@ You will need a virtual machine image to run your analysis target in. To see wha
 
     s2e image_build
 
+.. note::
+
+    ``s2e image_build`` cannot build images on macOS yet, because it requires KVM and libguestfs. See `Using images
+    built on another machine`_ below.
+
 This will list an image template name and a description of that image. For example, to build a Linux Debian 12.5 i386
 image run:
 
@@ -178,6 +215,30 @@ Where ``/path/to/isos`` is a directory containing ``en_windows_7_enterprise_with
 The ISOs listed in ``images.json`` are available from `MSDN <https://msdn.microsoft.com/>`__. ``s2e image_build
 --iso-dir /path/to/isos windows`` can be used to build all Windows images.
 
+Using images built on another machine
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+You can copy images from one environment to another, e.g., from a Linux machine to a Mac. Build them with the same
+version of S2E as the one that will run them. On the Linux machine, build the image and create an archive:
+
+.. code-block:: console
+
+    s2e image_build --archive debian-12.5-i386
+
+This creates ``debian-12.5-i386.tar.xz`` in the ``images`` directory of the environment. Copy this file to the
+``images`` directory of the other environment, then extract it there:
+
+.. code-block:: console
+
+    cd $S2EDIR/images
+    tar xf debian-12.5-i386.tar.xz
+
+.. note::
+
+    By default, the macOS file system does not distinguish between uppercase and lowercase file names. The ``guestfs``
+    directory of Linux images contains a few files whose names differ only in case, such as manual pages. ``tar`` may
+    print errors for them and keeps only one file of each group. This does not affect the disk image.
+
 Creating a new analysis project
 -------------------------------
 
@@ -206,6 +267,28 @@ autodetect an appropriate guest image.
     the wrong one.
 
 
+Building target programs on macOS
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The compilers of macOS create macOS programs, which S2E cannot analyze. To compile a Linux program, use the
+``s2e-build-env-tools`` container image, which ``s2e build`` creates. It contains GCC for 32-bit and 64-bit Linux
+programs and MinGW for Windows programs. For example, run the following command in the directory that contains
+``program.c``:
+
+.. code-block:: console
+
+    podman --connection s2e run --platform linux/amd64 --rm \
+        -v "$S2EDIR:$S2EDIR" -v "$PWD:$PWD" -w "$PWD" s2e-build-env-tools \
+        gcc -m32 -I"$S2EDIR/source/s2e/guest/common/include" -o program program.c
+
+The ``--connection s2e`` option selects the Podman machine of S2E. The container runs Ubuntu 22.04, so use an Ubuntu
+guest image for dynamically linked programs that you build in it. In the tutorials, run the ``gcc`` commands in this
+container. You can also use the programs in the ``guestfs`` directory of an image as targets, but not the ones in
+``/bin``.
+
+Project files
+~~~~~~~~~~~~~
+
 ``new_project`` inspects the target binary in order to create the appropriate configuration files and launch scripts:
 
 bootstrap.sh
@@ -229,7 +312,7 @@ guest-tools32 guest-tools64
 launch-s2e.sh
     This is the script that you will run most frequently. It starts S2E and runs the analysis as configured in the
     following files. This script contains various variables that you may edit depending on how you want to run S2E
-    (multi-core mode, gdb, etc.).
+    (multi-core mode, debugger, etc.). It works on both Linux and macOS.
 
 library.lua
     Contains convenience functions for the s2e-config.lua file.

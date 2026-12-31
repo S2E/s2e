@@ -18,6 +18,8 @@ analysis projects and run them), you are ready to build and run the testsuite:
 
     s2e testsuite generate
 
+On macOS, this command compiles the test programs in the container image that ``s2e build`` creates.
+
 This creates test projects named ``testsuite_*`` in the ``projects`` folder. One test may have several different
 projects, each project running the test in a particular configuration. For example, a test that checks that a Windows
 32-bit binary runs properly may want to do so on say three different versions of Windows, resulting in three separate
@@ -62,6 +64,8 @@ There are two ways to run the testsuite: using ``s2e testsuite run`` or invoking
 
    This command automatically starts the optimal number of parallel tests depending on how many
    CPU cores and memory the machine has.
+
+   Use the ``--instance-count`` option to run fewer tests in parallel, e.g., if tests time out.
 
    You may also specify one or more test project names, in which case the command will
    run only those tests.
