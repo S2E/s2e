@@ -255,11 +255,11 @@ autodetect an appropriate guest image.
 
 .. warning::
 
-    If your host runs Ubuntu 22.04, dynamically linked binaries that you build on your host will not run
-    on Debian images that currently ship with S2E. The libc that ships with Ubuntu 22.04 is incompatible
-    with previous versions of the distribution. You have the following options:
+    Dynamically linked binaries that you build on your host may not run in a guest whose libc is older than the one
+    of the host. For example, Ubuntu 24.04 has a more recent libc than Debian 12. You have the following options:
 
-    1. Use the Ubuntu 22.04 guest image. Only a 64-bit image is available as Ubuntu no longer provides 32-bit images.
+    1. Use a guest image that has the same OS version as your host, if there is one, e.g., ``ubuntu-24.04-x86_64``.
+       Only 64-bit Ubuntu images are available, as Ubuntu no longer provides 32-bit images.
     2. Build your binaries in a container that matches the guest.
     3. Link your binaries statically. You will not be able to use `s2e.so <Tutorials/BasicLinuxSymbex/s2e.so.rst>`__.
 

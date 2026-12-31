@@ -131,7 +131,7 @@ file and modify the ``ModuleExecutionDetector`` plugin configuration as follows:
         mod_1 = {
             # Do not forget to adapt the library name to your system.
             # You can check which library your binary uses using ldd.
-            moduleName = "libc-2.24.so",
+            moduleName = "libc.so.6",
         }
     }
 
@@ -147,7 +147,7 @@ The command should display errors about source code not found:
 .. code-block:: console
 
     Processing file csu/../sysdeps/x86/libc-start.c
-    genhtml: ERROR: cannot read /build/glibc-6LCJ6H/glibc-2.24/csu/../sysdeps/x86/libc-start.c
+    genhtml: ERROR: cannot read /build/glibc-6LCJ6H/glibc-2.36/csu/../sysdeps/x86/libc-start.c
     ERROR: [lcov]
 
 In order to fix this, download the source packages as follows. Make sure first that you have built the guest VM images
@@ -158,7 +158,7 @@ yourself and did not use the pre-built ones, otherwise the container image ``lin
     podman run --rm -ti -v "$HOME":"$HOME" linux-build-i386
     # In the container's Bash prompt
     cd /home/user/s2e/env/projects/cat
-    echo "deb-src http://deb.debian.org/debian/ stretch main" >> /etc/apt/sources.list
+    echo "deb-src http://deb.debian.org/debian/ bookworm main" >> /etc/apt/sources.list
     apt-get update
     apt-get install dpkg-dev
 
@@ -166,7 +166,7 @@ yourself and did not use the pre-built ones, otherwise the container image ``lin
     apt-get source libc6:i386
     exit
 
-After you have run the commands above, you should have the ``glibc-2.24`` folder in your project directory.
+After you have run the commands above, you should have the ``glibc-2.36`` folder in your project directory.
 Simply re-run the code coverage command above. You should now get the following report:
 
 .. image:: lcov-libc-sp1.png
