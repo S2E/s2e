@@ -35,6 +35,7 @@ namespace plugins {
 class LuaS2EExecutionState {
 private:
     S2EExecutionState *m_state;
+    bool m_isRunningTb;
     LuaS2EExecutionStateMemory m_memory;
     LuaS2EExecutionStateRegisters m_registers;
 
@@ -43,10 +44,14 @@ public:
     static Lunar<LuaS2EExecutionState>::RegType methods[];
 
     LuaS2EExecutionState(lua_State *L)
-        : m_state(nullptr), m_memory((S2EExecutionState *) nullptr), m_registers((S2EExecutionState *) nullptr) {
+        : m_state(nullptr), m_isRunningTb(false), m_memory((S2EExecutionState *) nullptr),
+          m_registers((S2EExecutionState *) nullptr) {
     }
 
-    LuaS2EExecutionState(S2EExecutionState *state) : m_state(state), m_memory(state), m_registers(state) {
+    /// @param state the state that the script can access
+    /// @param isRunningTb whether the state may be in the middle of a translation block
+    LuaS2EExecutionState(S2EExecutionState *state, bool isRunningTb = true)
+        : m_state(state), m_isRunningTb(isRunningTb), m_memory(state), m_registers(state) {
     }
 
     S2EExecutionState *getState() const {
@@ -59,6 +64,7 @@ public:
     int createSymbolicValue(lua_State *L);
     int kill(lua_State *L);
     int yield(lua_State *L);
+    int fork(lua_State *L);
     int setPluginProperty(lua_State *L);
     int getPluginProperty(lua_State *L);
     int debug(lua_State *L);

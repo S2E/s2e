@@ -194,6 +194,37 @@ likewise for the ``failure`` instrumentation).
 
 
 
+Handling core events
+====================
+
+The ``LuaCoreEvents`` plugin calls Lua functions when the following engine events happen:
+
+- ``onStateFork(state)``: the given state forked.
+- ``onStateForkDecide(state, instrumentation_state)``: the given state is about to fork. The function returns ``true``
+  to allow the fork and ``false`` to prevent it.
+- ``onStateKill(state, instrumentation_state)``: the given state is about to be terminated.
+- ``onTimer(state, instrumentation_state)``: called about once per second with the current state. The guest can be
+  anywhere at that time, e.g., in the kernel or in another process.
+
+For example, the following configuration forks the current state once:
+
+.. code-block:: lua
+
+    add_plugin("LuaCoreEvents")
+
+    pluginsConfig.LuaCoreEvents = {
+        onTimer = "on_timer",
+    }
+
+    forked = false
+
+    function on_timer(state, instrumentation_state)
+        if not forked then
+            forked = state:fork()
+        end
+    end
+
+
 API Reference
 =============
 
@@ -223,6 +254,12 @@ An execution state object is a wrapper around the ``S2EExecutionState`` class. I
 **yield()**
     Stops running the current state so that S2E can run another one. S2E resumes the state later. The Lua function
     does not continue after this call.
+
+**fork()**
+    Forks the current state without adding constraints. The Lua function continues in the current state only. The new
+    state continues to run the guest code when S2E schedules it. Returns ``true`` if there is a new state, and
+    ``false`` if forking is disabled, if a plugin prevented the fork, or if the state runs in concrete mode.
+    The ``onTimer`` handler can fork in any mode.
 
 **getPluginProperty(plugin_name, property_name)**
     Retrieves a property from the given plugin and returns it as a string.
