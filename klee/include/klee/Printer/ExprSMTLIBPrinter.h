@@ -17,6 +17,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <unordered_set>
 
 namespace llvm {
 class raw_ostream;

@@ -34,6 +34,7 @@
 #include "klee/Memory/AddressSpace.h"
 #include "klee/Memory/IAddressSpaceListener.h"
 #include "klee/Solver/Solver.h"
+#include "klee/State/IConcretizationListener.h"
 #include "klee/State/IConcretizer.h"
 
 #include <set>
@@ -42,15 +43,6 @@
 #include <vector>
 
 namespace klee {
-
-/// Is told about each value that SymbolicState makes concrete.
-class IConcretizationListener {
-public:
-    virtual ~IConcretizationListener() = default;
-
-    /// SymbolicState is about to constrain the expression to the value.
-    virtual void onConcretize(const ref<Expr> &e, const ref<ConstantExpr> &value, const std::string &reason) = 0;
-};
 
 /// The constraints, the concolic values, the symbolic arrays and the address space of
 /// a path.

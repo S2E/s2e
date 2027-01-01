@@ -15,19 +15,9 @@
 
 #include "klee/Interpreter/IStateForker.h"
 
-#include <stdexcept>
-#include <string>
-
 namespace klee {
 
 class ExternalDispatcher;
-
-/// Thrown when an interpreter cannot continue the execution of a state.
-class InterpreterException : public std::runtime_error {
-public:
-    explicit InterpreterException(const std::string &msg) : std::runtime_error(msg) {
-    }
-};
 
 /// Runs one kind of code. An interpreter has no data about a path. Everything that a fork
 /// must copy is in the state, so one interpreter serves all states.

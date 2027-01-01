@@ -10,8 +10,11 @@
 #ifndef KLEE_SOLVER_INCOMPLETESOLVER_H
 #define KLEE_SOLVER_INCOMPLETESOLVER_H
 
-#include "klee/Solver/Solver.h"
-#include "klee/Solver/SolverImpl.h"
+#include "klee/Expr.h"
+#include "klee/Solver/Query.h"
+
+#include <memory>
+#include <vector>
 
 namespace klee {
 
@@ -80,29 +83,6 @@ public:
 
 using IncompleteSolverPtr = std::shared_ptr<IncompleteSolver>;
 
-/// StagedSolver - Adapter class for staging an incomplete solver with
-/// a complete secondary solver, to form an (optimized) complete
-/// solver.
-class StagedSolverImpl : public SolverImpl {
-private:
-    IncompleteSolverPtr primary;
-    SolverPtr secondary;
-
-    StagedSolverImpl(IncompleteSolverPtr _primary, SolverPtr _secondary);
-
-public:
-    ~StagedSolverImpl();
-
-    bool computeTruth(const Query &, bool &isValid);
-    bool computeValidity(const Query &, Validity &result);
-    bool computeValue(const Query &, ref<Expr> &result);
-    bool computeInitialValues(const Query &, const ArrayVec &objects, std::vector<std::vector<unsigned char>> &values,
-                              bool &hasSolution);
-
-    static SolverImplPtr create(IncompleteSolverPtr _primary, SolverPtr _secondary) {
-        return SolverImplPtr(new StagedSolverImpl(_primary, _secondary));
-    }
-};
 } // namespace klee
 
-#endif
+#endif // KLEE_SOLVER_INCOMPLETESOLVER_H

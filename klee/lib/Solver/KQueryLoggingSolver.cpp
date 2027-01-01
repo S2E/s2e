@@ -11,7 +11,7 @@
 
 #include "klee/Expr.h"
 #include "klee/Printer/ExprPPrinter.h"
-#include "klee/Solver/QueryLog.h"
+#include "klee/Solver/SolverBuilders.h"
 
 using namespace klee;
 

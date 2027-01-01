@@ -11,6 +11,7 @@
 #include <klee/Common.h>
 
 #include "klee/Constraints/ConstraintManager.h"
+#include "klee/Solver/StagedSolverImpl.h"
 
 using namespace klee;
 using namespace llvm;

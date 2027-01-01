@@ -14,10 +14,12 @@
 #include "klee/Solver/SolverImpl.h"
 
 #include "klee/ExprUtils/ExprUtil.h"
+#include "klee/Solver/SolverBuilders.h"
 
 #include <iostream>
 #include <map>
 #include <ostream>
+#include <unordered_set>
 #include <vector>
 
 using namespace klee;

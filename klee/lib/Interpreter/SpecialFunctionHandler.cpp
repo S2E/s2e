@@ -18,6 +18,7 @@
 #include "klee/Module/KInstruction.h"
 #include "klee/Module/KModule.h"
 
+#include "klee/Interpreter/InterpreterException.h"
 #include "klee/Interpreter/LLVMInterpreter.h"
 
 #include "llvm/ADT/Twine.h"

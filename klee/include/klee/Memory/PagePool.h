@@ -23,55 +23,16 @@
 #ifndef KLEE_MEMORY_PAGEPOOL_H
 #define KLEE_MEMORY_PAGEPOOL_H
 
-#include <atomic>
-#include <boost/intrusive_ptr.hpp>
-#include <map>
-#include <unordered_map>
-#include <unordered_set>
+#include "klee/ADT/RefCount.h"
+#include "klee/Memory/Pages.h"
 
-#include <klee/ADT/BitArray.h>
-#include <klee/ADT/RefCount.h>
+#include <boost/intrusive_ptr.hpp>
+
+#include <map>
+#include <stdint.h>
+#include <unordered_map>
 
 namespace klee {
-
-class Pages;
-typedef boost::intrusive_ptr<Pages> PagesPtr;
-
-class Pages : public RefCount {
-    static unsigned const PAGE_SIZE = 0x1000;
-    BitArrayPtr m_pageStatus;
-    uint8_t *m_buffer;
-    size_t m_size;
-
-private:
-    Pages(unsigned numPages);
-    ~Pages();
-
-public:
-    static PagesPtr create(unsigned numPages) {
-        return PagesPtr(new Pages(numPages));
-    }
-
-    inline uint8_t *getBuffer() const {
-        return m_buffer;
-    }
-
-    uint8_t *alloc();
-
-    void free(uint8_t *addr);
-
-    inline bool empty() const {
-        return m_pageStatus->isAllOnes();
-    }
-
-    inline bool full() const {
-        return m_pageStatus->isAllZeros();
-    }
-
-    inline unsigned getFreePagesCount() const {
-        return m_pageStatus->getSetBitCount();
-    }
-};
 
 struct PagePoolDesc {
     static const uint64_t POOL_PAGE_COUNT;
@@ -129,4 +90,4 @@ public:
 
 } // namespace klee
 
-#endif
+#endif // KLEE_MEMORY_PAGEPOOL_H

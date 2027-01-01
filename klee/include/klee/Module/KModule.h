@@ -12,7 +12,6 @@
 
 #include <klee/Expr.h>
 
-#include <llvm/ADT/DenseMap.h>
 #include <map>
 #include <memory>
 #include <set>
@@ -20,78 +19,24 @@
 #include <vector>
 
 #include "klee/Module/Cell.h"
+#include "klee/Module/KFunction.h"
 
 namespace llvm {
-class BasicBlock;
 class Constant;
 class ConstantExpr;
 class Function;
-class Instruction;
 class Module;
 class DataLayout;
 class GlobalValue;
+class Type;
 } // namespace llvm
 
 namespace klee {
-struct Cell;
-class Expr;
 struct KInstruction;
 struct KGEPInstruction;
 struct KInsertValueInstruction;
 struct KExtractValueInstruction;
 class KModule;
-template <class T> class ref;
-
-using KInstructions = std::vector<KInstruction *>;
-using KBasicBlockEntries = std::map<llvm::BasicBlock *, unsigned>;
-
-class KFunction {
-private:
-    llvm::Function *function;
-
-    unsigned numArgs, numRegisters;
-
-    KInstructions instructions;
-
-    KBasicBlockEntries basicBlockEntry;
-    llvm::DenseMap<const llvm::Instruction *, KInstruction *> instrMap;
-
-    KFunction(const KFunction &);
-    KFunction &operator=(const KFunction &);
-
-public:
-    explicit KFunction(llvm::Function *, KModule *);
-    ~KFunction();
-
-    unsigned getArgRegister(unsigned index) {
-        return index;
-    }
-
-    unsigned getNumRegisters() const {
-        return numRegisters;
-    }
-
-    KInstructions &getInstructions() {
-        return instructions;
-    }
-
-    KInstruction **getInstructionPtr(unsigned num) {
-        assert(num < instructions.size());
-        return &instructions[num];
-    }
-
-    llvm::Function *getFunction() const {
-        return function;
-    }
-
-    KInstruction *getInstruction(const llvm::Instruction *instr) const;
-
-    unsigned getBbEntry(llvm::BasicBlock *bb) const {
-        auto it = basicBlockEntry.find(bb);
-        assert(it != basicBlockEntry.end());
-        return (*it).second;
-    }
-};
 
 using GlobalAddresses = std::unordered_map<const llvm::GlobalValue *, ref<ConstantExpr>>;
 

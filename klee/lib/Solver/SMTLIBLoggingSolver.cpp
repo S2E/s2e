@@ -8,6 +8,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "klee/Printer/ExprSMTLIBPrinter.h"
+#include "klee/Solver/SolverBuilders.h"
 #include "QueryLoggingSolver.h"
 
 using namespace klee;

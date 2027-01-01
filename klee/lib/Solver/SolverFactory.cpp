@@ -30,7 +30,10 @@
 #include "klee/Solver/SolverFactory.h"
 #include "klee/Common.h"
 #include "klee/Config/config.h"
+#include "klee/Solver/DefaultSolverFactory.h"
 #include "klee/Solver/Solver.h"
+#include "klee/Solver/SolverBuilders.h"
+#include "klee/Solver/Z3Solver.h"
 
 #include <llvm/Support/CommandLine.h>
 

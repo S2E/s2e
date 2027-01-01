@@ -30,34 +30,14 @@
 #include "klee/Module/KModule.h"
 #include "klee/Stats/CoreStats.h"
 
-#include "klee/Interpreter/InterpreterStack.h"
+#include "klee/Interpreter/IInterpreterState.h"
+#include "klee/Interpreter/StackFrame.h"
 #include "klee/Memory/AddressSpace.h"
 #include "klee/State/SymbolicState.h"
 
 namespace klee {
 
 class LLVMInterpreter;
-
-struct StackFrame {
-    KInstIterator caller;
-    KFunction *kf;
-
-    llvm::SmallVector<ObjectKey, 16> allocas;
-    llvm::SmallVector<Cell, 16> locals;
-
-    // For vararg functions: arguments not passed via parameter are
-    // stored (packed tightly) in a local (alloca) memory object. This
-    // is setup to match the way the front-end generates vaarg code (it
-    // does not pass vaarg through as expected). VACopy is lowered inside
-    // of intrinsic lowering.
-    std::vector<ObjectKey> varargs;
-
-    StackFrame(KInstIterator _caller, KFunction *_kf) : caller(_caller), kf(_kf), varargs(0) {
-        locals.resize(kf->getNumRegisters());
-    }
-};
-
-using stack_ty = llvm::SmallVector<StackFrame, 16>;
 
 /// The position and the frames of the LLVM code that a path runs. There are none while
 /// the path runs no LLVM code.

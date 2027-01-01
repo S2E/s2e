@@ -39,8 +39,9 @@
 #include <llvm/Support/DynamicLibrary.h>
 
 #include <klee/ExprUtils/ExprTemplates.h>
+#include <klee/Interpreter/InterpreterException.h>
 #include <klee/Memory/ObjectState.h>
-#include <klee/Solver/SolverFactory.h>
+#include <klee/Solver/DefaultSolverFactory.h>
 #include <klee/Stats/CoreStats.h>
 
 #include <tcg/tcg-llvm.h>

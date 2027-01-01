@@ -41,6 +41,7 @@
 
 #include <klee/Searcher/Searcher.h>
 #include <klee/Solver/Solver.h>
+#include <klee/Solver/SolverBuilders.h>
 #include <llvm/ADT/DenseSet.h>
 
 #include <llvm/Support/CommandLine.h>

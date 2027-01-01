@@ -30,13 +30,11 @@
 #ifndef KLEE_SOLVER_SOLVERFACTORY_H
 #define KLEE_SOLVER_SOLVERFACTORY_H
 
-#include <filesystem>
-#include <string>
 #include "klee/Solver/Solver.h"
 
-namespace klee {
+#include <memory>
 
-class Solver;
+namespace klee {
 
 class SolverFactory {
 protected:
@@ -52,21 +50,6 @@ public:
 
 using SolverFactoryPtr = std::shared_ptr<SolverFactory>;
 
-class DefaultSolverFactory : public SolverFactory {
-private:
-    std::filesystem::path m_outputDir;
-    DefaultSolverFactory(const std::filesystem::path &outputDir);
-
-    std::filesystem::path getOutputFileName(const std::string &fileName) const;
-
-public:
-    virtual SolverPtr createEndSolver();
-    virtual SolverPtr decorateSolver(SolverPtr &end_solver);
-
-    static SolverFactoryPtr create(const std::filesystem::path &outputDir) {
-        return SolverFactoryPtr(new DefaultSolverFactory(outputDir));
-    }
-};
 } // namespace klee
 
-#endif /* KLEE_SOLVER_SOLVERFACTORY_H */
+#endif // KLEE_SOLVER_SOLVERFACTORY_H

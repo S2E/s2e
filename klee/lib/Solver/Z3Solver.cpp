@@ -27,6 +27,7 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+#include "klee/Solver/Z3Solver.h"
 #include "klee/Common.h"
 #include "klee/Constraints/ConstraintManager.h"
 #include "klee/Evaluator/Assignment.h"

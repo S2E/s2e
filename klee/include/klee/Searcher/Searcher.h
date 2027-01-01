@@ -10,14 +10,9 @@
 #ifndef KLEE_SEARCHER_SEARCHER_H
 #define KLEE_SEARCHER_SEARCHER_H
 
-#include <vector>
-
-// FIXME: Move out of header, use llvm streams.
-#include <klee/Common.h>
+#include "klee/State/ExecutionState.h"
 
 namespace klee {
-class ExecutionState;
-
 class Searcher {
 public:
     virtual ~Searcher();
@@ -30,33 +25,7 @@ public:
     virtual void removeState(klee::ExecutionStatePtr state) = 0;
 };
 
-class DFSSearcher : public Searcher {
-    std::vector<ExecutionStatePtr> m_states;
-    ExecutionStatePtr m_currentState;
-
-public:
-    ExecutionStatePtr selectState();
-
-    virtual void addState(klee::ExecutionStatePtr state);
-    virtual void removeState(klee::ExecutionStatePtr state);
-
-    bool empty() {
-        return m_states.empty();
-    }
-};
-
-class RandomSearcher : public Searcher {
-    std::vector<ExecutionStatePtr> m_states;
-
-public:
-    ExecutionStatePtr selectState();
-    virtual void addState(klee::ExecutionStatePtr state);
-    virtual void removeState(klee::ExecutionStatePtr state);
-    bool empty() {
-        return m_states.empty();
-    }
-};
-
+/// Creates the searcher that the command line options select.
 Searcher *constructUserSearcher();
 
 } // namespace klee

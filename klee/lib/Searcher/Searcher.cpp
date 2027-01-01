@@ -21,6 +21,8 @@
 #include "llvm/IR/Module.h"
 #include "llvm/Support/CommandLine.h"
 
+#include "klee/Searcher/DFSSearcher.h"
+#include "klee/Searcher/RandomSearcher.h"
 #include "klee/Searcher/Searcher.h"
 
 #include <cassert>

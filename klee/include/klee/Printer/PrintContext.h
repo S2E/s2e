@@ -13,8 +13,9 @@
 #include <sstream>
 #include <stack>
 #include <string>
-#include "klee/Expr.h"
 #include "llvm/Support/raw_ostream.h"
+
+namespace klee {
 
 /// PrintContext - Helper class for pretty printing.
 /// It provides a basic wrapper around llvm::raw_ostream that keeps track of
@@ -90,5 +91,7 @@ public:
         return *this;
     }
 };
+
+} // namespace klee
 
 #endif /* KLEE_PRINTER_PRINTCONTEXT_H */

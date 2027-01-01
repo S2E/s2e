@@ -26,6 +26,7 @@
 #include "klee/Evaluator/Assignment.h"
 #include "klee/Expr.h"
 #include "klee/ExprUtils/ExprUtil.h"
+#include "klee/Interpreter/InterpreterException.h"
 #include "klee/Module/Cell.h"
 #include "klee/Module/KInstruction.h"
 #include "klee/Module/KModule.h"

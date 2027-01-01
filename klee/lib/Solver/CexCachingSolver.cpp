@@ -18,6 +18,7 @@
 #include "klee/Solver/SolverImpl.h"
 #include "klee/Stats/TimerStatIncrementer.h"
 
+#include "klee/Solver/SolverBuilders.h"
 #include "klee/Stats/SolverStats.h"
 
 #include "llvm/Support/CommandLine.h"

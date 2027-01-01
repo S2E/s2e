@@ -26,6 +26,7 @@
 #include <unistd.h>
 
 #include <klee/Memory/PagePool.h>
+#include <klee/Memory/Pages.h>
 
 namespace klee {
 

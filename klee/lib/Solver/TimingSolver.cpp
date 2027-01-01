@@ -14,6 +14,7 @@
 #include "klee/Common.h"
 #include "klee/Solver/Solver.h"
 
+#include "klee/Solver/SolverBuilders.h"
 #include "klee/Stats/CoreStats.h"
 
 using namespace llvm;

@@ -21,6 +21,7 @@
 ///
 
 #include <iostream>
+#include <unordered_set>
 #include "gtest/gtest.h"
 
 #include <klee/Memory/PagePool.h>

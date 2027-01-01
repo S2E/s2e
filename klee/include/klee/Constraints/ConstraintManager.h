@@ -30,115 +30,17 @@
 #ifndef KLEE_CONSTRAINTS_CONSTRAINTMANAGER_H
 #define KLEE_CONSTRAINTS_CONSTRAINTMANAGER_H
 
+#include "klee/Constraints/ConditionIterator.h"
+#include "klee/Constraints/ConditionNode.h"
+
+#include <boost/bind/bind.hpp>
+
 #include <algorithm>
 #include <exception>
-#include <llvm/ADT/SmallVector.h>
-#include <llvm/Support/raw_ostream.h>
-#include <map>
+#include <set>
 #include <vector>
-#include "klee/ADT/ImmutableMap.h"
-#include "klee/Expr.h"
-#include "klee/Solver/Solver.h"
-
-// We don't use KLEE's own ref<T> because it is intrusive.
-#include <boost/bind/bind.hpp>
-#include <boost/enable_shared_from_this.hpp>
-#include <boost/shared_ptr.hpp>
-#include <boost/weak_ptr.hpp>
 
 namespace klee {
-class ConditionIterator;
-class ConditionNode;
-} // namespace klee
-
-namespace std {
-template <> struct iterator_traits<klee::ConditionIterator> {
-    using value_type = klee::ConditionNode;
-};
-} // namespace std
-
-namespace klee {
-
-using boost::enable_shared_from_this;
-using boost::shared_ptr;
-using boost::weak_ptr;
-
-class ConditionNode;
-typedef shared_ptr<ConditionNode> ConditionNodeRef;
-
-class ConditionNode : public enable_shared_from_this<ConditionNode> {
-public:
-    const ConditionNodeRef parent() const {
-        return parent_;
-    }
-    const ref<Expr> expr() const {
-        return expr_;
-    }
-    size_t depth() const {
-        return depth_;
-    }
-
-protected:
-    // Use weak_ptr here to enable automatic deallocation of nodes when they're
-    // no longer referenced from a ConstraintManager.
-    typedef std::map<ref<Expr>, weak_ptr<ConditionNode>> AdjancencyMap;
-
-    ConditionNode() : depth_(0) {
-    }
-    ConditionNode(const ConditionNodeRef parent, const ref<Expr> expr)
-        : parent_(parent), expr_(expr), depth_(parent->depth_ + 1) {
-    }
-
-    ConditionNodeRef getOrCreate(const ref<Expr> expr) {
-        if (children_[expr].expired()) {
-            ConditionNodeRef new_node = ConditionNodeRef(new ConditionNode(shared_from_this(), expr));
-            children_[expr] = weak_ptr<ConditionNode>(new_node);
-            return new_node;
-        } else {
-            return ConditionNodeRef(children_[expr]);
-        }
-    }
-
-private:
-    AdjancencyMap children_;
-    const ConditionNodeRef parent_;
-    const ref<Expr> expr_;
-    size_t depth_;
-
-    friend class ConstraintManager;
-
-    // TODO: At some point in the future, add support for multiple solver
-    // sessions, one attached to each branch in this condition tree.
-};
-
-class ConditionIterator {
-public:
-    ConditionIterator(const ConditionNodeRef node) : node_(node) {
-    }
-
-    void operator++() {
-        node_ = node_->parent();
-    }
-
-    void operator++(int) {
-        node_ = node_->parent();
-    }
-
-    bool operator==(ConditionIterator other) const {
-        return node_ == other.node_;
-    }
-
-    bool operator!=(ConditionIterator other) const {
-        return node_ != other.node_;
-    }
-
-    const ref<Expr> operator*() const {
-        return node_->expr();
-    }
-
-private:
-    ConditionNodeRef node_;
-};
 
 class ConstraintManager {
 public:
@@ -222,6 +124,7 @@ private:
     ConditionNodeRef head_;
     ConditionNodeRef root_;
 };
+
 } // namespace klee
 
-#endif /* KLEE_CONSTRAINTS_CONSTRAINTMANAGER_H */
+#endif // KLEE_CONSTRAINTS_CONSTRAINTMANAGER_H

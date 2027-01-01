@@ -17,6 +17,7 @@
 #include "klee/Evaluator/Assignment.h"
 #include "klee/Expr.h"
 #include "klee/Printer/ExprPPrinter.h"
+#include "klee/Solver/SolverBuilders.h"
 #include "klee/Support/Timer.h"
 
 #include <cassert>

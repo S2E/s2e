@@ -11,39 +11,14 @@
 #define KLEE_SOLVER_SOLVER_H
 
 #include "klee/Expr.h"
+#include "klee/Solver/Query.h"
 #include "klee/Solver/SolverImpl.h"
 
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace klee {
-class ConstraintManager;
-class Expr;
-class SolverImpl;
-
-struct Query {
-public:
-    const ConstraintManager &constraints;
-    ref<Expr> expr;
-
-    Query(const ConstraintManager &_constraints, ref<Expr> _expr) : constraints(_constraints), expr(_expr) {
-    }
-
-    /// withExpr - Return a copy of the query with the given expression.
-    Query withExpr(ref<Expr> _expr) const {
-        return Query(constraints, _expr);
-    }
-
-    /// withFalse - Return a copy of the query with a false expression.
-    Query withFalse() const {
-        return Query(constraints, ConstantExpr::alloc(0, Expr::Bool));
-    }
-
-    /// negateExpr - Return a copy of the query with the expression negated.
-    Query negateExpr() const {
-        return withExpr(Expr::createIsZero(expr));
-    }
-};
 
 class Solver;
 using SolverPtr = std::shared_ptr<Solver>;
@@ -151,77 +126,6 @@ public:
     }
 };
 
-class Z3Solver;
-using Z3SolverPtr = std::shared_ptr<Z3Solver>;
-
-class Z3Solver : public Solver {
-public:
-    static Z3SolverPtr createResetSolver();
-    static Z3SolverPtr createStackSolver();
-    static Z3SolverPtr createAssumptionSolver();
-
-private:
-    Z3Solver(SolverImplPtr &impl);
-
-public:
-    static Z3SolverPtr create(SolverImplPtr impl) {
-        return Z3SolverPtr(new Z3Solver(impl));
-    }
-};
-
-/* *** */
-
-/// createValidatingSolver - Create a solver which will validate all query
-/// results against an oracle, used for testing that an optimized solver has
-/// the same results as an unoptimized one. This solver will assert on any
-/// mismatches.
-///
-/// \param s - The primary underlying solver to use.
-/// \param oracle - The solver to check query results against.
-SolverPtr createValidatingSolver(SolverPtr &s, SolverPtr &oracle);
-
-/// createCachingSolver - Create a solver which will cache the queries in
-/// memory (without eviction).
-///
-/// \param s - The underlying solver to use.
-SolverPtr createCachingSolver(SolverPtr &s);
-
-/// createCexCachingSolver - Create a counterexample caching solver. This is a
-/// more sophisticated cache which records counterexamples for a constraint
-/// set and uses subset/superset relations among constraints to try and
-/// quickly find satisfying assignments.
-///
-/// \param s - The underlying solver to use.
-SolverPtr createCexCachingSolver(SolverPtr &s);
-
-/// createFastCexSolver - Create a "fast counterexample solver", which tries
-/// to quickly compute a satisfying assignment for a constraint set using
-/// value propogation and range analysis.
-///
-/// \param s - The underlying solver to use.
-SolverPtr createFastCexSolver(SolverPtr &s);
-
-/// createIndependentSolver - Create a solver which will eliminate any
-/// unnecessary constraints before propogating the query to the underlying
-/// solver.
-///
-/// \param s - The underlying solver to use.
-SolverPtr createIndependentSolver(SolverPtr &s);
-void getIndependentConstraintsForQuery(const Query &query, std::vector<ref<Expr>> &required);
-
-/// createKQueryLoggingSolver - Create a solver which will forward all queries
-/// after writing them to the given path in .kquery format.
-SolverPtr createKQueryLoggingSolver(SolverPtr &s, std::string path, int minQueryTimeToLog);
-
-/// createSMTLIBLoggingSolver - Create a solver which will forward all queries
-/// after writing them to the given path in .smt2 format
-SolverPtr createSMTLIBLoggingSolver(SolverPtr &s, const std::string &path, int minQueryTimeToLog);
-
-SolverPtr createTimingSolver(SolverPtr &s);
-
-/// createDummySolver - Create a dummy solver implementation which always
-/// fails.
-SolverPtr createDummySolver();
 } // namespace klee
 
-#endif
+#endif // KLEE_SOLVER_SOLVER_H

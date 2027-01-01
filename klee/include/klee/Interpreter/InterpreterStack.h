@@ -27,6 +27,7 @@
 #define KLEE_INTERPRETER_INTERPRETERSTACK_H
 
 #include "klee/Expr.h"
+#include "klee/Interpreter/IInterpreterState.h"
 
 #include <llvm/ADT/SmallVector.h>
 #include <llvm/Support/raw_ostream.h>
@@ -35,43 +36,6 @@
 #include <stdint.h>
 
 namespace klee {
-
-class Interpreter;
-
-/// The state of one interpreter, as InterpreterStack and the loop that runs the stack
-/// see it.
-class IInterpreterState {
-public:
-    virtual ~IInterpreterState() = default;
-
-    /// Returns the interpreter that runs the code.
-    virtual Interpreter &interpreter() const = 0;
-
-    /// Receives the result of the code that this one called. The result is null if
-    /// that code returns nothing.
-    virtual void setResult(const ref<Expr> &result) = 0;
-
-    /// Moves back to the start of the current instruction.
-    virtual void restartInstruction() = 0;
-
-    /// Drops the code that was running, for example its frames.
-    virtual void reset() = 0;
-
-    /// Prints the current instruction.
-    virtual void printInstruction(llvm::raw_ostream &os) const = 0;
-
-    /// Prints the functions or the blocks that are running, one per line.
-    virtual void printStack(llvm::raw_ostream &os) const = 0;
-
-    /// Checks whether merge() can combine the two states.
-    virtual bool mergeable(const IInterpreterState &b) const = 0;
-
-    /// Merges the other state into this one.
-    ///
-    /// @param b the state of the same interpreter in the other path
-    /// @param inA the condition for the inputs of this path
-    virtual void merge(const IInterpreterState &b, const ref<Expr> &inA) = 0;
-};
 
 /// Records which interpreters are running code in an execution state.
 ///

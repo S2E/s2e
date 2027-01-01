@@ -11,8 +11,13 @@
 #define KLEE_EVALUATOR_ASSIGNMENT_H
 
 #include <map>
+#include <memory>
+#include <unordered_map>
+#include <vector>
 
-#include "klee/Evaluator/ExprEvaluator.h"
+#include "klee/Evaluator/CachedAssignmentEvaluator.h"
+#include "klee/Expr.h"
+#include "klee/ExprUtils/ExprHashMap.h"
 
 namespace klee {
 class Array;
@@ -78,40 +83,6 @@ public:
         return AssignmentPtr(new Assignment(*a));
     }
 };
-
-/***/
-class CachedAssignmentEvaluator {
-    const Assignment &m_assignment;
-
-    ref<Expr> evaluateActual(const ref<Expr> &expr);
-    ref<Expr> evaluateRead(const ref<ReadExpr> &expr);
-    ref<Expr> evaluateSelect(const ref<SelectExpr> &expr);
-    ref<Expr> evaluateAnd(const ref<AndExpr> &expr);
-    ref<Expr> evaluateUSDivRem(const ref<Expr> &expr);
-    UpdateListPtr rewriteUpdatesUncached(const UpdateListPtr &ul);
-
-public:
-    CachedAssignmentEvaluator(const Assignment &a) : m_assignment(a) {
-    }
-
-    ref<Expr> visit(const ref<Expr> &e);
-};
-
-/***/
-class AssignmentEvaluator : public ExprEvaluator {
-    const Assignment &a;
-
-protected:
-    ref<Expr> getInitialValue(const ArrayPtr &mo, unsigned index) {
-        return a.evaluate(mo, index);
-    }
-
-public:
-    AssignmentEvaluator(const Assignment &_a) : a(_a) {
-    }
-};
-
-/***/
 
 inline ref<Expr> Assignment::evaluate(const ArrayPtr &array, unsigned index) const {
     // assert(index < array->size);

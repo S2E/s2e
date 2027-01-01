@@ -10,7 +10,9 @@
 #ifndef KLEE_SOLVER_SOLVERIMPL_H
 #define KLEE_SOLVER_SOLVERIMPL_H
 
-#include <klee/Expr.h>
+#include "klee/Expr.h"
+#include "klee/Solver/Validity.h"
+
 #include <memory>
 #include <vector>
 
@@ -19,8 +21,6 @@ class Array;
 class ExecutionState;
 class Expr;
 struct Query;
-
-enum Validity { True = 1, False = -1, Unknown = 0 };
 
 /// SolverImpl - Abstract base clase for solver implementations.
 class SolverImpl {

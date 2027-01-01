@@ -17,6 +17,8 @@
 #include "klee/ExprUtils/ExprVisitor.h"
 #include "klee/Solver/IncompleteSolver.h"
 // FIXME: Use APInt.
+#include "klee/Solver/SolverBuilders.h"
+#include "klee/Solver/StagedSolverImpl.h"
 #include "klee/Support/IntEvaluation.h"
 
 #include <cassert>

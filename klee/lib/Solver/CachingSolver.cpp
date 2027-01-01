@@ -15,6 +15,7 @@
 #include "klee/Solver/IncompleteSolver.h"
 #include "klee/Solver/SolverImpl.h"
 
+#include "klee/Solver/SolverBuilders.h"
 #include "klee/Stats/SolverStats.h"
 
 #include <unordered_map>
