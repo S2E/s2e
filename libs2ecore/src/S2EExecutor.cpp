@@ -1271,18 +1271,6 @@ void S2EExecutor::notifyFork(ExecutionState &originalState, const klee::ref<Expr
     }
 }
 
-Executor::StatePair S2EExecutor::forkAndConcretize(S2EExecutionState *state, klee::ref<Expr> &value_) {
-    assert(!state->isRunningConcrete());
-
-    klee::ref<klee::Expr> value = value_;
-    klee::ref<klee::ConstantExpr> concreteValue = state->toConstantSilent(value);
-
-    klee::ref<klee::Expr> condition = EqExpr::create(concreteValue, value);
-    Executor::StatePair sp = fork(*state, condition, false, reexecuteCurrentInstructionInForkedState);
-    value_ = concreteValue;
-    return sp;
-}
-
 S2EExecutor::StatePair S2EExecutor::fork(ExecutionState &current, const klee::ref<Expr> &condition,
                                          bool keepConditionTrueInCurrentState,
                                          std::function<void(ExecutionStatePtr, const StatePair &)> onBeforeNotify) {
@@ -1290,14 +1278,26 @@ S2EExecutor::StatePair S2EExecutor::fork(ExecutionState &current, const klee::re
     ExecutionStatePtr newState;
     auto ret = doFork(current, condition, keepConditionTrueInCurrentState, newState);
     onBeforeNotify(&current, ret);
-    notifyFork(current, condition, ret);
 
-    if (newState) {
-        m_stateManager.addState(newState);
-        StateSet addedStates = {newState};
-        auto s2eState = static_cast<S2EExecutionState *>(&current);
-        m_s2e->getCorePlugin()->onUpdateStates.emit(s2eState, addedStates, StateSet());
+    auto addNewState = [&]() {
+        if (newState) {
+            m_stateManager.addState(newState);
+            StateSet addedStates = {newState};
+            auto s2eState = static_cast<S2EExecutionState *>(&current);
+            m_s2e->getCorePlugin()->onUpdateStates.emit(s2eState, addedStates, StateSet());
+        }
+    };
+
+    try {
+        notifyFork(current, condition, ret);
+    } catch (CpuExitException &) {
+        // A plugin yielded or terminated the current state. The new state is
+        // complete and must still run.
+        addNewState();
+        throw;
     }
+
+    addNewState();
 
     return ret;
 }
@@ -1523,10 +1523,7 @@ S2EExecutor::StatePair S2EExecutor::doFork(ExecutionState &current, const klee::
 ///
 S2EExecutor::StatePair S2EExecutor::forkCondition(S2EExecutionState *state, klee::ref<Expr> condition,
                                                   bool keepConditionTrueInCurrentState) {
-    S2EExecutor::StatePair sp =
-        fork(*state, condition, keepConditionTrueInCurrentState, skipCurrentInstructionInForkedState);
-    notifyFork(*state, condition, sp);
-    return sp;
+    return fork(*state, condition, keepConditionTrueInCurrentState, skipCurrentInstructionInForkedState);
 }
 
 /// \brief Fork state for each value

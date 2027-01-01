@@ -1,0 +1,13 @@
+test:
+    description: "Checks that MergingSearcher merges the values of two paths in memory"
+
+    # State merging requires that interrupts are disabled in the merge group.
+    # The test BIOS never enables them.
+    project-type: bios
+
+    targets:
+        - bios32-basic32-merge.bin
+        - bios64-basic32-merge.bin
+
+    build-options:
+        post-project-generation-script: fix-config.sh

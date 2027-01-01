@@ -1,4 +1,4 @@
-add_klee_unit_test(CoreTest AddressSpaceTest.cpp)
+add_klee_unit_test(CoreTest AddressSpaceTest.cpp ConcreteBufferTest.cpp)
 add_klee_unit_test(ExecutorTest ExecutorTest.cpp)
 
 llvm_map_components_to_libnames(LLVM_LIBS core support transformutils scalaropts codegen passes analysis)

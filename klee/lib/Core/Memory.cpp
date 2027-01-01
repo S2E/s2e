@@ -317,14 +317,6 @@ void ObjectState::markByteSymbolic(unsigned offset) {
     m_concreteMask->unset(m_bufferOffset + offset);
 }
 
-void ObjectState::markByteFlushed(unsigned offset) {
-    if (!m_flushMask) {
-        m_flushMask = BitArray::create(m_size, false);
-    } else {
-        m_flushMask->unset(offset);
-    }
-}
-
 inline void ObjectState::setKnownSymbolic(unsigned offset, const ref<Expr> &value) {
     if (m_knownSymbolics.size() > 0) {
         m_knownSymbolics[offset] = value;

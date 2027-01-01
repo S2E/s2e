@@ -30,8 +30,6 @@
 
 namespace s2e {
 
-typedef llvm::SmallVector<klee::ref<klee::Expr>, 5> HandlerArgs;
-
 void handleForkAndConcretize(klee::Executor *executor, klee::ExecutionState *state, klee::KInstruction *target,
                              std::vector<klee::ref<klee::Expr>> &args);
 

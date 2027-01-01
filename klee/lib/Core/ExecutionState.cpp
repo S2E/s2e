@@ -17,7 +17,6 @@
 #include "klee/Expr.h"
 
 #include "klee/Memory.h"
-#include "klee/util/ExprPPrinter.h"
 
 #include "llvm/IR/Function.h"
 #include "llvm/IR/Instructions.h"
@@ -445,26 +444,6 @@ bool ExecutionState::addConstraint(const ref<Expr> &constraint, bool recomputeCo
     return true;
 }
 
-/// \brief Print query to solve state constraints
-/// Will print query in format understandable by kleaver.
-///
-/// \param os output stream
-void ExecutionState::dumpQuery(llvm::raw_ostream &os) const {
-    ArrayVec symbObjects;
-    for (unsigned i = 0; i < m_symbolics.size(); ++i) {
-        symbObjects.push_back(m_symbolics[i]);
-    }
-
-    auto printer = std::unique_ptr<ExprPPrinter>(ExprPPrinter::create(os));
-
-    Query query(m_constraints, ConstantExpr::alloc(0, Expr::Bool));
-
-    std::vector<ref<Expr>> exprs;
-    printer->printQuery(os, query.constraints, query.expr, exprs.begin(), exprs.end(), symbObjects.begin(),
-                        symbObjects.end(), true);
-    os.flush();
-}
-
 SolverPtr ExecutionState::solver() const {
     return m_solver;
 }
@@ -494,8 +473,7 @@ void ExecutionState::bindObject(const ObjectStatePtr &os, bool isLocal) {
     }
 }
 
-void ExecutionState::executeAlloc(ref<Expr> size, bool isLocal, KInstruction *target, bool zeroMemory,
-                                  const ObjectStatePtr &reallocFrom) {
+void ExecutionState::executeAlloc(ref<Expr> size, bool isLocal, KInstruction *target) {
     size = toUnique(size);
     if (ConstantExpr *CE = dyn_cast<ConstantExpr>(size)) {
         auto mo = ObjectState::allocate(0, CE->getZExtValue(), false);
@@ -504,14 +482,6 @@ void ExecutionState::executeAlloc(ref<Expr> size, bool isLocal, KInstruction *ta
         } else {
             bindObject(mo, isLocal);
             llvm.bindLocal(target, mo->getBaseExpr());
-
-            if (reallocFrom) {
-                unsigned count = std::min(reallocFrom->getSize(), mo->getSize());
-                for (unsigned i = 0; i < count; i++) {
-                    mo->write(i, reallocFrom->read8(i));
-                }
-                m_addressSpace.unbindObject(reallocFrom->getKey());
-            }
         }
     } else {
         pabort("S2E should not cause allocs with symbolic size");

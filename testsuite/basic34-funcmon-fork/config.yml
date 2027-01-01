@@ -1,0 +1,9 @@
+test:
+    description: "Checks that LuaFunctionInstrumentation can fork in concrete and symbolic mode, with one notification for each fork"
+
+    targets:
+        - linux32-basic34-funcmon-fork
+        - linux64-basic34-funcmon-fork
+
+    build-options:
+        post-project-generation-script: fix-config.sh

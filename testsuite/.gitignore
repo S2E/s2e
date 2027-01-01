@@ -2,6 +2,8 @@ windows32*
 windows64*
 linux64*
 linux32*
+bios64*
+bios32*
 cgc32*
 bin/*
 *.o

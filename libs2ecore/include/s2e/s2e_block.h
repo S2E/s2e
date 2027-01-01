@@ -40,8 +40,6 @@ int s2e_bdrv_write(struct S2EBlockDevice *bs, int64_t sector_num, const uint8_t 
 
 void s2e_bdrv_fail();
 
-extern struct S2EExecutionState **g_block_s2e_state;
-
 #ifdef __cplusplus
 }
 #endif

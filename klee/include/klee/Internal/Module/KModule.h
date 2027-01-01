@@ -68,10 +68,6 @@ public:
         return index;
     }
 
-    unsigned getNumArgs() const {
-        return numArgs;
-    }
-
     unsigned getNumRegisters() const {
         return numRegisters;
     }

@@ -49,7 +49,6 @@ using namespace klee;
 
 void handleForkAndConcretize(Executor *executor, ExecutionState *state, klee::KInstruction *target,
                              std::vector<klee::ref<Expr>> &args) {
-    S2EExecutor *s2eExecutor = static_cast<S2EExecutor *>(executor);
     S2EExecutionState *s2eState = dynamic_cast<S2EExecutionState *>(state);
 
     assert(args.size() == 4);
@@ -98,8 +97,7 @@ void handleForkAndConcretize(Executor *executor, ExecutionState *state, klee::KI
     }
 
     // XXX: may create deep paths!
-    Executor::StatePair sp =
-        s2eExecutor->fork(*state, condition, false, S2EExecutor::reexecuteCurrentInstructionInForkedState);
+    executor->forkAndRestart(*state, condition);
 
     state->llvm.bindLocal(target, concreteAddress);
 }

@@ -539,10 +539,6 @@ bool S2EExecutionState::merge(const ExecutionState &_b) {
     return true;
 }
 
-void S2EExecutionState::enumPossibleRanges(ref<Expr> e, ref<Expr> start, ref<Expr> end, std::vector<Range> &ranges) {
-    solver()->getRanges(constraints(), symbolics(), e, start, end, ranges);
-}
-
 /***/
 
 /// \brief Try to solve additional state constraints
@@ -641,20 +637,6 @@ void S2EExecutionState::addressSpaceObjectSplit(const ObjectStateConstPtr &oldOb
     // Splitting can only happen to RAM
     auto baseObject = m_asCache.notifySplit(oldObject, newObjects);
     m_tlb.updateTlb(oldObject, baseObject);
-}
-
-bool S2EExecutionState::getStaticTarget(uint64_t *target) {
-    if (llvm.stack.size() == 1) {
-        return false;
-    }
-
-    const llvm::Instruction *instr = llvm.pc->inst;
-    const llvm::BasicBlock *BB = instr->getParent();
-    if (!TCGLLVMTranslator::GetStaticBranchTarget(BB, target)) {
-        return false;
-    }
-
-    return true;
 }
 
 /**

@@ -68,10 +68,6 @@ public:
         m_searcher = searcher;
     }
 
-    Searcher *searcher() const {
-        return m_searcher;
-    }
-
     const StateSet &states() const {
         return m_states;
     }

@@ -64,9 +64,12 @@ extern "C" unsigned __int128 native_add128(unsigned __int128 a, unsigned __int12
 
 namespace {
 
+/// The exception that TestExecutor::fork() throws after interruptNextFork().
+class ForkInterrupted {};
+
 /// Minimal Executor subclass for unit testing.
 ///
-/// Implements fork() as a no-op since tests only use concrete values.
+/// Implements fork() without creating new states.
 /// Exposes the protected eval() and executeInstruction() to drive a
 /// step-by-step execution loop from outside the class.
 ///
@@ -74,6 +77,9 @@ namespace {
 /// layout) or loads one from a bitcode file.  In both cases the module is owned
 /// by the executor and activated automatically; callers cannot replace it.
 class TestExecutor : public Executor {
+    bool m_interruptNextFork = false;
+    unsigned m_forkCount = 0;
+
     llvm::LLVMContext &m_ctx;
     std::unique_ptr<llvm::Module> m_ownedModule;
     KFunction *m_dummyMain = nullptr;
@@ -125,15 +131,36 @@ public:
         }
     }
 
+    /// Makes the next fork on a symbolic condition throw ForkInterrupted, as if a
+    /// plugin interrupted the fork.
+    void interruptNextFork() {
+        m_interruptNextFork = true;
+    }
+
+    /// Returns the number of forks on a symbolic condition.
+    unsigned getForkCount() const {
+        return m_forkCount;
+    }
+
+    /// Does not create a new state. On a symbolic condition, the current state gets
+    /// the condition as a constraint.
     StatePair fork(ExecutionState &current, const ref<Expr> &condition, bool keepConditionTrueInCurrentState,
                    std::function<void(ExecutionStatePtr, const StatePair &)> onBeforeNotify) override {
         StatePair sp;
         if (auto *ce = dyn_cast<klee::ConstantExpr>(condition)) {
             sp = ce->isTrue() ? StatePair(&current, nullptr) : StatePair(nullptr, &current);
         } else {
-            abort();
+            ++m_forkCount;
+            bool added = current.addConstraint(condition);
+            assert(added);
+            sp = StatePair(&current, nullptr);
         }
         onBeforeNotify(&current, sp);
+
+        if (m_interruptNextFork && !isa<klee::ConstantExpr>(condition)) {
+            m_interruptNextFork = false;
+            throw ForkInterrupted();
+        }
         return sp;
     }
 
@@ -1969,6 +1996,70 @@ TEST(ExecutorTest, ExternalFunctionReturns128Bits) {
 
     EXPECT_EQ(evalAdd128(false, a, b), a + b);
     EXPECT_EQ(evalAdd128(true, a, b), a + b);
+}
+
+/// Checks that an instruction runs again when an exception interrupts its fork.
+TEST(ExecutorTest, InterruptedForkRestartsInstruction) {
+    llvm::LLVMContext ctx;
+    TestExecutor executor(ctx);
+    auto i32 = llvm::Type::getInt32Ty(ctx);
+    auto ptr = llvm::PointerType::getUnqual(ctx);
+
+    auto fn = llvm::Function::Create(llvm::FunctionType::get(i32, {ptr}, false), llvm::Function::ExternalLinkage,
+                                     "load", executor.getLLVMModule());
+    llvm::IRBuilder<> builder(llvm::BasicBlock::Create(ctx, "entry", fn));
+    builder.CreateRet(builder.CreateLoad(i32, fn->getArg(0)));
+
+    ExecutionStatePtr state = executor.createState();
+    uint32_t table[4] = {10, 11, 12, 13};
+    state->addExternalObject(table, sizeof(table), true);
+
+    // The address is symbolic and is &table[2] for the current concrete inputs.
+    auto offset = Array::create("offset", 8, nullptr, nullptr, "offset");
+    state->concolics()->add(offset, {8, 0, 0, 0, 0, 0, 0, 0});
+    auto address = AddExpr::create(klee::ConstantExpr::create((uint64_t) table, Expr::Int64),
+                                   ReadExpr::createTempRead(offset, Expr::Int64));
+
+    executor.interruptNextFork();
+    EXPECT_THROW(executor.runFunction(*state, fn, {address}), ForkInterrupted);
+    EXPECT_EQ(executor.getForkCount(), 1u);
+    EXPECT_EQ(state->llvm.pc->inst->getOpcode(), Instruction::Load);
+
+    auto value = executor.runUntilReturn(*state);
+    ASSERT_NE(value.get(), nullptr);
+    EXPECT_EQ(state->concolics()->evaluate(value), klee::ConstantExpr::create(12, Expr::Int32));
+}
+
+/// Checks that two states merge only if all their frames have the same callers.
+TEST(ExecutorTest, DifferentCallersPreventMerge) {
+    llvm::LLVMContext ctx;
+    TestExecutor executor(ctx);
+    auto fnTy = llvm::FunctionType::get(llvm::Type::getVoidTy(ctx), false);
+    auto module = executor.getLLVMModule();
+
+    auto callee = llvm::Function::Create(fnTy, llvm::Function::ExternalLinkage, "callee", module);
+    llvm::ReturnInst::Create(ctx, llvm::BasicBlock::Create(ctx, "entry", callee));
+
+    auto caller = llvm::Function::Create(fnTy, llvm::Function::ExternalLinkage, "caller", module);
+    llvm::IRBuilder<> builder(llvm::BasicBlock::Create(ctx, "entry", caller));
+    builder.CreateCall(callee);
+    builder.CreateCall(callee);
+    builder.CreateRetVoid();
+
+    KInstIterator call = executor.prepareFunction(caller)->getInstructions();
+    auto calleeKf = executor.prepareFunction(callee);
+    auto createState = [&](KInstIterator callSite) {
+        auto state = executor.createState();
+        state->llvm.pushFrame(callSite, calleeKf);
+        state->llvm.pc = calleeKf->getInstructions();
+        return state;
+    };
+
+    auto a = createState(call);
+    auto b = createState(call);
+    auto c = createState(++call);
+    EXPECT_TRUE(a->llvm.mergeable(b->llvm));
+    EXPECT_FALSE(a->llvm.mergeable(c->llvm));
 }
 
 } // namespace

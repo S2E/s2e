@@ -27,9 +27,18 @@
 
 namespace klee {
 
+/// The base class of reference-counted objects.
 class RefCount {
 private:
     std::atomic<unsigned> m_refCount = 0;
+
+public:
+    RefCount() = default;
+    RefCount(const RefCount &) = delete;
+    RefCount &operator=(const RefCount &) = delete;
+
+    /// intrusive_ptr_release() deletes derived objects through a pointer to this class.
+    virtual ~RefCount() = default;
 
     friend void intrusive_ptr_add_ref(RefCount *ptr);
     friend void intrusive_ptr_release(RefCount *ptr);

@@ -57,6 +57,14 @@ std::string LuaCoreEvents::checkCoreSignal(const std::string &cfgname, const std
 }
 
 void LuaCoreEvents::registerCoreSignals(const std::string &cfgname) {
+    m_onStateFork = checkCoreSignal(cfgname, "onStateFork");
+    if (m_onStateFork.length() > 0) {
+        // The other handlers must run first, because the Lua function skips the
+        // remaining ones if it kills the state or yields.
+        s2e()->getCorePlugin()->onStateFork.connect(sigc::mem_fun(*this, &LuaCoreEvents::onStateFork),
+                                                    fsigc::signal_base::LOW_PRIORITY);
+    }
+
     m_onStateForkDecide = checkCoreSignal(cfgname, "onStateForkDecide");
     if (m_onStateForkDecide.length() > 0) {
         s2e()->getCorePlugin()->onStateForkDecide.connect(sigc::mem_fun(*this, &LuaCoreEvents::onStateForkDecide));
@@ -73,6 +81,18 @@ void LuaCoreEvents::registerCoreSignals(const std::string &cfgname) {
     }
 }
 
+/// Calls the Lua function after a fork with the state that forked.
+void LuaCoreEvents::onStateFork(S2EExecutionState *state, const std::vector<S2EExecutionState *> &newStates,
+                                const std::vector<klee::ref<klee::Expr>> &newConditions) {
+    lua_State *L = s2e()->getConfig()->getState();
+    LuaS2EExecutionState luaS2EState(state);
+
+    lua_getglobal(L, m_onStateFork.c_str());
+    Lunar<LuaS2EExecutionState>::push(L, &luaS2EState);
+
+    callLuaFunction(L, 1, 0);
+}
+
 void LuaCoreEvents::onStateForkDecide(S2EExecutionState *state, const klee::ref<klee::Expr> &condition,
                                       bool &allowForking) {
     lua_State *L = s2e()->getConfig()->getState();
@@ -83,7 +103,7 @@ void LuaCoreEvents::onStateForkDecide(S2EExecutionState *state, const klee::ref<
     Lunar<LuaS2EExecutionState>::push(L, &luaS2EState);
     Lunar<LuaInstrumentationState>::push(L, &luaInstrumentation);
 
-    lua_call(L, 2, 1);
+    callLuaFunction(L, 2, 1);
     allowForking = lua_toboolean(L, -1) != 0;
     lua_pop(L, 1);
 
@@ -101,7 +121,7 @@ void LuaCoreEvents::onStateKill(S2EExecutionState *state) {
     Lunar<LuaS2EExecutionState>::push(L, &luaS2EState);
     Lunar<LuaInstrumentationState>::push(L, &luaInstrumentation);
 
-    lua_call(L, 2, 0);
+    callLuaFunction(L, 2, 0);
 
     if (luaInstrumentation.exitCpuLoop()) {
         throw CpuExitException();
@@ -115,7 +135,7 @@ void LuaCoreEvents::onTimer() {
     lua_getglobal(L, m_onTimer.c_str());
     Lunar<LuaInstrumentationState>::push(L, &luaInstrumentation);
 
-    lua_call(L, 1, 0);
+    callLuaFunction(L, 1, 0);
 
     if (luaInstrumentation.exitCpuLoop()) {
         throw CpuExitException();

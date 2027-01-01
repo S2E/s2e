@@ -29,8 +29,6 @@
 
 namespace klee {
 
-PagePoolPtr PagePool::s_pool = PagePool::create();
-
 const uint64_t PagePoolDesc::POOL_PAGE_COUNT = 2 * 1024 * 1024 / 4096;
 const uint64_t PagePoolDesc::POOL_PAGE_SIZE = PagePoolDesc::POOL_PAGE_COUNT * 4096;
 
@@ -66,6 +64,11 @@ void Pages::free(uint8_t *addr) {
     auto page = offset / PAGE_SIZE;
     assert(!m_pageStatus->get(page));
     m_pageStatus->set(page);
+}
+
+PagePoolPtr PagePool::get() {
+    static PagePoolPtr pool = create();
+    return pool;
 }
 
 PagesPtr PagePool::allocatePages() {

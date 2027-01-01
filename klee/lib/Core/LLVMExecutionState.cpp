@@ -156,6 +156,7 @@ bool LLVMExecutionState::mergeable(const LLVMExecutionState &b) const {
                 if (DebugLogStateMerge) {
                     m << "merge failed: different callstacks" << '\n';
                 }
+                return false;
             }
             ++itA;
             ++itB;

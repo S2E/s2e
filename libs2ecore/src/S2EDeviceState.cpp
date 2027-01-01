@@ -26,22 +26,12 @@
 #include <s2e/s2e_block.h>
 
 #include <iostream>
-#include <llvm/Support/CommandLine.h>
 #include <s2e/S2E.h>
 #include <s2e/S2EDeviceState.h>
 #include <s2e/S2EExecutionState.h>
 #include <s2e/Utils.h>
 #include <s2e/s2e_libcpu.h>
 #include <sstream>
-
-namespace {
-// Force writes to disk to be persistent (and disable copy on write)
-llvm::cl::opt<bool> PersistentDiskWrites("s2e-persistent-disk-writes", llvm::cl::init(false));
-// Share device state between states
-llvm::cl::opt<std::string> SharedDevices("s2e-shared-devices",
-                                         llvm::cl::desc("Comma-separated list of devices to be shared between states."),
-                                         llvm::cl::init(""));
-} // namespace
 
 using namespace s2e;
 using namespace std;
@@ -50,10 +40,7 @@ using namespace klee;
 const unsigned S2EDeviceState::SECTOR_SIZE = 512;
 const uint64_t S2EDeviceState::BLOCK_DEV_AS = (1024UL * 1024UL * 1024UL) * 64UL;
 
-std::vector<void *> S2EDeviceState::s_devices;
 llvm::SmallVector<struct S2EBlockDevice *, 5> S2EDeviceState::s_blockDevices;
-
-bool S2EDeviceState::s_devicesInited = false;
 
 /*****************************************************************************/
 /*****************************************************************************/

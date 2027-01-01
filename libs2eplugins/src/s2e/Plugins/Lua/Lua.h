@@ -40,6 +40,33 @@ namespace plugins {
 #define boxptr(L, p)   (*(void **) (lua_newuserdata(L, sizeof(void *))) = (p))
 #define unboxptr(L, i) (*(void **) (lua_touserdata(L, i)))
 
+/// Calls a Lua function like lua_call(), in a new Lua thread.
+///
+/// The function may leave the call with a C++ exception, for example when it kills or yields
+/// the execution state. Lua does not unwind its own call stack in this case. The new thread
+/// contains the unfinished call, and the garbage collector frees it later.
+///
+/// @param L the Lua state, with the function and its arguments on top of the stack
+/// @param nargs the number of arguments
+/// @param nresults the number of results to push on the stack of L
+inline void callLuaFunction(lua_State *L, int nargs, int nresults) {
+    lua_State *thread = lua_newthread(L);
+
+    // Keep the thread on the stack below the function, so that it is not collected.
+    lua_insert(L, -(nargs + 2));
+    lua_xmove(L, thread, nargs + 1);
+
+    try {
+        lua_call(thread, nargs, nresults);
+    } catch (...) {
+        lua_pop(L, 1);
+        throw;
+    }
+
+    lua_pop(L, 1);
+    lua_xmove(thread, L, nresults);
+}
+
 template <typename T> class Lunar {
     typedef struct {
         T *pT;

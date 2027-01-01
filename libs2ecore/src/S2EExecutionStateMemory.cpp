@@ -110,18 +110,6 @@ ref<Expr> S2EExecutionStateMemory::read(uint64_t address, Expr::Width width, Add
     return m_addressSpace->read(address, width, translate);
 }
 
-ref<Expr> S2EExecutionStateMemory::readMemory8(uint64_t address, AddressType addressType) {
-#ifdef CONFIG_SYMBEX_MP
-    return read(address, Expr::Int8, addressType);
-#else
-    uint64_t hostAddress = getHostAddress(address, addressType);
-    if (hostAddress == (uint64_t) -1) {
-        return nullptr;
-    }
-    return ConstantExpr::create(*((uint8_t *) hostAddress), Expr::Int8);
-#endif
-}
-
 bool S2EExecutionStateMemory::read(uint64_t address, void *buf, uint64_t size, AddressType addressType) {
 #ifdef CONFIG_SYMBEX_MP
     auto concretizer = [&](const ref<Expr> &e, const ObjectStateConstPtr &mo, size_t offset) -> uint8_t {
@@ -154,32 +142,6 @@ bool S2EExecutionStateMemory::read(uint64_t address, void *buf, uint64_t size, A
 }
 
 /***/
-
-bool S2EExecutionStateMemory::writeMemory8(uint64_t address, const ref<Expr> &value, AddressType addressType) {
-    assert(value->getWidth() == 8);
-
-#ifdef CONFIG_SYMBEX_MP
-    auto concretizer = [&](const ref<Expr> &e, const ObjectStateConstPtr &mo, size_t offset) -> uint8_t {
-        return (uint8_t) m_concretizer->concretize(e, "S2EExecutionStateMemory::writeMemory8");
-    };
-
-    auto translate = [&](uint64_t addressToTranslate, uint64_t &hostAddress) -> bool {
-        hostAddress = getHostAddress(addressToTranslate, addressType);
-        return hostAddress != (uint64_t) -1;
-    };
-
-    return m_addressSpace->write(address, value, concretizer, translate);
-#else
-    uint64_t hostAddress = getHostAddress(address, addressType);
-    if (hostAddress == (uint64_t) -1) {
-        return false;
-    }
-
-    ConstantExpr *ce = dyn_cast<ConstantExpr>(value);
-    *((uint8_t *) hostAddress) = (uint8_t) ce->getZExtValue();
-    return true;
-#endif
-}
 
 bool S2EExecutionStateMemory::write(uint64_t address, const ref<Expr> &value, AddressType addressType) {
     if (!value) {

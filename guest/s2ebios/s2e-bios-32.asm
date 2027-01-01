@@ -98,6 +98,7 @@ init_pmode2:
 
 times 0x10000 - 16 - ($-$$) db 0
 
+[bits 16]
 ;0xf000:fff0
 boot:
 jmp 0xf000:start

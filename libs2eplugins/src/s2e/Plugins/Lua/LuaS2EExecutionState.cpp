@@ -38,6 +38,7 @@ Lunar<LuaS2EExecutionState>::RegType LuaS2EExecutionState::methods[] = {
     LUNAR_DECLARE_METHOD(LuaS2EExecutionState, regs),
     LUNAR_DECLARE_METHOD(LuaS2EExecutionState, createSymbolicValue),
     LUNAR_DECLARE_METHOD(LuaS2EExecutionState, kill),
+    LUNAR_DECLARE_METHOD(LuaS2EExecutionState, yield),
     LUNAR_DECLARE_METHOD(LuaS2EExecutionState, setPluginProperty),
     LUNAR_DECLARE_METHOD(LuaS2EExecutionState, getPluginProperty),
     LUNAR_DECLARE_METHOD(LuaS2EExecutionState, debug),
@@ -89,6 +90,13 @@ int LuaS2EExecutionState::kill(lua_State *L) {
     ss << "LuaS2EExecutionState: killed status:" << status << " message:" << message;
     g_s2e->getExecutor()->terminateState(m_state, ss.str());
 
+    return 0;
+}
+
+/// Lets another state run. This throws CpuExitException, so the Lua function that
+/// calls it does not continue.
+int LuaS2EExecutionState::yield(lua_State *L) {
+    m_state->yield();
     return 0;
 }
 

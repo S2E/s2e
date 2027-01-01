@@ -34,8 +34,6 @@ public:
     /// initialize - Construct the global Context instance.
     static void initialize(bool IsLittleEndian, Expr::Width PointerWidth);
 
-    static bool initialized();
-
     /// get - Return the global singleton instance of the Context.
     static const Context &get();
 

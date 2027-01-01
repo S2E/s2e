@@ -135,6 +135,10 @@ This section describes the contents of the ``config.yml`` file.
 - **targets**: a list of binaries to be tested. These binaries are produced by the makefile.
   Each entry is a path relative to the test folder.
 
+- **project-type**: the type of the project, as in ``s2e new_project -t``. It is only required for binaries whose type
+  cannot be guessed. For example, a test that runs a BIOS image without a guest OS must set it to ``bios``. In this case,
+  the test generator creates one project per target and does not use any guest image.
+
 - **target_arguments**: a list of parameters to give to the binary. These are the same parameters passed
   to the binary in the ``s2e new_project`` command. Typically, the argument is ``@@`` to allow symbolic
   input files.

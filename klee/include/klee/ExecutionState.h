@@ -157,10 +157,6 @@ public:
 
     ref<Expr> simplifyExpr(const ref<Expr> &e) const;
 
-    static BitfieldSimplifier &getSimplifier() {
-        return s_simplifier;
-    }
-
     ref<ConstantExpr> toConstant(ref<Expr> e, const std::string &reason);
     uint64_t toConstant(const ref<Expr> &value, const ObjectStateConstPtr &os, size_t offset);
     ref<ConstantExpr> toConstantSilent(ref<Expr> e);
@@ -169,8 +165,6 @@ public:
     /// given state, if it has one (i.e. it provably only has a single
     /// value). Otherwise return the original expression.
     ref<Expr> toUnique(ref<Expr> &e);
-
-    void dumpQuery(llvm::raw_ostream &os) const;
 
     SolverPtr solver() const;
 
@@ -193,14 +187,7 @@ public:
     ///
     /// \param target Value at which to bind the base address of the new
     /// object.
-    ///
-    /// \param reallocFrom If non-zero and the allocation succeeds,
-    /// initialize the new object from the given one and unbind it when
-    /// done (realloc semantics). The initialized bytes will be the
-    /// minimum of the size of the old and new objects, with remaining
-    /// bytes initialized as specified by zeroMemory.
-    void executeAlloc(ref<Expr> size, bool isLocal, KInstruction *target, bool zeroMemory = false,
-                      const ObjectStatePtr &reallocFrom = nullptr);
+    void executeAlloc(ref<Expr> size, bool isLocal, KInstruction *target);
 
     ref<Expr> executeMemoryRead(uint64_t concreteAddress, unsigned bytes);
     void executeMemoryWrite(uint64_t concreteAddress, const ref<Expr> &value);
