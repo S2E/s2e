@@ -33,7 +33,7 @@ using ::testing::_;
 
 namespace {
 
-class TestAsNotify : public IAddressSpaceNotification {
+class TestAsNotify : public IAddressSpaceListener {
 public:
     MOCK_METHOD(void, addressSpaceChange,
                 (const ObjectKey &key, const ObjectStateConstPtr &oldState, const ObjectStatePtr &newState),

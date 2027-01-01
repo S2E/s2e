@@ -27,16 +27,16 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#ifndef _ADDRESS_SPACE_NOTIFICATION_H_
+#ifndef _ADDRESS_SPACE_LISTENER_H_
 
-#define _ADDRESS_SPACE_NOTIFICATION_H_
+#define _ADDRESS_SPACE_LISTENER_H_
 
 #include <vector>
 #include "Memory.h"
 
 namespace klee {
 
-class IAddressSpaceNotification {
+class IAddressSpaceListener {
 public:
     virtual void addressSpaceChange(const ObjectKey &key, const ObjectStateConstPtr &oldState,
                                     const ObjectStatePtr &newState) = 0;
@@ -44,7 +44,7 @@ public:
     virtual void addressSpaceObjectSplit(const ObjectStateConstPtr &oldObject,
                                          const std::vector<ObjectStatePtr> &newObjects) = 0;
 
-    virtual ~IAddressSpaceNotification() {
+    virtual ~IAddressSpaceListener() {
     }
     // Fired whenever an object becomes all concrete or gets at least one symbolic byte.
     // Only fired in the context of a memory operation (load/store)

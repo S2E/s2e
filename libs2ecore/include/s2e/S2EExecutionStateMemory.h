@@ -25,7 +25,7 @@
 
 #define S2E_EXECUTION_STATE_MEMORY
 
-#include <klee/IAddressSpaceNotification.h>
+#include <klee/IAddressSpaceListener.h>
 #include <klee/IConcretizer.h>
 #include "AddressSpaceCache.h"
 
@@ -41,18 +41,18 @@ protected:
     const bool *m_active;
     AddressSpaceCache *m_asCache;
     klee::AddressSpace *m_addressSpace;
-    klee::IAddressSpaceNotification *m_notification;
+    klee::IAddressSpaceListener *m_listener;
     klee::IConcretizer *m_concretizer;
 
 public:
     S2EExecutionStateMemory();
 
     void initialize(klee::AddressSpace *addressSpace, AddressSpaceCache *asCache, const bool *active,
-                    klee::IAddressSpaceNotification *notification, klee::IConcretizer *concretizer,
+                    klee::IAddressSpaceListener *listener, klee::IConcretizer *concretizer,
                     const klee::ObjectStatePtr &dirtyMask);
 
     void update(klee::AddressSpace *addressSpace, AddressSpaceCache *asCache, const bool *active,
-                klee::IAddressSpaceNotification *notification, klee::IConcretizer *concretizer);
+                klee::IAddressSpaceListener *listener, klee::IConcretizer *concretizer);
 
     ////////////////////////////////////////////////////////////
     // The APIs below are for use by the engine only

@@ -37,28 +37,28 @@ namespace s2e {
 ObjectKey S2EExecutionStateMemory::s_dirtyMask;
 
 S2EExecutionStateMemory::S2EExecutionStateMemory()
-    : m_dirtyMask(nullptr), m_active(nullptr), m_asCache(nullptr), m_addressSpace(nullptr), m_notification(nullptr),
+    : m_dirtyMask(nullptr), m_active(nullptr), m_asCache(nullptr), m_addressSpace(nullptr), m_listener(nullptr),
       m_concretizer(nullptr) {
 }
 
 void S2EExecutionStateMemory::initialize(klee::AddressSpace *addressSpace, AddressSpaceCache *asCache,
-                                         const bool *active, klee::IAddressSpaceNotification *notification,
+                                         const bool *active, klee::IAddressSpaceListener *listener,
                                          klee::IConcretizer *concretizer, const klee::ObjectStatePtr &dirtyMask) {
     assert(!s_dirtyMask.address);
     s_dirtyMask = dirtyMask->getKey();
     dirtyMask->setName("DirtyMask");
 
-    update(addressSpace, asCache, active, notification, concretizer);
+    update(addressSpace, asCache, active, listener, concretizer);
 }
 
 void S2EExecutionStateMemory::update(klee::AddressSpace *addressSpace, AddressSpaceCache *asCache, const bool *active,
-                                     klee::IAddressSpaceNotification *notification, klee::IConcretizer *concretizer) {
+                                     klee::IAddressSpaceListener *listener, klee::IConcretizer *concretizer) {
     auto dirtyMaskObject = addressSpace->findObject(s_dirtyMask.address);
     m_dirtyMask = addressSpace->getWriteable(dirtyMaskObject);
 
     m_addressSpace = addressSpace;
     m_asCache = asCache;
-    m_notification = notification;
+    m_listener = listener;
     m_concretizer = concretizer;
     m_active = active;
 }

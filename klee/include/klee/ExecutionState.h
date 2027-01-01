@@ -21,7 +21,7 @@
 #include "klee/BitfieldSimplifier.h"
 #include "klee/Solver.h"
 #include "klee/util/Assignment.h"
-#include "IAddressSpaceNotification.h"
+#include "IAddressSpaceListener.h"
 
 #include "IExecutionState.h"
 #include "LLVMExecutionState.h"
@@ -43,7 +43,7 @@ llvm::raw_ostream &operator<<(llvm::raw_ostream &os, const MemoryMap &mm);
 class ExecutionState;
 using ExecutionStatePtr = boost::intrusive_ptr<ExecutionState>;
 
-class ExecutionState : public IExecutionState, public IAddressSpaceNotification {
+class ExecutionState : public IExecutionState, public IAddressSpaceListener {
 public:
     /// Set of objects that should not be merged by the base merge function.
     /// Overloaded functions will take care of it.
@@ -77,7 +77,7 @@ protected:
     ExecutionState(const ExecutionState &state) : m_addressSpace(state.m_addressSpace), llvm(state.llvm) {
         m_refCount = 0;
         m_solver = state.m_solver;
-        m_addressSpace.setState(this);
+        m_addressSpace.setListener(this);
         m_constraints = state.m_constraints;
         m_symbolics = state.m_symbolics;
         m_concolics = Assignment::create(true);

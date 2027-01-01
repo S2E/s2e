@@ -27,7 +27,7 @@
 
 #include <inttypes.h>
 #include <klee/AddressSpace.h>
-#include <klee/IAddressSpaceNotification.h>
+#include <klee/IAddressSpaceListener.h>
 #include <klee/IConcretizer.h>
 #include <klee/Memory.h>
 
@@ -81,7 +81,7 @@ protected:
 
     const bool *m_active;
     const bool *m_runningConcrete;
-    klee::IAddressSpaceNotification *m_notification;
+    klee::IAddressSpaceListener *m_listener;
     klee::IConcretizer *m_concretizer;
 
 private:
@@ -111,17 +111,16 @@ public:
     // The APIs below are for use by the engine only
     ////////////////////////////////////////////////////////////
 
-    S2EExecutionStateRegisters(const bool *active, const bool *running_concrete,
-                               klee::IAddressSpaceNotification *notification, klee::IConcretizer *concretizer)
-        : m_active(active), m_runningConcrete(running_concrete), m_notification(notification),
-          m_concretizer(concretizer) {};
+    S2EExecutionStateRegisters(const bool *active, const bool *running_concrete, klee::IAddressSpaceListener *listener,
+                               klee::IConcretizer *concretizer)
+        : m_active(active), m_runningConcrete(running_concrete), m_listener(listener), m_concretizer(concretizer) {};
 
     void initialize(klee::AddressSpace &addressSpace, const klee::ObjectStatePtr &symbolicRegs,
                     const klee::ObjectStatePtr &concreteRegs, const klee::ObjectStatePtr &cpuExecState,
                     const klee::ObjectStatePtr &cpuCaches);
 
     void update(klee::AddressSpace &addressSpace, const bool *active, const bool *running_concrete,
-                klee::IAddressSpaceNotification *notification, klee::IConcretizer *concretizer);
+                klee::IAddressSpaceListener *listener, klee::IConcretizer *concretizer);
 
     void copySymbRegs(bool toNative);
 

@@ -111,8 +111,8 @@ void AddressSpace::updateWritable(const ObjectStateConstPtr &os, const ObjectSta
 
 void AddressSpace::addressSpaceChange(const klee::ObjectKey &key, const ObjectStateConstPtr &oldState,
                                       const ObjectStatePtr &newState) {
-    if (m_state) {
-        m_state->addressSpaceChange(key, oldState, newState);
+    if (m_listener) {
+        m_listener->addressSpaceChange(key, oldState, newState);
     }
 }
 
@@ -168,7 +168,7 @@ ObjectStatePtr AddressSpace::getWriteable(const ObjectStateConstPtr &os) {
     return ret;
 }
 
-bool AddressSpace::splitMemoryObject(IAddressSpaceNotification &state, const ObjectStateConstPtr &originalObject,
+bool AddressSpace::splitMemoryObject(IAddressSpaceListener &state, const ObjectStateConstPtr &originalObject,
                                      ResolutionList &rl) {
     static const unsigned PAGE_SIZE = 0x1000;
     // Only split memory objects
@@ -345,8 +345,8 @@ bool AddressSpace::iterateWrite(uintptr_t address, size_t size, IterateWriteCb c
 
         auto newAllConcrete = wos->isAllConcrete();
         if ((oldAllConcrete != newAllConcrete) && wos->notifyOnConcretenessChange()) {
-            if (m_state) {
-                m_state->addressSpaceSymbolicStatusChange(wos, newAllConcrete);
+            if (m_listener) {
+                m_listener->addressSpaceSymbolicStatusChange(wos, newAllConcrete);
             }
         }
 

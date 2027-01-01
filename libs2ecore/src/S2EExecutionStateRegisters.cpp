@@ -68,7 +68,7 @@ void S2EExecutionStateRegisters::initialize(klee::AddressSpace &addressSpace, co
 }
 
 void S2EExecutionStateRegisters::update(klee::AddressSpace &addressSpace, const bool *active,
-                                        const bool *running_concrete, klee::IAddressSpaceNotification *notification,
+                                        const bool *running_concrete, klee::IAddressSpaceListener *listener,
                                         klee::IConcretizer *concretizer) {
     auto concreteState = addressSpace.findObject(s_concreteRegs.address);
     auto symbolicState = addressSpace.findObject(s_symbolicRegs.address);
@@ -81,7 +81,7 @@ void S2EExecutionStateRegisters::update(klee::AddressSpace &addressSpace, const 
     if (active && running_concrete) {
         m_runningConcrete = running_concrete;
         m_active = active;
-        m_notification = notification;
+        m_listener = listener;
         m_concretizer = concretizer;
     }
 }
@@ -251,7 +251,7 @@ bool S2EExecutionStateRegisters::readSymbolicRegion(unsigned offset, void *_buf,
 
         bool newAllConcrete = wos->isAllConcrete();
         if ((oldAllConcrete != newAllConcrete) && (wos->notifyOnConcretenessChange())) {
-            m_notification->addressSpaceSymbolicStatusChange(wos, newAllConcrete);
+            m_listener->addressSpaceSymbolicStatusChange(wos, newAllConcrete);
         }
 
         // XXX: endianness issues on the host...
@@ -288,7 +288,7 @@ void S2EExecutionStateRegisters::writeSymbolicRegion(unsigned offset, const void
 
         bool newAllConcrete = wos->isAllConcrete();
         if ((oldAllConcrete != newAllConcrete) && (wos->notifyOnConcretenessChange())) {
-            m_notification->addressSpaceSymbolicStatusChange(wos, newAllConcrete);
+            m_listener->addressSpaceSymbolicStatusChange(wos, newAllConcrete);
         }
     }
 
@@ -328,7 +328,7 @@ void S2EExecutionStateRegisters::writeSymbolicRegion(unsigned offset, klee::ref<
 
         bool newAllConcrete = m_symbolicRegs->isAllConcrete();
         if ((oldAllConcrete != newAllConcrete) && (m_symbolicRegs->notifyOnConcretenessChange())) {
-            m_notification->addressSpaceSymbolicStatusChange(m_symbolicRegs, newAllConcrete);
+            m_listener->addressSpaceSymbolicStatusChange(m_symbolicRegs, newAllConcrete);
         }
 
     } else {
@@ -356,7 +356,7 @@ void S2EExecutionStateRegisters::writeSymbolicRegionUnsafe(unsigned offset, klee
 
     bool newAllConcrete = m_symbolicRegs->isAllConcrete();
     if ((oldAllConcrete != newAllConcrete) && (m_symbolicRegs->notifyOnConcretenessChange())) {
-        m_notification->addressSpaceSymbolicStatusChange(m_symbolicRegs, newAllConcrete);
+        m_listener->addressSpaceSymbolicStatusChange(m_symbolicRegs, newAllConcrete);
     }
 }
 

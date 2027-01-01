@@ -11,7 +11,7 @@
 #define KLEE_ADDRESSSPACE_H
 
 #include "klee/Expr.h"
-#include "klee/IAddressSpaceNotification.h"
+#include "klee/IAddressSpaceListener.h"
 #include "klee/Internal/ADT/ImmutableMap.h"
 #include "klee/Memory.h"
 
@@ -82,8 +82,8 @@ private:
     using IterateWriteCb = std::function<bool(ObjectStatePtr &, unsigned offset, unsigned size)>;
     bool iterateWrite(uintptr_t hostAddress, size_t size, IterateWriteCb cb, AddressTranslator tr);
 
-    /// ExecutionState that owns this AddressSpace
-    IAddressSpaceNotification *m_state = nullptr;
+    /// Receives the changes of the address space. May be null.
+    IAddressSpaceListener *m_listener = nullptr;
 
 protected:
     /// Unsupported, use copy constructor
@@ -107,17 +107,17 @@ public:
     MemoryMap objects;
 
 public:
-    AddressSpace(IAddressSpaceNotification *state) : cowKey(1), m_state(state) {
+    AddressSpace(IAddressSpaceListener *listener) : cowKey(1), m_listener(listener) {
     }
 
-    AddressSpace(const AddressSpace &b) : cowKey(++b.cowKey), m_state(b.m_state), objects(b.objects) {
+    AddressSpace(const AddressSpace &b) : cowKey(++b.cowKey), m_listener(b.m_listener), objects(b.objects) {
     }
 
     ~AddressSpace() {
     }
 
-    void setState(IAddressSpaceNotification *state) {
-        m_state = state;
+    void setListener(IAddressSpaceListener *listener) {
+        m_listener = listener;
     }
 
     /// Add a binding to the address space.
@@ -139,7 +139,7 @@ public:
     /// When a symbolic memory address references an object
     /// that is too big, split it to simplify the task of
     /// the constraint solver.
-    bool splitMemoryObject(IAddressSpaceNotification &state, const ObjectStateConstPtr &object, ResolutionList &rl);
+    bool splitMemoryObject(IAddressSpaceListener &state, const ObjectStateConstPtr &object, ResolutionList &rl);
 
     /// \brief Obtain an ObjectState suitable for writing.
     ///
