@@ -17,7 +17,6 @@
 #include "klee/Memory.h"
 #include "klee/Searcher.h"
 #include "klee/SolverFactory.h"
-#include "klee/Stats/CoreStats.h"
 #include "klee/Stats/SolverStats.h"
 #include "klee/Stats/TimerStatIncrementer.h"
 #include "klee/TimingSolver.h"
@@ -637,7 +636,6 @@ void Executor::skipCurrentInstructionInForkedState(ExecutionStatePtr state, cons
 }
 
 void Executor::executeInstruction(ExecutionState &state, KInstruction *ki) {
-    *klee::stats::instructions += 1;
     auto &llvmState = state.llvm;
 
     Instruction *i = ki->inst;

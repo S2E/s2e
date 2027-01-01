@@ -44,6 +44,7 @@
 #include <klee/Internal/Module/KInstruction.h>
 #include <klee/Internal/Module/KModule.h>
 #include <klee/LLVMExecutionState.h>
+#include <klee/Stats/CoreStats.h>
 
 using namespace klee;
 using namespace llvm;
@@ -271,6 +272,32 @@ TEST(ExecutorTest, ConcreteAddReturnsCorrectValue) {
     auto *ce = dyn_cast<klee::ConstantExpr>(result);
     ASSERT_NE(ce, nullptr) << "Expected a constant (concrete) expression";
     EXPECT_EQ(ce->getZExtValue(), 8u);
+}
+
+/// Checks that the statistics count each instruction once. The two functions differ
+/// by three instructions.
+TEST(ExecutorTest, InstructionsAreCountedOnce) {
+    llvm::LLVMContext ctx;
+    TestExecutor executor(ctx);
+    auto i32 = llvm::Type::getInt32Ty(ctx);
+
+    auto countInstructions = [&](const char *name, unsigned addCount) {
+        auto fn = llvm::Function::Create(llvm::FunctionType::get(i32, {i32}, false), llvm::Function::ExternalLinkage,
+                                         name, executor.getLLVMModule());
+        llvm::IRBuilder<> builder(llvm::BasicBlock::Create(ctx, "entry", fn));
+        llvm::Value *value = fn->getArg(0);
+        for (unsigned i = 0; i < addCount; ++i) {
+            value = builder.CreateAdd(value, builder.getInt32(1));
+        }
+        builder.CreateRet(value);
+
+        auto state = executor.createState();
+        auto before = klee::stats::instructions->getValue();
+        executor.runFunction(*state, fn, {klee::ConstantExpr::create(5, Expr::Int32)});
+        return klee::stats::instructions->getValue() - before;
+    };
+
+    EXPECT_EQ(countInstructions("add4", 4) - countInstructions("add1", 1), 3u);
 }
 
 // ============================================================
