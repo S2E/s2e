@@ -679,17 +679,11 @@ klee::ref<klee::Expr> S2EExecutor::runStack(S2EExecutionState *state) {
 }
 
 bool S2EExecutor::finalizeTranslationBlockExec(S2EExecutionState *state) {
-    if (!state->m_needFinalizeTBExec)
-        return false;
-
-    state->m_needFinalizeTBExec = false;
-    state->m_inherited.m_forkAborted = false;
-
     if (state->interpreters().empty()) {
-        // The fork happened outside of a block, e.g., in an onTimer handler. There is
-        // nothing to finish, the state continues at the current program counter.
         return false;
     }
+
+    state->m_inherited.m_forkAborted = false;
 
     assert(!state->isRunningConcrete());
 
@@ -948,7 +942,6 @@ void S2EExecutor::notifyFork(ExecutionState &originalState, const klee::ref<Expr
         m_s2e->getCorePlugin()->onStateFork.emit(state, newStates, newConditions);
     } catch (CpuExitException e) {
         if (!state->interpreters().empty()) {
-            state->m_needFinalizeTBExec = true;
             state->m_inherited.m_forkAborted = true;
         }
         throw e;

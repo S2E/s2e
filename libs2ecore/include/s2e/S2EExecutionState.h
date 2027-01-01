@@ -98,8 +98,6 @@ class S2EExecutionState final : public klee::ExecutionState,
     /// in shared locations, for inactive - in ObjectStates.
     bool m_active;
 
-    bool m_needFinalizeTBExec;
-
     // A fork copies these members.
 
     /// The constraints, the concolic values, the symbolic arrays and the memory.

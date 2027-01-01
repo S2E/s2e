@@ -133,7 +133,10 @@ public:
     static uintptr_t executeTranslationBlockSlow(struct CPUX86State *env1, struct TranslationBlock *tb);
     static uintptr_t executeTranslationBlockFast(struct CPUX86State *env1, struct TranslationBlock *tb);
 
-    /* Returns true if the CPU loop must be exited */
+    /// Finishes the block that the state was running when it was forked or when a plugin
+    /// interrupted its fork. Does nothing if the stack of the state is empty.
+    ///
+    /// @return true if the CPU loop must be exited
     bool finalizeTranslationBlockExec(S2EExecutionState *state);
 
     void cleanupTranslationBlock(S2EExecutionState *state);
