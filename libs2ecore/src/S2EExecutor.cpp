@@ -975,7 +975,11 @@ bool S2EExecutor::finalizeTranslationBlockExec(S2EExecutionState *state) {
     state->m_needFinalizeTBExec = false;
     state->m_forkAborted = false;
 
-    assert(state->llvm.stack.size() != 1);
+    if (state->llvm.stack.size() == 1) {
+        // The fork happened outside of a block, e.g., in an onTimer handler. There is
+        // nothing to finish, the state continues at the current program counter.
+        return false;
+    }
 
     assert(!state->isRunningConcrete());
 
