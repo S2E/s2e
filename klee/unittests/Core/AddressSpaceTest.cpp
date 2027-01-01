@@ -25,15 +25,15 @@
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 
-#include <klee/AddressSpace.h>
-#include <klee/ExecutionState.h>
+#include <klee/Memory/AddressSpace.h>
+#include <klee/State/ExecutionState.h>
 
 using namespace klee;
 using ::testing::_;
 
 namespace {
 
-class TestAsNotify : public IAddressSpaceNotification {
+class TestAsNotify : public IAddressSpaceListener {
 public:
     MOCK_METHOD(void, addressSpaceChange,
                 (const ObjectKey &key, const ObjectStateConstPtr &oldState, const ObjectStatePtr &newState),
@@ -343,7 +343,7 @@ TEST(AddressSpaceTest, ObjectSplit) {
         ResolutionList rl;
         EXPECT_CALL(notify, addressSpaceChange).Times(33);
         EXPECT_CALL(notify, addressSpaceObjectSplit).Times(1);
-        EXPECT_EQ(as->splitMemoryObject(notify, os, rl), true);
+        EXPECT_EQ(as->splitMemoryObject(os, rl), true);
         EXPECT_EQ(rl.size(), 0x1000u / 128u);
     }
 

@@ -23,20 +23,23 @@
 
 #include <vector>
 
-#include <klee/Executor.h>
 #include <klee/Expr.h>
+#include <klee/Interpreter/LLVMInterpreter.h>
 #include <llvm/ADT/SmallVector.h>
 #include <llvm/IR/Module.h>
 
 namespace s2e {
 
-void handleForkAndConcretize(klee::Executor *executor, klee::ExecutionState *state, klee::KInstruction *target,
+void handleForkAndConcretize(klee::LLVMInterpreter *interpreter, klee::ExecutionState *state,
+                             klee::LLVMInterpreterState &llvmState, klee::KInstruction *target,
                              std::vector<klee::ref<klee::Expr>> &args);
 
-void handlerAfterMemoryAccess(klee::Executor *executor, klee::ExecutionState *state, klee::KInstruction *target,
+void handlerAfterMemoryAccess(klee::LLVMInterpreter *interpreter, klee::ExecutionState *state,
+                              klee::LLVMInterpreterState &llvmState, klee::KInstruction *target,
                               std::vector<klee::ref<klee::Expr>> &args);
 
-typedef void (*FunctionHandler)(klee::Executor *executor, klee::ExecutionState *state, klee::KInstruction *target,
+typedef void (*FunctionHandler)(klee::LLVMInterpreter *interpreter, klee::ExecutionState *state,
+                                klee::LLVMInterpreterState &llvmState, klee::KInstruction *target,
                                 std::vector<klee::ref<klee::Expr>> &arguments);
 
 struct Handler {

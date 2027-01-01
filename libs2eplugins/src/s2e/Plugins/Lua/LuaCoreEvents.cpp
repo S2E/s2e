@@ -128,14 +128,17 @@ void LuaCoreEvents::onStateKill(S2EExecutionState *state) {
     }
 }
 
+/// Calls the Lua function with the current state. No translation block runs at that time.
 void LuaCoreEvents::onTimer() {
     lua_State *L = s2e()->getConfig()->getState();
+    LuaS2EExecutionState luaS2EState(g_s2e_state.get(), false);
     LuaInstrumentationState luaInstrumentation;
 
     lua_getglobal(L, m_onTimer.c_str());
+    Lunar<LuaS2EExecutionState>::push(L, &luaS2EState);
     Lunar<LuaInstrumentationState>::push(L, &luaInstrumentation);
 
-    callLuaFunction(L, 1, 0);
+    callLuaFunction(L, 2, 0);
 
     if (luaInstrumentation.exitCpuLoop()) {
         throw CpuExitException();

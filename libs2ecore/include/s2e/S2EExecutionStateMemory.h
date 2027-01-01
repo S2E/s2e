@@ -25,8 +25,7 @@
 
 #define S2E_EXECUTION_STATE_MEMORY
 
-#include <klee/IAddressSpaceNotification.h>
-#include <klee/IConcretizer.h>
+#include <klee/State/IConcretizer.h>
 #include "AddressSpaceCache.h"
 
 namespace s2e {
@@ -38,21 +37,28 @@ class S2EExecutionStateMemory {
 protected:
     static klee::ObjectKey s_dirtyMask;
     klee::ObjectStatePtr m_dirtyMask;
-    const bool *m_active;
-    AddressSpaceCache *m_asCache;
-    klee::AddressSpace *m_addressSpace;
-    klee::IAddressSpaceNotification *m_notification;
-    klee::IConcretizer *m_concretizer;
+    klee::AddressSpace &m_addressSpace;
+    AddressSpaceCache &m_asCache;
+    const bool &m_active;
+    klee::IConcretizer &m_concretizer;
 
 public:
-    S2EExecutionStateMemory();
+    S2EExecutionStateMemory(klee::AddressSpace &addressSpace, AddressSpaceCache &asCache, const bool &active,
+                            klee::IConcretizer &concretizer);
 
-    void initialize(klee::AddressSpace *addressSpace, AddressSpaceCache *asCache, const bool *active,
-                    klee::IAddressSpaceNotification *notification, klee::IConcretizer *concretizer,
-                    const klee::ObjectStatePtr &dirtyMask);
+    /// The copy would refer to the address space of the original.
+    S2EExecutionStateMemory(const S2EExecutionStateMemory &) = delete;
 
-    void update(klee::AddressSpace *addressSpace, AddressSpaceCache *asCache, const bool *active,
-                klee::IAddressSpaceNotification *notification, klee::IConcretizer *concretizer);
+    /// Creates the memory of a new state, whose parts are the other arguments. The copy
+    /// shares the dirty mask with the original until acquireObjects() runs.
+    S2EExecutionStateMemory(const S2EExecutionStateMemory &o, klee::AddressSpace &addressSpace,
+                            AddressSpaceCache &asCache, const bool &active, klee::IConcretizer &concretizer);
+
+    void initialize(const klee::ObjectStatePtr &dirtyMask);
+
+    /// Gets a writable dirty mask from the address space. Both states must do this
+    /// after a fork, see S2EExecutionState::acquireObjects().
+    void acquireObjects();
 
     ////////////////////////////////////////////////////////////
     // The APIs below are for use by the engine only
@@ -62,6 +68,9 @@ public:
     uint8_t readDirtyMask(uint64_t host_address);
     void writeDirtyMask(uint64_t host_address, uint8_t val);
     void registerDirtyMask(uint64_t host_address, uint64_t size);
+
+    /// Combines the dirty mask with that of a state that is being merged into this one.
+    void mergeDirtyMask(const S2EExecutionStateMemory &b);
 
     static const klee::ObjectKey &getDirtyMask() {
         return s_dirtyMask;
@@ -155,7 +164,7 @@ public:
             return false;
         }
 
-        expr = klee::ConstantExpr::create(m_concretizer->concretize(expr, "readMemory", !addConstraint), sizeof(T) * 8);
+        expr = klee::ConstantExpr::create(m_concretizer.concretize(expr, "readMemory", !addConstraint), sizeof(T) * 8);
         klee::ConstantExpr *ce = dyn_cast<klee::ConstantExpr>(expr);
         assert(ce && "Broken solver");
 

@@ -7,8 +7,8 @@
 //
 //===----------------------------------------------------------------------===//
 
-#ifndef KLEE_STATISTIC_H
-#define KLEE_STATISTIC_H
+#ifndef KLEE_STATS_STATISTIC_H
+#define KLEE_STATS_STATISTIC_H
 
 #include <atomic>
 #include <memory>

@@ -30,7 +30,8 @@
 #include <stdint.h>
 #include <vector>
 
-#include <klee/AddressSpace.h>
+#include <klee/Memory/AddressSpace.h>
+#include "InitialStateTag.h"
 
 #include "s2e_block.h"
 
@@ -56,7 +57,9 @@ private:
     static uint64_t getBlockDeviceStart(struct S2EBlockDevice *dev);
 
 public:
-    S2EDeviceState() : m_deviceState(nullptr) {};
+    explicit S2EDeviceState(InitialStateTag) : m_deviceState(nullptr) {
+    }
+
     S2EDeviceState(const S2EDeviceState &state) = default;
 
     int putBuffer(const uint8_t *buf, int64_t pos, int size);

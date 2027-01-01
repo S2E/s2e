@@ -26,7 +26,7 @@
 #include <iomanip>
 
 #include <boost/regex.hpp>
-#include <klee/Internal/ADT/ImmutableMap.h>
+#include <klee/ADT/ImmutableMap.h>
 #include <s2e/Plugins/OSMonitors/Linux/LinuxMonitor.h>
 #include <s2e/Plugins/OSMonitors/Windows/WindowsCrashMonitor.h>
 #include <s2e/S2E.h>
@@ -197,7 +197,7 @@ void TestCaseGenerator::generateTestCases(S2EExecutionState *state, const std::s
     getInfoStream(state) << "generating test case at address " << hexval(state->regs()->getPc()) << '\n';
 
     ConcreteInputs inputs;
-    bool success = state->getSymbolicSolution(inputs);
+    bool success = state->symbolic().getSymbolicSolution(inputs);
 
     if (!success) {
         getWarningsStream(state) << "Could not get symbolic solutions" << '\n';

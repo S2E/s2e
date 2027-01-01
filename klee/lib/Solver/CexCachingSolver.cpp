@@ -7,17 +7,18 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "klee/Solver.h"
+#include "klee/Solver/Solver.h"
 
-#include "klee/Constraints.h"
+#include "klee/ADT/MapOfSets.h"
+#include "klee/Constraints/ConstraintManager.h"
+#include "klee/Evaluator/Assignment.h"
 #include "klee/Expr.h"
-#include "klee/Internal/ADT/MapOfSets.h"
-#include "klee/SolverImpl.h"
+#include "klee/ExprUtils/ExprUtil.h"
+#include "klee/ExprUtils/ExprVisitor.h"
+#include "klee/Solver/SolverImpl.h"
 #include "klee/Stats/TimerStatIncrementer.h"
-#include "klee/util/Assignment.h"
-#include "klee/util/ExprUtil.h"
-#include "klee/util/ExprVisitor.h"
 
+#include "klee/Solver/SolverBuilders.h"
 #include "klee/Stats/SolverStats.h"
 
 #include "llvm/Support/CommandLine.h"

@@ -152,7 +152,7 @@ private:
 };
 
 /// InstructionOperandTypeCheckPass - Type checks the types of instruction
-/// operands to check that they conform to invariants expected by the Executor.
+/// operands to check that they conform to invariants expected by the Interpreter.
 ///
 /// This is a ModulePass because other pass types are not meant to maintain
 /// state between calls.

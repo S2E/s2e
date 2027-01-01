@@ -31,7 +31,7 @@
 #define Z3BUILDER_H_
 
 #include "klee/Expr.h"
-#include "klee/util/ExprHashMap.h"
+#include "klee/ExprUtils/ExprHashMap.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/ImmutableMap.h"
 

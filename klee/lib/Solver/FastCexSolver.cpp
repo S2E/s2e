@@ -8,16 +8,18 @@
 //===----------------------------------------------------------------------===//
 
 #include <klee/Common.h>
-#include "klee/Solver.h"
+#include "klee/Solver/Solver.h"
 
-#include "klee/Constraints.h"
+#include "klee/Constraints/ConstraintManager.h"
+#include "klee/Evaluator/ExprEvaluator.h"
+#include "klee/Evaluator/ExprRangeEvaluator.h"
 #include "klee/Expr.h"
-#include "klee/IncompleteSolver.h"
-#include "klee/util/ExprEvaluator.h"
-#include "klee/util/ExprRangeEvaluator.h"
-#include "klee/util/ExprVisitor.h"
+#include "klee/ExprUtils/ExprVisitor.h"
+#include "klee/Solver/IncompleteSolver.h"
 // FIXME: Use APInt.
-#include "klee/Internal/Support/IntEvaluation.h"
+#include "klee/Solver/SolverBuilders.h"
+#include "klee/Solver/StagedSolverImpl.h"
+#include "klee/Support/IntEvaluation.h"
 
 #include <cassert>
 #include <iostream>

@@ -8,9 +8,9 @@
 //===----------------------------------------------------------------------===//
 #include "QueryLoggingSolver.h"
 #include "klee/Config/config.h"
-#include "klee/Internal/System/Time.h"
 #include "klee/Stats/Statistic.h"
 #include "klee/Stats/StatisticManager.h"
+#include "klee/Support/Time.h"
 #ifdef HAVE_ZLIB_H
 #include "klee/Internal/Support/CompressionStream.h"
 #include "klee/Internal/Support/ErrorHandling.h"

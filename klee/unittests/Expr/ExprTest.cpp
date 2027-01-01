@@ -11,7 +11,7 @@
 #include "gtest/gtest.h"
 
 #include <klee/Expr.h>
-#include <klee/Memory.h>
+#include <klee/Memory/ObjectState.h>
 #include <llvm/Support/Casting.h>
 
 using namespace klee;

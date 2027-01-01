@@ -28,7 +28,7 @@
 
 #include <chrono>
 #include <fstream>
-#include <klee/SolverFactory.h>
+#include <klee/Solver/SolverFactory.h>
 #include <llvm/Support/raw_ostream.h>
 #include <map>
 #include <memory>

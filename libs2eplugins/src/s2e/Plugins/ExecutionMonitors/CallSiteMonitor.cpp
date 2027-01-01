@@ -25,7 +25,7 @@
 #include <s2e/S2E.h>
 #include <s2e/Utils.h>
 
-#include <klee/Internal/ADT/ImmutableSet.h>
+#include <klee/ADT/ImmutableSet.h>
 
 #include <s2e/cpu.h>
 

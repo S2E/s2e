@@ -31,8 +31,8 @@
 #include <s2e/Utils.h>
 #include <s2e/cpu.h>
 
-#include <klee/Solver.h>
-#include <klee/util/ExprTemplates.h>
+#include <klee/ExprUtils/ExprTemplates.h>
+#include <klee/Solver/Solver.h>
 
 #include <iostream>
 
@@ -384,7 +384,7 @@ void DecreeMonitor::handleFdWait(S2EExecutionState *state, S2E_DECREEMON_COMMAND
 
         /*state->regs()->write<target_ulong>(CPU_OFFSET(eip), state->regs()->getPc() + 10);
 
-        Executor::StatePair sp = s2e()->getExecutor()->fork(*state, condition, false);
+        StatePair sp = s2e()->getExecutor()->fork(*state, condition, false);
         s2e()->getExecutor()->notifyFork(*state, condition, sp);
 
         throw CpuExitException();*/
@@ -467,9 +467,9 @@ target_ulong DecreeMonitor::getTaskStructPtr(S2EExecutionState *state) {
 
 uint64_t DecreeMonitor::getMaxValue(S2EExecutionState *state, ref<Expr> value) {
     std::pair<ref<Expr>, ref<Expr>> range;
-    Query query(state->constraints(), value);
+    Query query(state->symbolic().constraints(), value);
 
-    range = state->solver()->getRange(query);
+    range = state->symbolic().solver()->getRange(query);
 
     return dyn_cast<ConstantExpr>(range.second)->getZExtValue();
 }
@@ -494,7 +494,7 @@ void DecreeMonitor::handleSymbolicSize(S2EExecutionState *state, uint64_t pid, u
     bool isSeedState = m_seedSearcher ? m_seedSearcher->isSeedState(state) : false;
     s2e_assert(state, !isSeedState, "Concolics will be recomputed because of keepConditionTrueInCurrentState=true");
 
-    Executor::StatePair sp = s2e()->getExecutor()->forkCondition(state, sizeIsSafe, true);
+    StatePair sp = s2e()->getExecutor()->forkCondition(state, sizeIsSafe, true);
 
     if (sp.first) {
         auto s = dynamic_pointer_cast<S2EExecutionState>(sp.first);

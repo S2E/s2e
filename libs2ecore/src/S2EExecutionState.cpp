@@ -31,14 +31,15 @@
 #include <s2e/Utils.h>
 #include <s2e/s2e_config.h>
 
+#include <klee/Common.h>
 #include <klee/Context.h>
-#include <klee/Memory.h>
-#include <klee/Solver.h>
+#include <klee/Memory/ObjectState.h>
+#include <klee/Solver/Solver.h>
 #include <s2e/S2E.h>
 #include <s2e/Utils.h>
 #include <s2e/s2e_libcpu.h>
 
-#include <klee/util/ExprPPrinter.h>
+#include <klee/Printer/ExprPPrinter.h>
 #include <llvm/Support/CommandLine.h>
 #include <s2e/CorePlugin.h>
 
@@ -64,6 +65,12 @@ namespace {
     StateSharedMemory("state-shared-memory",
             llvm::cl::desc("Allow unimportant memory regions (like video RAM) to be shared between states"),
             llvm::cl::init(true));
+
+    // This is false by default to avoid the overhead of printing large expressions.
+    llvm::cl::opt<bool>
+    PrintConcretizedExpression("print-concretized-expression",
+            llvm::cl::desc("Print concretized expression."),
+            llvm::cl::init(false));
 }
 // clang-format on
 
@@ -73,14 +80,22 @@ using namespace klee;
 
 unsigned S2EExecutionState::s_lastSymbolicId = 0;
 
-S2EExecutionState::S2EExecutionState(klee::KFunction *kf)
-    : klee::ExecutionState(kf), m_stateID(g_s2e->fetchAndIncrementStateId()), m_startSymbexAtPC((uint64_t) -1),
-      m_active(true), m_zombie(false), m_yielded(false), m_runningConcrete(true), m_pinned(false),
-      m_isStateSwitchForbidden(false), m_asCache(&addressSpace()),
-      m_registers(&m_active, &m_runningConcrete, this, this), m_memory(), m_lastS2ETb(nullptr),
-      m_needFinalizeTBExec(false), m_forkAborted(false), m_nextSymbVarId(0), m_tlb(&m_asCache, &m_registers, &m_active),
-      m_runningExceptionEmulationCode(false) {
-    m_guid = m_stateID;
+S2EExecutionState::S2EExecutionState(LLVMInterpreter &interpreter)
+    : m_stateID(g_s2e->fetchAndIncrementStateId()), m_guid(m_stateID), m_active(true), m_symbolic(*this, *this),
+      m_llvm(m_symbolic, interpreter), m_interpreters({&m_llvm}), m_inherited(InitialStateTag()),
+      m_asCache(m_symbolic.addressSpace()), m_registers(m_active, m_inherited.m_runningConcrete, *this, m_symbolic),
+      m_memory(m_symbolic.addressSpace(), m_asCache, m_active, m_symbolic), m_deviceState(InitialStateTag()),
+      m_pluginState(InitialStateTag()), m_tlb(m_asCache, m_registers, m_active) {
+}
+
+S2EExecutionState::S2EExecutionState(const S2EExecutionState &o, const AssignmentPtr &concolics)
+    : m_stateID(g_s2e->fetchAndIncrementStateId()), m_guid(m_stateID), m_active(false),
+      m_symbolic(o.m_symbolic, concolics, *this, *this), m_llvm(o.m_llvm, m_symbolic),
+      m_interpreters(o.m_interpreters, {&m_llvm}), m_inherited(o.m_inherited),
+      m_asCache(o.m_asCache, m_symbolic.addressSpace()),
+      m_registers(o.m_registers, m_active, m_inherited.m_runningConcrete, *this, m_symbolic),
+      m_memory(o.m_memory, m_symbolic.addressSpace(), m_asCache, m_active, m_symbolic), m_deviceState(o.m_deviceState),
+      m_pluginState(o.m_pluginState), m_tlb(m_asCache, m_registers, m_active) {
 }
 
 S2EExecutionState::~S2EExecutionState() {
@@ -95,16 +110,14 @@ void S2EExecutionState::assignGuid(uint64_t guid) {
 
 /***/
 
-ExecutionStatePtr S2EExecutionState::clone() {
-    // When cloning, all ObjectState become not owned by neither of states.
-    // This means that we must clean owned-by-us flag in S2E TLB.
-    assert(m_active);
-
+void S2EExecutionState::saveActiveState() {
     // The kvm client must not touch the devices between the flush and the save
     s2e_kvm_begin_state_switch();
 
     s2e_kvm_flush_disk();
 
+    // The copy of the address space takes the ownership of all objects away from both
+    // states, so the TLB must not mark any object as owned.
     m_tlb.clearTlbOwnership();
 #if defined(SE_ENABLE_PHYSRAM_TLB)
     m_tlb.clearRamTlb();
@@ -116,23 +129,24 @@ ExecutionStatePtr S2EExecutionState::clone() {
 
     cpu_disable_ticks();
     s2e_kvm_save_device_state();
-    m_timersState = timers_state;
+    m_inherited.m_timersState = timers_state;
     s2e_kvm_end_state_switch();
     cpu_enable_ticks();
+}
 
-    S2EExecutionState *ret = new S2EExecutionState(*this);
+void S2EExecutionState::acquireObjects() {
+    m_registers.acquireObjects(m_symbolic.addressSpace());
+    m_memory.acquireObjects();
+}
 
-    ret->m_stateID = g_s2e->fetchAndIncrementStateId();
-    ret->m_guid = ret->m_stateID;
+S2EExecutionStatePtr S2EExecutionState::clone(const AssignmentPtr &concolics) {
+    assert(m_active);
 
-    ret->m_tlb.assignNewState(&ret->m_asCache, &ret->m_registers, &ret->m_active);
-    ret->m_registers.update(ret->addressSpace(), &ret->m_active, &ret->m_runningConcrete, ret, ret);
-    ret->m_asCache.update(&ret->addressSpace());
-    m_registers.update(addressSpace(), &m_active, &m_runningConcrete, this, this);
-    m_memory.update(&addressSpace(), &m_asCache, &m_active, this, this);
-    ret->m_memory.update(&ret->addressSpace(), &ret->m_asCache, &ret->m_active, ret, ret);
-
-    return ret;
+    saveActiveState();
+    S2EExecutionStatePtr child = new S2EExecutionState(*this, concolics);
+    acquireObjects();
+    child->acquireObjects();
+    return child;
 }
 
 void S2EExecutionState::registerRam(uint64_t size, uint64_t hostAddress, bool isSharedConcrete, const char *name) {
@@ -146,7 +160,7 @@ void S2EExecutionState::registerRam(uint64_t size, uint64_t hostAddress, bool is
 
     for (uint64_t addr = hostAddress; addr < hostAddress + size; addr += SE_RAM_OBJECT_SIZE) {
 
-        auto os = addExternalObject((void *) addr, SE_RAM_OBJECT_SIZE, false, isSharedConcrete);
+        auto os = symbolic().addExternalObject((void *) addr, SE_RAM_OBJECT_SIZE, false, isSharedConcrete);
 
         os->setMemoryPage(true);
 
@@ -162,7 +176,7 @@ void S2EExecutionState::registerRam(uint64_t size, uint64_t hostAddress, bool is
 #endif
 
         if (isSharedConcrete && !StateSharedMemory) {
-            m_saveOnContextSwitch.push_back(os->getKey());
+            m_inherited.m_saveOnContextSwitch.push_back(os->getKey());
         }
     }
 
@@ -189,9 +203,9 @@ void S2EExecutionState::registerRam(uint64_t size, uint64_t hostAddress, bool is
 }
 
 void S2EExecutionState::saveSharedConcreteMemory() {
-    for (auto &mo : m_saveOnContextSwitch) {
-        auto os = addressSpace().findObject(mo.address);
-        auto wos = addressSpace().getWriteable(os);
+    for (auto &mo : m_inherited.m_saveOnContextSwitch) {
+        auto os = symbolic().addressSpace().findObject(mo.address);
+        auto wos = symbolic().addressSpace().getWriteable(os);
         uint8_t *store = wos->getConcreteBuffer();
         assert(store);
         memcpy(store, (uint8_t *) mo.address, mo.size);
@@ -199,8 +213,8 @@ void S2EExecutionState::saveSharedConcreteMemory() {
 }
 
 void S2EExecutionState::restoreSharedConcreteMemory() {
-    for (auto &mo : m_saveOnContextSwitch) {
-        auto os = addressSpace().findObject(mo.address);
+    for (auto &mo : m_inherited.m_saveOnContextSwitch) {
+        auto os = symbolic().addressSpace().findObject(mo.address);
         const uint8_t *store = os->getConcreteBuffer();
         assert(store);
         memcpy((uint8_t *) mo.address, store, mo.size);
@@ -210,11 +224,11 @@ void S2EExecutionState::restoreSharedConcreteMemory() {
 /***/
 
 void S2EExecutionState::enableForking() {
-    if (!forkDisabled) {
+    if (!m_inherited.m_forkDisabled) {
         return;
     }
 
-    forkDisabled = false;
+    m_inherited.m_forkDisabled = false;
 
     if (PrintForkingStatus) {
         g_s2e->getInfoStream(this) << "Enabled forking"
@@ -224,11 +238,11 @@ void S2EExecutionState::enableForking() {
 }
 
 void S2EExecutionState::disableForking() {
-    if (forkDisabled) {
+    if (m_inherited.m_forkDisabled) {
         return;
     }
 
-    forkDisabled = true;
+    m_inherited.m_forkDisabled = true;
 
     if (PrintForkingStatus) {
         g_s2e->getInfoStream(this) << "Disabled forking"
@@ -238,7 +252,7 @@ void S2EExecutionState::disableForking() {
 }
 
 void S2EExecutionState::switchToConcrete() {
-    assert(!m_runningConcrete);
+    assert(!m_inherited.m_runningConcrete);
 
     if (PrintModeSwitch) {
         g_s2e->getInfoStream(this) << "Switching to concrete execution at pc = " << hexval(regs()->getPc()) << '\n';
@@ -247,11 +261,11 @@ void S2EExecutionState::switchToConcrete() {
     // assert(os->isAllConcrete());
     m_registers.copySymbRegs(true);
 
-    m_runningConcrete = true;
+    m_inherited.m_runningConcrete = true;
 }
 
 void S2EExecutionState::switchToSymbolic() {
-    assert(m_runningConcrete);
+    assert(m_inherited.m_runningConcrete);
 
     if (PrintModeSwitch) {
         g_s2e->getInfoStream(this) << "Switching to symbolic execution at pc = " << hexval(regs()->getPc()) << '\n';
@@ -264,7 +278,7 @@ void S2EExecutionState::switchToSymbolic() {
     // translated code.
 
     m_registers.copySymbRegs(false);
-    m_runningConcrete = false;
+    m_inherited.m_runningConcrete = false;
 }
 
 // This function must be called just after the machine call instruction
@@ -316,7 +330,7 @@ TranslationBlock *S2EExecutionState::getTb() const {
 std::string S2EExecutionState::getUniqueVarName(const std::string &name, std::string &rawVar) {
     std::stringstream ss;
 
-    ss << "v" << (m_nextSymbVarId++) << "_" << name << "_" << s_lastSymbolicId;
+    ss << "v" << (m_inherited.m_nextSymbVarId++) << "_" << name << "_" << s_lastSymbolicId;
     s_lastSymbolicId++;
 
     std::string original = ss.str();
@@ -346,11 +360,7 @@ ref<Expr> S2EExecutionState::createSymbolicValue(const std::string &name, Expr::
 
     auto array = Array::create(sname, bytes, nullptr, nullptr, name);
 
-    m_symbolics.push_back(array);
-
-    if (bufferSize == bytes) {
-        m_concolics->add(array, buffer);
-    }
+    symbolic().addSymbolicArray(array, buffer);
 
     ref<Expr> ret = ReadExpr::createTempRead(array, width);
 
@@ -401,11 +411,7 @@ std::vector<ref<Expr>> S2EExecutionState::createSymbolicArray(const std::string 
     // Add it to the set of symbolic expressions, to be able to generate
     // test cases later.
     // Dummy memory object
-    m_symbolics.push_back(array);
-
-    if (concreteBuffer.size() == size) {
-        m_concolics->add(array, concreteBuffer);
-    }
+    symbolic().addSymbolicArray(array, concreteBuffer);
 
     g_s2e->getCorePlugin()->onSymbolicVariableCreation.emit(this, name, result, array);
 #else
@@ -450,8 +456,8 @@ void S2EExecutionState::jumpToSymbolicCpp() {
     if (!isRunningConcrete()) {
         return;
     }
-    m_toRunSymbolically.insert(std::make_pair(regs()->getPc(), regs()->getPageDir()));
-    m_startSymbexAtPC = regs()->getPc();
+    m_inherited.m_toRunSymbolically.insert(std::make_pair(regs()->getPc(), regs()->getPageDir()));
+    m_inherited.m_startSymbexAtPC = regs()->getPc();
 
     // XXX: how to make this cleaner?
     g_s2e->getExecutor()->updateConcreteFastPath(this);
@@ -463,8 +469,8 @@ void S2EExecutionState::jumpToSymbolicCpp() {
 void S2EExecutionState::jumpToSymbolic() {
     assert(isActive() && isRunningConcrete());
 
-    m_toRunSymbolically.insert(std::make_pair(regs()->getPc(), regs()->getPageDir()));
-    m_startSymbexAtPC = regs()->getPc();
+    m_inherited.m_toRunSymbolically.insert(std::make_pair(regs()->getPc(), regs()->getPageDir()));
+    m_inherited.m_startSymbexAtPC = regs()->getPc();
 
     // XXX: how to make this cleaner?
     g_s2e->getExecutor()->updateConcreteFastPath(this);
@@ -489,10 +495,7 @@ void S2EExecutionState::yield() {
 
 /***/
 
-bool S2EExecutionState::merge(const ExecutionState &_b) {
-    assert(dynamic_cast<const S2EExecutionState *>(&_b));
-    const S2EExecutionState &b = static_cast<const S2EExecutionState &>(_b);
-
+bool S2EExecutionState::merge(const S2EExecutionState &b) {
     assert(!m_active && !b.m_active);
 
     llvm::raw_ostream &s = g_s2e->getInfoStream(this);
@@ -502,39 +505,24 @@ bool S2EExecutionState::merge(const ExecutionState &_b) {
     }
 
     // Check CPUX86State
-    {
-        if (m_registers.compareArchitecturalConcreteState(b.m_registers)) {
-            if (DebugLogStateMerge) {
-                s << "merge failed: different concrete cpu state" << '\n';
-            }
-            return false;
+    if (m_registers.compareArchitecturalConcreteState(b.m_registers)) {
+        if (DebugLogStateMerge) {
+            s << "merge failed: different concrete cpu state" << '\n';
         }
-    }
-
-    if (!ExecutionState::merge(b)) {
         return false;
     }
 
-    // Merge the dirty masks by clearing the bits that differ. A cleared bit
-    // sends the next write to that page through the slow path, which costs
-    // performance but never correctness. TLB entries cache the bit as
-    // TLB_NOTDIRTY, so a TLB filled from the old mask would be stale. This
-    // state is inactive here and has no TLB: doStateSwitch() flushes the
-    // TLB when the state is activated again, and every entry filled after
-    // that reads the merged mask.
-    {
-        auto &dirtyMask = S2EExecutionStateMemory::getDirtyMask();
-        auto os = addressSpace().findObject(dirtyMask.address);
-        auto wos = addressSpace().getWriteable(os);
-        uint8_t *dirtyMaskA = wos->getConcreteBuffer();
-        const uint8_t *dirtyMaskB = b.addressSpace().findObject(dirtyMask.address)->getConcreteBuffer();
-
-        for (unsigned i = 0; i < dirtyMask.size; ++i) {
-            if (dirtyMaskA[i] != dirtyMaskB[i]) {
-                dirtyMaskA[i] = 0;
-            }
-        }
+    if (!interpreters().mergeable(b.interpreters())) {
+        return false;
     }
+
+    auto inA = symbolic().merge(b.symbolic());
+    if (!inA) {
+        return false;
+    }
+
+    interpreters().merge(b.interpreters(), inA);
+    m_memory.mergeDirtyMask(b.m_memory);
 
     return true;
 }
@@ -554,18 +542,18 @@ bool S2EExecutionState::merge(const ExecutionState &_b) {
 bool S2EExecutionState::testConstraints(const std::vector<ref<Expr>> &c, ConstraintManager *newConstraints,
                                         Assignment *newConcolics) {
 #ifdef CONFIG_SYMBEX_MP
-    ConstraintManager tmpConstraints = constraints();
+    ConstraintManager tmpConstraints = symbolic().constraints();
     foreach2 (it, c.begin(), c.end()) {
         s2e_assert(this, !(isa<ConstantExpr>(*it) && dyn_cast<ConstantExpr>(*it)->isFalse()),
                    "Attempt to add invalid (false) constraint");
         tmpConstraints.addConstraint(*it);
     }
 
-    ArrayVec symbObjects = symbolics();
+    ArrayVec symbObjects = symbolic().arrays();
 
     std::vector<std::vector<unsigned char>> concreteObjects;
-    if (!solver()->getInitialValues(Query(tmpConstraints, ConstantExpr::create(0, Expr::Bool)), symbObjects,
-                                    concreteObjects)) {
+    if (!symbolic().solver()->getInitialValues(Query(tmpConstraints, ConstantExpr::create(0, Expr::Bool)), symbObjects,
+                                               concreteObjects)) {
         return false;
     }
 
@@ -585,18 +573,29 @@ bool S2EExecutionState::testConstraints(const std::vector<ref<Expr>> &c, Constra
 
 /***/
 
-uint64_t S2EExecutionState::concretize(klee::ref<klee::Expr> expression, const std::string &reason, bool silent) {
-#ifdef CONFIG_SYMBEX_MP
-    if (silent) {
-        return this->toConstantSilent(expression)->getZExtValue();
-    } else {
-        return this->toConstant(expression, reason.c_str())->getZExtValue();
+void S2EExecutionState::onConcretize(const ref<Expr> &e, const ref<ConstantExpr> &value, const std::string &reason) {
+    std::string s;
+    llvm::raw_string_ostream os(s);
+
+    os << "silently concretizing ";
+
+    if (!m_interpreters.empty()) {
+        os << "(instruction: ";
+        m_interpreters.top().printInstruction(os);
+        os << ") ";
     }
-#else
-    ConstantExpr *ce = dyn_cast<ConstantExpr>(expression);
-    assert(ce && "Expression must be constant here");
-    return ce->getZExtValue();
-#endif
+
+    os << "(reason: " << reason << ") ";
+
+    if (PrintConcretizedExpression) {
+        os << " expression " << e;
+    }
+
+    os << " to value " << value;
+
+    os.flush();
+
+    klee_warning_external(reason.c_str(), "%s", s.c_str());
 }
 
 void S2EExecutionState::addressSpaceChange(const klee::ObjectKey &key, const klee::ObjectStateConstPtr &oldState,
@@ -646,11 +645,11 @@ void S2EExecutionState::addressSpaceObjectSplit(const ObjectStateConstPtr &oldOb
  * TODO: move this to the translator?
  */
 bool S2EExecutionState::getStaticBranchTargets(uint64_t *truePc, uint64_t *falsePc) {
-    if (llvm.stack.size() == 1) {
+    if (interpreters().empty() || &interpreters().top() != &m_llvm) {
         return false;
     }
 
-    const llvm::Instruction *instr = llvm.pc->inst;
+    const llvm::Instruction *instr = m_llvm.pc->inst;
 
     // Check whether we are the first instruction of the block.
     const llvm::BasicBlock *BB = instr->getParent();
@@ -823,7 +822,7 @@ static inline void s2e_dma_rw(uint64_t hostAddress, uint8_t *buf, unsigned size,
         if (te->host_page == hostPage) {
             if (is_write) {
                 klee::ObjectStateConstPtr os = static_cast<const klee::ObjectState *>(te->object_state);
-                os = g_s2e_state->addressSpace().getWriteable(os);
+                os = g_s2e_state->symbolic().addressSpace().getWriteable(os);
                 assert(!(te->host_page & TLB_NOT_OURS));
             }
 

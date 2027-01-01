@@ -27,56 +27,26 @@
 #include <s2e/S2EExecutionState.h>
 #include <s2e/S2EExecutor.h>
 #include <s2e/S2EExternalDispatcher.h>
-#include <s2e/SymbolicHardwareHook.h>
 #include <s2e/Utils.h>
 #include <s2e/cpu.h>
 #include <s2e/s2e_config.h>
 
-#include <s2e/S2EDeviceState.h>
-#include <s2e/S2EStatsTracker.h>
-
 #include <s2e/s2e_libcpu.h>
 
-#include <cpu/se_softmmu.h>
-
-#include <llvm/IR/Constants.h>
-#include <llvm/IR/DataLayout.h>
-#include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/Function.h>
-#include <llvm/IR/Instructions.h>
-#include <llvm/IR/LegacyPassManager.h>
 #include <llvm/IR/Module.h>
 #include <llvm/Support/CommandLine.h>
 #include <llvm/Support/DynamicLibrary.h>
-#include <llvm/Support/Process.h>
 
-#include <llvm/Support/FileSystem.h>
-#include <llvm/Support/Path.h>
-
-#include <llvm/ADT/IntervalMap.h>
-
-#include <klee/ExternalDispatcher.h>
-#include <klee/Memory.h>
-#include <klee/Searcher.h>
-#include <klee/Solver.h>
-#include <klee/SolverFactory.h>
+#include <klee/ExprUtils/ExprTemplates.h>
+#include <klee/Interpreter/InterpreterException.h>
+#include <klee/Memory/ObjectState.h>
+#include <klee/Solver/DefaultSolverFactory.h>
 #include <klee/Stats/CoreStats.h>
-#include <klee/Stats/TimerStatIncrementer.h>
-#include <klee/util/ExprTemplates.h>
 
 #include <tcg/tcg-llvm.h>
 
-#include <glib.h>
-#include <sstream>
 #include <vector>
-
-#ifdef WIN32
-#include <windows.h>
-#else
-#include <sys/mman.h>
-#endif
-
-#include <functional>
 
 // #define S2E_DEBUG_INSTRUCTIONS
 // #define S2E_DEBUG_MEMOBJECT_NAME
@@ -118,11 +88,6 @@ namespace {
             cl::init(true));
 
     cl::opt<bool>
-    PrintLLVMInstructions("print-llvm-instructions",
-            cl::desc("Traces all LLVM instructions sent to KLEE"),
-            cl::init(false));
-
-    cl::opt<bool>
     EnableForking("enable-forking",
             cl::desc("Enable forking of S2E states"),
             cl::init(true));
@@ -140,11 +105,6 @@ namespace {
     cl::opt<bool>
     VerboseTbFinalize("verbose-tb-finalize",
             cl::desc("Print detailed information when finalizing a partially-completed TB"),
-            cl::init(false));
-
-    cl::opt<bool>
-    UseFastHelpers("use-fast-helpers",
-            cl::desc("Replaces LLVM bitcode with fast symbolic-aware equivalent native helpers"),
             cl::init(false));
 
     cl::opt<unsigned>
@@ -166,15 +126,6 @@ namespace {
     SinglePathMode("single-path-mode",
             cl::desc("Faster TLB, but forces single path execution"),
             cl::init(false));
-
-    cl::opt<bool> NoTruncateSourceLines("no-truncate-source-lines",
-                                    cl::desc("Don't truncate long lines in the output source"));
-
-    cl::opt<bool> OutputSource("output-source", cl::desc("Write the assembly for the final transformed source"),
-                            cl::init(true));
-
-    cl::opt<bool> OutputModule("output-module", cl::desc("Write the bitcode for the final transformed module"),
-                            cl::init(false));
 
 }
 
@@ -201,6 +152,7 @@ DebugConstraints("debug-constraints",
             cl::init(false));
 
 extern cl::opt<bool> UseExprSimplifier;
+extern cl::opt<bool> UseFastHelpers;
 
 extern "C" {
     int g_s2e_fork_on_symbolic_address = 0;
@@ -230,7 +182,7 @@ extern "C" {
 
     void s2e_print_instructions(int v);
     void s2e_print_instructions(int v) {
-        PrintLLVMInstructions = v;
+        g_s2e->getExecutor()->setTraceInstructions(v);
     }
 
     int g_s2e_single_path_mode = 0;
@@ -243,185 +195,8 @@ namespace s2e {
 volatile void *tb_function_args[3];
 
 S2EExecutor::S2EExecutor(S2E *s2e, TCGLLVMTranslator *translator)
-    : Executor(translator->getContext()), m_s2e(s2e), m_llvmTranslator(translator), m_executeAlwaysKlee(false),
+    : m_s2e(s2e), m_llvmInterpreter(s2e, translator, *this, m_externalDispatcher), m_executeAlwaysKlee(false),
       m_inLoadBalancing(false) {
-    m_externalDispatcher = std::make_unique<S2EExternalDispatcher>();
-
-    LLVMContext &ctx = m_llvmTranslator->getContext();
-
-/* Define globally accessible functions */
-#define __DEFINE_EXT_FUNCTION(name) llvm::sys::DynamicLibrary::AddSymbol(#name, (void *) name);
-
-#define __DEFINE_EXT_VARIABLE(name) llvm::sys::DynamicLibrary::AddSymbol(#name, (void *) &name);
-
-    helper_register_symbols();
-
-    __DEFINE_EXT_VARIABLE(g_s2e_concretize_io_addresses)
-    __DEFINE_EXT_VARIABLE(g_s2e_concretize_io_writes)
-    __DEFINE_EXT_VARIABLE(g_s2e_fork_on_symbolic_address)
-
-    __DEFINE_EXT_VARIABLE(g_s2e_before_memory_access_signals_count)
-    __DEFINE_EXT_VARIABLE(g_s2e_after_memory_access_signals_count)
-    __DEFINE_EXT_VARIABLE(g_s2e_on_translate_block_start_signals_count)
-    __DEFINE_EXT_VARIABLE(g_s2e_on_translate_block_end_signals_count)
-    __DEFINE_EXT_VARIABLE(g_s2e_on_translate_instruction_start_signals_count)
-    __DEFINE_EXT_VARIABLE(g_s2e_on_translate_jump_start_signals_count)
-    __DEFINE_EXT_VARIABLE(g_s2e_on_translate_lea_rip_relative_signals_count)
-    __DEFINE_EXT_VARIABLE(g_s2e_on_translate_instruction_end_signals_count)
-    __DEFINE_EXT_VARIABLE(g_s2e_on_translate_register_access_signals_count)
-    __DEFINE_EXT_VARIABLE(g_s2e_on_exception_signals_count)
-    __DEFINE_EXT_VARIABLE(g_s2e_on_page_fault_signals_count)
-    __DEFINE_EXT_VARIABLE(g_s2e_on_tlb_miss_signals_count)
-    __DEFINE_EXT_VARIABLE(g_s2e_on_port_access_signals_count)
-    __DEFINE_EXT_VARIABLE(g_s2e_on_privilege_change_signals_count)
-    __DEFINE_EXT_VARIABLE(g_s2e_on_page_directory_change_signals_count)
-
-    __DEFINE_EXT_VARIABLE(g_s2e_enable_mmio_checks)
-
-    __DEFINE_EXT_VARIABLE(s2e_kill_state)
-
-    __DEFINE_EXT_FUNCTION(exit)
-    __DEFINE_EXT_FUNCTION(fprintf)
-    __DEFINE_EXT_FUNCTION(sprintf)
-    __DEFINE_EXT_FUNCTION(fputc)
-    __DEFINE_EXT_FUNCTION(fwrite)
-    __DEFINE_EXT_FUNCTION(memset)
-    __DEFINE_EXT_FUNCTION(memcpy)
-    __DEFINE_EXT_FUNCTION(memmove)
-
-    __DEFINE_EXT_FUNCTION(floatx80_to_float64)
-    __DEFINE_EXT_FUNCTION(float64_to_floatx80)
-    __DEFINE_EXT_FUNCTION(int32_to_floatx80)
-    __DEFINE_EXT_FUNCTION(int64_to_floatx80)
-    __DEFINE_EXT_FUNCTION(floatx80_mul)
-    __DEFINE_EXT_FUNCTION(floatx80_add)
-    __DEFINE_EXT_FUNCTION(floatx80_compare_quiet)
-    __DEFINE_EXT_FUNCTION(set_float_rounding_mode)
-
-    __DEFINE_EXT_FUNCTION(se_x86_tlb_fill)
-    __DEFINE_EXT_FUNCTION(cpu_x86_update_cr0)
-    __DEFINE_EXT_FUNCTION(cpu_x86_update_cr3)
-    __DEFINE_EXT_FUNCTION(cpu_x86_update_cr4)
-    __DEFINE_EXT_FUNCTION(cpu_load_efer)
-    __DEFINE_EXT_FUNCTION(cpu_sync_avx_hflag)
-    __DEFINE_EXT_FUNCTION(cpu_sync_bndcs_hflags)
-    __DEFINE_EXT_FUNCTION(se_cpuid_eax_ebx)
-    __DEFINE_EXT_FUNCTION(se_cpuid_ecx_edx)
-    __DEFINE_EXT_FUNCTION(cpu_outb)
-    __DEFINE_EXT_FUNCTION(cpu_outw)
-    __DEFINE_EXT_FUNCTION(cpu_outl)
-    __DEFINE_EXT_FUNCTION(cpu_inb)
-    __DEFINE_EXT_FUNCTION(cpu_inw)
-    __DEFINE_EXT_FUNCTION(cpu_inl)
-    __DEFINE_EXT_FUNCTION(cpu_apic_get_tpr)
-    __DEFINE_EXT_FUNCTION(cpu_apic_set_tpr)
-    __DEFINE_EXT_FUNCTION(cpu_apic_get_base)
-    __DEFINE_EXT_FUNCTION(cpu_apic_set_base)
-    __DEFINE_EXT_FUNCTION(cpu_restore_state)
-    __DEFINE_EXT_FUNCTION(cpu_abort)
-    __DEFINE_EXT_FUNCTION(cpu_loop_exit)
-    __DEFINE_EXT_FUNCTION(cpu_loop_exit_restore)
-    __DEFINE_EXT_FUNCTION(cpu_loop_exit_atomic)
-    __DEFINE_EXT_FUNCTION(cpu_get_tsc)
-    __DEFINE_EXT_FUNCTION(cpu_exit)
-    __DEFINE_EXT_FUNCTION(cpu_interrupt)
-    __DEFINE_EXT_FUNCTION(cpu_reset_interrupt)
-
-    __DEFINE_EXT_FUNCTION(se_guest_random)
-
-    __DEFINE_EXT_FUNCTION(hw_breakpoint_insert)
-    __DEFINE_EXT_FUNCTION(hw_breakpoint_remove)
-    __DEFINE_EXT_FUNCTION(check_hw_breakpoints)
-
-    __DEFINE_EXT_FUNCTION(tlb_flush_page)
-    __DEFINE_EXT_FUNCTION(tlb_flush)
-    __DEFINE_EXT_FUNCTION(tlb_flush_by_mmuidx)
-
-    // The native half of the softmmu, which its bitcode half calls
-    // (libcpu/src/accel/cputlb.c).
-    __DEFINE_EXT_FUNCTION(notdirty_write)
-    __DEFINE_EXT_FUNCTION(do_ld_mmio_beN)
-    __DEFINE_EXT_FUNCTION(do_st_mmio_leN)
-    __DEFINE_EXT_FUNCTION(do_ld16_mmio_beN)
-    __DEFINE_EXT_FUNCTION(do_st16_mmio_leN)
-    __DEFINE_EXT_FUNCTION(cpu_check_watchpoint)
-
-    __DEFINE_EXT_FUNCTION(se_ensure_symbolic)
-
-    //__DEFINE_EXT_FUNCTION(s2e_on_tlb_miss)
-    __DEFINE_EXT_FUNCTION(s2e_on_page_fault)
-    __DEFINE_EXT_FUNCTION(s2e_is_port_symbolic)
-    __DEFINE_EXT_FUNCTION(s2e_is_mmio_symbolic)
-    __DEFINE_EXT_FUNCTION(se_is_mmio_symbolic_b)
-    __DEFINE_EXT_FUNCTION(se_is_mmio_symbolic_w)
-    __DEFINE_EXT_FUNCTION(se_is_mmio_symbolic_l)
-    __DEFINE_EXT_FUNCTION(se_is_mmio_symbolic_q)
-    __DEFINE_EXT_FUNCTION(se_is_vmem_symbolic)
-
-    __DEFINE_EXT_FUNCTION(s2e_on_privilege_change);
-    __DEFINE_EXT_FUNCTION(s2e_on_page_fault);
-
-    __DEFINE_EXT_FUNCTION(x86_ldub_phys)
-    __DEFINE_EXT_FUNCTION(x86_stb_phys)
-
-    __DEFINE_EXT_FUNCTION(x86_lduw_phys)
-    __DEFINE_EXT_FUNCTION(x86_stw_phys)
-
-    __DEFINE_EXT_FUNCTION(x86_ldl_phys)
-    __DEFINE_EXT_FUNCTION(x86_stl_phys)
-
-    __DEFINE_EXT_FUNCTION(x86_ldq_phys)
-    __DEFINE_EXT_FUNCTION(x86_stq_phys)
-
-    /* This catches obvious LLVM misconfigurations */
-    Module *M = m_llvmTranslator->getModule();
-    s2e->getDebugStream() << "Current data layout: " << M->getDataLayoutStr() << '\n';
-    s2e->getDebugStream() << "Current target triple: " << M->getTargetTriple() << '\n';
-
-    auto &td = M->getDataLayout();
-
-    if (td.getPointerSizeInBits() != 64) {
-        s2e->getWarningsStream() << "Something is broken in your LLVM build: LLVM thinks pointers are 32-bits!\n";
-        exit(-1);
-    }
-
-    setModule(m_llvmTranslator->getModule());
-
-    if (UseFastHelpers) {
-        disableConcreteLLVMHelpers();
-    }
-
-    /* Add dummy TB function declaration */
-    PointerType *tbFunctionArgTy = PointerType::get(IntegerType::get(ctx, 64), 0);
-    FunctionType *tbFunctionTy =
-        FunctionType::get(IntegerType::get(ctx, TCG_TARGET_REG_BITS),
-                          ArrayRef<Type *>(vector<Type *>(1, PointerType::get(IntegerType::get(ctx, 64), 0))), false);
-
-    Function *tbFunction =
-        Function::Create(tbFunctionTy, Function::PrivateLinkage, "s2e_dummyTbFunction", m_llvmTranslator->getModule());
-
-    /* Create dummy main function containing just two instructions:
-       a call to TB function and ret */
-    Function *dummyMain = Function::Create(FunctionType::get(Type::getVoidTy(ctx), false), Function::ExternalLinkage,
-                                           "s2e_dummyMainFunction", m_llvmTranslator->getModule());
-
-    BasicBlock *dummyMainBB = BasicBlock::Create(ctx, "entry", dummyMain);
-
-    vector<Value *> tbFunctionArgs(1, ConstantPointerNull::get(tbFunctionArgTy));
-    CallInst::Create(tbFunction, ArrayRef<Value *>(tbFunctionArgs), "tbFunctionCall", dummyMainBB);
-    ReturnInst::Create(m_llvmTranslator->getContext(), dummyMainBB);
-
-    m_kmodule->updateModuleWithFunction(dummyMain);
-    m_dummyMain = m_kmodule->getKFunction(dummyMain);
-
-#ifdef CONFIG_SYMBEX_MP
-    registerFunctionHandlers(*m_kmodule->getModule());
-
-    if (UseFastHelpers) {
-        replaceExternalFunctionsWithSpecialHandlers();
-    }
-#endif
-
     auto searcher = constructUserSearcher();
     m_stateManager.setSearcher(searcher);
 
@@ -441,18 +216,6 @@ S2EExecutor::S2EExecutor(S2E *s2e, TCGLLVMTranslator *translator)
         g_s2e_single_path_mode = 1;
         s2e->getWarningsStream() << "S2E will run in single path mode. Forking and symbolic execution not allowed.\n";
     }
-
-    if (OutputModule) {
-        if (auto os = s2e->openOutputFile("module.bc")) {
-            m_kmodule->outputModule(*os);
-        }
-    }
-
-    if (OutputSource) {
-        if (auto os = s2e->openOutputFile("assembly.ll")) {
-            m_kmodule->outputSource(*os, NoTruncateSourceLines);
-        }
-    }
 }
 
 void S2EExecutor::flushTb() {
@@ -462,43 +225,24 @@ void S2EExecutor::flushTb() {
 S2EExecutor::~S2EExecutor() {
 }
 
-S2EExecutionState *S2EExecutor::createInitialState() {
+S2EExecutionStatePtr S2EExecutor::createInitialState() {
     /* Create initial execution state */
-    S2EExecutionState *state = new S2EExecutionState(m_dummyMain);
+    S2EExecutionStatePtr state = new S2EExecutionState(m_llvmInterpreter);
 
     auto factory = klee::DefaultSolverFactory::create(g_s2e->getOutputDirectory());
     auto endSolver = factory->createEndSolver();
     auto solver = factory->decorateSolver(endSolver);
-    state->setSolver(solver);
+    state->symbolic().setSolver(solver);
 
-    state->m_runningConcrete = true;
-    state->m_active = true;
     state->setForking(EnableForking);
 
     m_stateManager.addState(state);
 
-#define __DEFINE_EXT_OBJECT_RO(name)                                                  \
-    {                                                                                 \
-        m_predefinedSymbols.insert(std::make_pair(#name, (void *) &name));            \
-        auto op = state->addExternalObject((void *) &name, sizeof(name), true, true); \
-        op->setName(#name);                                                           \
-    }
+    m_llvmInterpreter.registerExternalObjects(*state);
 
-    if (g_sqi.size != sizeof(g_sqi)) {
-        abort();
-    }
+    m_s2e->getInfoStream(state.get()) << "Created initial state" << '\n';
 
-    __DEFINE_EXT_OBJECT_RO(g_sqi)
-    __DEFINE_EXT_OBJECT_RO(env)
-    __DEFINE_EXT_OBJECT_RO(g_s2e)
-    __DEFINE_EXT_OBJECT_RO(g_s2e_state)
-
-    __DEFINE_EXT_OBJECT_RO(loglevel)
-    __DEFINE_EXT_OBJECT_RO(logfile)
-
-    m_s2e->getInfoStream(state) << "Created initial state" << '\n';
-
-    g_s2e_running_exception_emulation_code = (char *) &state->m_runningExceptionEmulationCode;
+    g_s2e_running_exception_emulation_code = (char *) &state->m_inherited.m_runningExceptionEmulationCode;
 
     return state;
 }
@@ -506,8 +250,7 @@ S2EExecutionState *S2EExecutor::createInitialState() {
 void S2EExecutor::initializeExecution(S2EExecutionState *state, bool executeAlwaysKlee) {
     m_executeAlwaysKlee = executeAlwaysKlee;
 
-    initializeGlobals(*state);
-    m_kmodule->bindModuleConstants(m_globalAddresses);
+    m_llvmInterpreter.initializeGlobals(*state);
 
     initializeStateSwitchTimer();
 }
@@ -522,15 +265,15 @@ void S2EExecutor::registerCpu(S2EExecutionState *initialState, CPUX86State *cpuE
     }
 
     /* Add registers and eflags area as a true symbolic area */
-    auto symbolicRegs = initialState->addExternalObject(cpuEnv, offsetof(CPUX86State, eip),
-                                                        /* isReadOnly = */ false,
-                                                        /* isSharedConcrete = */ false);
+    auto symbolicRegs = initialState->symbolic().addExternalObject(cpuEnv, offsetof(CPUX86State, eip),
+                                                                   /* isReadOnly = */ false,
+                                                                   /* isSharedConcrete = */ false);
 
     /* Add the rest of the structure as concrete-only area */
-    auto concreteRegs = initialState->addExternalObject(((uint8_t *) cpuEnv) + offsetof(CPUX86State, eip),
-                                                        sizeof(CPUX86State) - offsetof(CPUX86State, eip),
-                                                        /* isReadOnly = */ false,
-                                                        /* isSharedConcrete = */ true);
+    auto concreteRegs = initialState->symbolic().addExternalObject(((uint8_t *) cpuEnv) + offsetof(CPUX86State, eip),
+                                                                   sizeof(CPUX86State) - offsetof(CPUX86State, eip),
+                                                                   /* isReadOnly = */ false,
+                                                                   /* isSharedConcrete = */ true);
 
     /* The CPUState that precedes the env inside ArchCPU is registered as two
        objects (see cpu/state.h). The execution fields (exception_index,
@@ -539,39 +282,40 @@ void S2EExecutor::registerCpu(S2EExecutionState *initialState, CPUX86State *cpuE
        not: only the active state has a TLB. Both are shared-concrete so that
        helpers and the softmmu fast path can reach them as bitcode. */
     CPUState *cpu = env_cpu(cpuEnv);
-    auto cpuExecState = initialState->addExternalObject(cpu, offsetof(CPUState, neg),
-                                                        /* isReadOnly = */ false,
-                                                        /* isSharedConcrete = */ true);
+    auto cpuExecState = initialState->symbolic().addExternalObject(cpu, offsetof(CPUState, neg),
+                                                                   /* isReadOnly = */ false,
+                                                                   /* isSharedConcrete = */ true);
 
-    auto cpuCaches = initialState->addExternalObject(&cpu->neg, offsetof(ArchCPU, env) - offsetof(CPUState, neg),
-                                                     /* isReadOnly = */ false,
-                                                     /* isSharedConcrete = */ true);
+    auto cpuCaches =
+        initialState->symbolic().addExternalObject(&cpu->neg, offsetof(ArchCPU, env) - offsetof(CPUState, neg),
+                                                   /* isReadOnly = */ false,
+                                                   /* isSharedConcrete = */ true);
 
     /* The fields of ArchCPU that follow the env do not change while the guest
        runs. The helpers read them, e.g., to find the APIC. */
     ArchCPU *archCpu = env_archcpu(cpuEnv);
-    initialState->addExternalObject(&archCpu->phys_bits, sizeof(ArchCPU) - offsetof(ArchCPU, phys_bits),
-                                    /* isReadOnly = */ true,
-                                    /* isSharedConcrete = */ true);
+    initialState->symbolic().addExternalObject(&archCpu->phys_bits, sizeof(ArchCPU) - offsetof(ArchCPU, phys_bits),
+                                               /* isReadOnly = */ true,
+                                               /* isSharedConcrete = */ true);
 
-    initialState->m_registers.initialize(initialState->addressSpace(), symbolicRegs, concreteRegs, cpuExecState,
-                                         cpuCaches);
-    klee::ExecutionState::s_ignoredMergeObjects.insert(initialState->m_registers.getConcreteRegs());
-    klee::ExecutionState::s_ignoredMergeObjects.insert(initialState->m_registers.getCpuExecStateKey());
-    klee::ExecutionState::s_ignoredMergeObjects.insert(initialState->m_registers.getCpuCachesKey());
+    initialState->m_registers.initialize(initialState->symbolic().addressSpace(), symbolicRegs, concreteRegs,
+                                         cpuExecState, cpuCaches);
+    klee::SymbolicState::s_ignoredMergeObjects.insert(initialState->m_registers.getConcreteRegs());
+    klee::SymbolicState::s_ignoredMergeObjects.insert(initialState->m_registers.getCpuExecStateKey());
+    klee::SymbolicState::s_ignoredMergeObjects.insert(initialState->m_registers.getCpuCachesKey());
 }
 
 void S2EExecutor::registerSharedExternalObject(S2EExecutionState *state, void *address, unsigned size) {
-    state->addExternalObject(address, size, false, true);
+    state->symbolic().addExternalObject(address, size, false, true);
 }
 
 void S2EExecutor::registerDirtyMask(S2EExecutionState *state, uint64_t hostAddress, uint64_t size) {
     // Assume that dirty mask is small enough, so no need to split it in small pages
-    auto dirtyMask = state->addExternalObject((void *) hostAddress, size, false, true);
+    auto dirtyMask = state->symbolic().addExternalObject((void *) hostAddress, size, false, true);
 
-    state->m_memory.initialize(&state->addressSpace(), &state->m_asCache, &state->m_active, state, state, dirtyMask);
+    state->m_memory.initialize(dirtyMask);
 
-    klee::ExecutionState::s_ignoredMergeObjects.insert(state->m_memory.getDirtyMask());
+    klee::SymbolicState::s_ignoredMergeObjects.insert(state->m_memory.getDirtyMask());
 
     g_se_dirty_mask_addend = state->mem()->getDirtyMaskStoreAddend();
 }
@@ -766,7 +510,7 @@ void S2EExecutor::doStateSwitch(S2EExecutionStatePtr oldState, S2EExecutionState
         // XXX: specify which state should be used
         s2e_kvm_save_device_state();
 
-        oldState->m_timersState = timers_state;
+        oldState->m_inherited.m_timersState = timers_state;
 
 #if defined(SE_ENABLE_PHYSRAM_TLB)
         // The RAM TLB is not snapshotted. It is cleared here, while the
@@ -790,7 +534,7 @@ void S2EExecutor::doStateSwitch(S2EExecutionStatePtr oldState, S2EExecutionState
             m_s2e->getDebugStream(newState.get()) << "Restoring state\n";
         }
 
-        timers_state = newState->m_timersState;
+        timers_state = newState->m_inherited.m_timersState;
         if (g_sqi.exec.clock_scaling_factor) {
             *g_sqi.exec.clock_scaling_factor = timers_state.cpu_clock_scale_factor;
         }
@@ -919,78 +663,46 @@ S2EExecutionStatePtr S2EExecutor::selectNextState(S2EExecutionStatePtr state) {
     return newState;
 }
 
-/** Simulate start of function execution, creating KLEE structs of required */
-void S2EExecutor::prepareFunctionExecution(S2EExecutionState *state, llvm::Function *function,
-                                           const std::vector<klee::ref<klee::Expr>> &args) {
-    auto kf = m_kmodule->bindFunctionConstants(m_globalAddresses, function);
+klee::ref<klee::Expr> S2EExecutor::runStack(S2EExecutionState *state) {
+    assert(!g_s2e_fast_concrete_invocation);
 
-    /* Emulate call to a TB function */
-    state->llvm.prevPC = state->llvm.pc;
-
-    state->llvm.pushFrame(state->llvm.pc, kf);
-    state->llvm.pc = kf->getInstructions();
-
-    /* Pass argument */
-    for (unsigned i = 0; i < args.size(); ++i) {
-        state->llvm.bindArgument(kf, i, args[i]);
-    }
-}
-
-inline bool S2EExecutor::executeInstructions(S2EExecutionState *state, unsigned callerStackSize) {
+    auto &stack = state->interpreters();
     try {
-        while (state->llvm.stack.size() != callerStackSize) {
-            assert(!g_s2e_fast_concrete_invocation);
-
-            KInstruction *ki = state->llvm.pc;
-
-            if (PrintLLVMInstructions) {
-                m_s2e->getDebugStream(state)
-                    << "executing " << ki->inst->getParent()->getParent()->getName().str() << ": " << *ki->inst << '\n';
-            }
-
-            state->llvm.stepInstruction();
-            try {
-                executeInstruction(*state, ki);
-            } catch (const klee::LLVMExecutorException &e) {
-                terminateState(state, e.what());
-            }
+        while (!stack.empty()) {
+            stack.top().interpreter().run(*state);
         }
-    } catch (CpuExitException &) {
-        return true;
+    } catch (const klee::InterpreterException &e) {
+        // This throws a CpuExitException, because the state is the current one.
+        terminateState(state, e.what());
     }
 
-    // The TB finished executing normally
-    if (callerStackSize == 1) {
-        state->llvm.prevPC = 0;
-        state->llvm.pc = m_dummyMain->getInstructions();
-    }
-
-    return false;
+    return stack.takeResult();
 }
 
 bool S2EExecutor::finalizeTranslationBlockExec(S2EExecutionState *state) {
-    if (!state->m_needFinalizeTBExec)
+    if (state->interpreters().empty()) {
         return false;
+    }
 
-    state->m_needFinalizeTBExec = false;
-    state->m_forkAborted = false;
-
-    assert(state->llvm.stack.size() != 1);
+    state->m_inherited.m_forkAborted = false;
 
     assert(!state->isRunningConcrete());
 
     if (VerboseTbFinalize) {
         m_s2e->getDebugStream(state) << "Finalizing TB execution\n";
-        for (const auto &fr : state->llvm.stack) {
-            m_s2e->getDebugStream() << fr.kf->getFunction()->getName().str() << '\n';
-        }
+        state->interpreters().print(m_s2e->getDebugStream());
     }
 
     /**
      * TBs can fork anywhere and the remainder can also throw exceptions.
      * Should exit the CPU loop in this case.
      */
-    bool ret = executeInstructions(state);
+    bool ret = false;
+    try {
+        runStack(state);
+    } catch (CpuExitException &) {
+        ret = true;
+    }
 
     if (VerboseTbFinalize) {
         m_s2e->getDebugStream(state) << "Done finalizing TB execution, new pc=" << hexval(state->regs()->getPc())
@@ -1027,16 +739,16 @@ void S2EExecutor::updateClockScaling() {
 
 void S2EExecutor::updateConcreteFastPath(S2EExecutionState *state) {
     bool allConcrete = state->regs()->allConcrete();
-    g_s2e_fast_concrete_invocation = (allConcrete) && (state->m_toRunSymbolically.size() == 0) &&
-                                     (state->m_startSymbexAtPC == (uint64_t) -1) &&
+    g_s2e_fast_concrete_invocation = (allConcrete) && (state->m_inherited.m_toRunSymbolically.size() == 0) &&
+                                     (state->m_inherited.m_startSymbexAtPC == (uint64_t) -1) &&
 
                                      // Check that we are not currently running in KLEE
                                      //(CPU register access from concrete code depend on g_s2e_fast_concrete_invocation)
-                                     (state->llvm.stack.size() == 1) &&
+                                     state->interpreters().empty() &&
 
                                      (m_executeAlwaysKlee == false) && (state->isRunningConcrete());
 
-    g_s2e_running_exception_emulation_code = (char *) &state->m_runningExceptionEmulationCode;
+    g_s2e_running_exception_emulation_code = (char *) &state->m_inherited.m_runningExceptionEmulationCode;
 
     if (g_s2e_fast_concrete_invocation) {
         env_cpu(env)->generate_llvm = 0;
@@ -1047,26 +759,22 @@ void S2EExecutor::updateConcreteFastPath(S2EExecutionState *state) {
 
 uintptr_t S2EExecutor::executeTranslationBlockKlee(S2EExecutionState *state, TranslationBlock *tb) {
     assert(state->m_active && !state->isRunningConcrete());
-    assert(state->llvm.stack.size() == 1);
-    assert(state->llvm.pc == m_dummyMain->getInstructions());
+    assert(state->interpreters().empty());
 
     if (!tb->llvm_function) {
         abort();
     }
 
-    state->m_lastS2ETb = S2ETranslationBlockPtr(static_cast<S2ETranslationBlock *>(tb->se_tb));
+    state->m_inherited.m_lastS2ETb = S2ETranslationBlockPtr(static_cast<S2ETranslationBlock *>(tb->se_tb));
 
-    /* Prepare function execution */
     std::vector<klee::ref<Expr>> args;
     args.push_back(klee::ConstantExpr::create((uint64_t) env, Expr::Int64));
 
-    prepareFunctionExecution(state, static_cast<Function *>(tb->llvm_function), args);
+    m_llvmInterpreter.pushFunction(*state, state->llvm(), static_cast<Function *>(tb->llvm_function), args);
 
-    if (executeInstructions(state)) {
-        throw CpuExitException();
-    }
+    runStack(state);
 
-    state->m_lastS2ETb = nullptr;
+    state->m_inherited.m_lastS2ETb = nullptr;
 
     // XXX: TBs may be reused, persisted, etc.
     // The returned value stored has no meaning (could refer to
@@ -1124,27 +832,27 @@ uintptr_t S2EExecutor::executeTranslationBlock(S2EExecutionState *state, Transla
 
     bool executeKlee = m_executeAlwaysKlee;
 
-    if (state->m_startSymbexAtPC != (uint64_t) -1) {
-        executeKlee |= (state->regs()->getPc() == state->m_startSymbexAtPC);
+    if (state->m_inherited.m_startSymbexAtPC != (uint64_t) -1) {
+        executeKlee |= (state->regs()->getPc() == state->m_inherited.m_startSymbexAtPC);
 
         if (executeKlee && !tb->llvm_function) {
             env_cpu(env)->generate_llvm = 1;
             return SE_TB_EXEC_DECLINED;
         }
 
-        state->m_startSymbexAtPC = (uint64_t) -1;
+        state->m_inherited.m_startSymbexAtPC = (uint64_t) -1;
     }
 
     // XXX: hack to run code symbolically that may be delayed because of interrupts.
     // Size check is important to avoid expensive calls to getPc/getPid in the common case
-    if (state->m_toRunSymbolically.size() > 0) {
+    if (state->m_inherited.m_toRunSymbolically.size() > 0) {
         auto pair = std::make_pair(state->regs()->getPc(), state->regs()->getPageDir());
-        if (state->m_toRunSymbolically.find(pair) != state->m_toRunSymbolically.end()) {
+        if (state->m_inherited.m_toRunSymbolically.find(pair) != state->m_inherited.m_toRunSymbolically.end()) {
             if (!tb->llvm_function) {
                 env_cpu(env)->generate_llvm = 1;
                 return SE_TB_EXEC_DECLINED;
             }
-            state->m_toRunSymbolically.erase(pair);
+            state->m_inherited.m_toRunSymbolically.erase(pair);
         }
     }
 
@@ -1183,16 +891,11 @@ uintptr_t S2EExecutor::executeTranslationBlock(S2EExecutionState *state, Transla
 void S2EExecutor::cleanupTranslationBlock(S2EExecutionState *state) {
     assert(state->m_active);
 
-    if (state->m_forkAborted) {
+    if (state->m_inherited.m_forkAborted) {
         return;
     }
 
-    while (state->llvm.stack.size() != 1) {
-        state->llvm.popFrame();
-    }
-
-    state->llvm.prevPC = 0;
-    state->llvm.pc = m_dummyMain->getInstructions();
+    state->interpreters().clear();
 
     if (env_cpu(env)->halted) {
         // The block ended with a halt. No other block runs until the next interrupt,
@@ -1204,44 +907,20 @@ void S2EExecutor::cleanupTranslationBlock(S2EExecutionState *state) {
 klee::ref<klee::Expr> S2EExecutor::executeFunction(S2EExecutionState *state, llvm::Function *function,
                                                    const std::vector<klee::ref<klee::Expr>> &args) {
     assert(!state->isRunningConcrete());
-    assert(!state->llvm.prevPC);
-    assert(state->llvm.stack.size() == 1);
+    assert(state->interpreters().empty());
 
-    /* Update state */
-    KInstIterator callerPC = state->llvm.pc;
-    uint32_t callerStackSize = state->llvm.stack.size();
-
-    /* Prepare function execution */
-    prepareFunctionExecution(state, function, args);
-
-    /* Execute */
-    if (executeInstructions(state, callerStackSize)) {
-        throw CpuExitException();
-    }
-
-    if (callerPC == m_dummyMain->getInstructions()) {
-        assert(state->llvm.stack.size() == 1);
-        state->llvm.prevPC = 0;
-        state->llvm.pc = callerPC;
-    }
-
-    klee::ref<Expr> resExpr(0);
-    if (function->getReturnType()->getTypeID() != Type::VoidTyID) {
-        resExpr = state->llvm.getDestCell(state->llvm.pc).value;
-    }
-
-    return resExpr;
+    m_llvmInterpreter.pushFunction(*state, state->llvm(), function, args);
+    return runStack(state);
 }
 
 klee::ref<klee::Expr> S2EExecutor::executeFunction(S2EExecutionState *state, const std::string &functionName,
                                                    const std::vector<klee::ref<klee::Expr>> &args) {
-    auto function = m_kmodule->getModule()->getFunction(functionName);
+    auto function = m_llvmInterpreter.getModule()->getModule()->getFunction(functionName);
     assert(function && "function with given name do not exists in LLVM module");
     return executeFunction(state, function, args);
 }
 
-void S2EExecutor::notifyFork(ExecutionState &originalState, const klee::ref<Expr> &condition,
-                             Executor::StatePair &targets) {
+void S2EExecutor::notifyFork(ExecutionState &originalState, const klee::ref<Expr> &condition, StatePair &targets) {
     if (targets.first == nullptr || targets.second == nullptr) {
         return;
     }
@@ -1263,27 +942,31 @@ void S2EExecutor::notifyFork(ExecutionState &originalState, const klee::ref<Expr
     try {
         m_s2e->getCorePlugin()->onStateFork.emit(state, newStates, newConditions);
     } catch (CpuExitException e) {
-        if (state->llvm.stack.size() != 1) {
-            state->m_needFinalizeTBExec = true;
-            state->m_forkAborted = true;
+        if (!state->interpreters().empty()) {
+            state->m_inherited.m_forkAborted = true;
         }
         throw e;
     }
 }
 
-S2EExecutor::StatePair S2EExecutor::fork(ExecutionState &current, const klee::ref<Expr> &condition,
-                                         bool keepConditionTrueInCurrentState,
-                                         std::function<void(ExecutionStatePtr, const StatePair &)> onBeforeNotify) {
+/// Lets the new state continue at the position of the state that forked.
+static void continueForkedState(ExecutionStatePtr state, const StatePair &sp) {
+}
+
+StatePair S2EExecutor::fork(ExecutionState &current, const klee::ref<Expr> &condition,
+                            bool keepConditionTrueInCurrentState, ForkCallback onBeforeNotify) {
+
+    assert(dynamic_cast<S2EExecutionState *>(&current));
+    auto s2eState = static_cast<S2EExecutionState *>(&current);
 
     ExecutionStatePtr newState;
-    auto ret = doFork(current, condition, keepConditionTrueInCurrentState, newState);
+    auto ret = doFork(*s2eState, condition, keepConditionTrueInCurrentState, newState);
     onBeforeNotify(&current, ret);
 
     auto addNewState = [&]() {
         if (newState) {
             m_stateManager.addState(newState);
             StateSet addedStates = {newState};
-            auto s2eState = static_cast<S2EExecutionState *>(&current);
             m_s2e->getCorePlugin()->onUpdateStates.emit(s2eState, addedStates, StateSet());
         }
     };
@@ -1302,14 +985,14 @@ S2EExecutor::StatePair S2EExecutor::fork(ExecutionState &current, const klee::re
     return ret;
 }
 
-S2EExecutor::StatePair S2EExecutor::fork(ExecutionState &current) {
-    return fork(current, nullptr, false, [](ExecutionStatePtr state, const StatePair &sp) {});
+StatePair S2EExecutor::fork(ExecutionState &current) {
+    return fork(current, nullptr, false, continueForkedState);
 }
 
-Executor::StatePair S2EExecutor::conditionalFork(ExecutionState &current, const klee::ref<Expr> &condition_,
-                                                 bool keepConditionTrueInCurrentState, ExecutionStatePtr &newState) {
+StatePair S2EExecutor::conditionalFork(S2EExecutionState &current, const klee::ref<Expr> &condition_,
+                                       bool keepConditionTrueInCurrentState, ExecutionStatePtr &newState) {
     newState = nullptr;
-    auto condition = current.simplifyExpr(condition_);
+    auto condition = current.symbolic().simplifyExpr(condition_);
 
     // If we are passed a constant, no need to do anything
     if (auto ce = dyn_cast<klee::ConstantExpr>(condition)) {
@@ -1321,19 +1004,19 @@ Executor::StatePair S2EExecutor::conditionalFork(ExecutionState &current, const 
     }
 
     // Evaluate the expression using the current variable assignment
-    klee::ref<Expr> evalResult = current.concolics()->evaluate(condition);
+    klee::ref<Expr> evalResult = current.symbolic().concolics()->evaluate(condition);
     klee::ConstantExpr *ce = dyn_cast<klee::ConstantExpr>(evalResult);
     check(ce, "Could not evaluate the expression to a constant.");
     bool conditionIsTrue = ce->isTrue();
 
-    if (current.forkDisabled) {
+    if (!current.isForkingEnabled()) {
         if (conditionIsTrue) {
-            if (!current.addConstraint(condition)) {
+            if (!current.symbolic().addConstraint(condition)) {
                 abort();
             }
             return StatePair(&current, nullptr);
         } else {
-            if (!current.addConstraint(Expr::createIsZero(condition))) {
+            if (!current.symbolic().addConstraint(Expr::createIsZero(condition))) {
                 abort();
             }
             return StatePair(nullptr, &current);
@@ -1344,10 +1027,10 @@ Executor::StatePair S2EExecutor::conditionalFork(ExecutionState &current, const 
         // Recompute concrete values to keep condition true in current state
 
         // Build constraints where condition must be true
-        ConstraintManager tmpConstraints = current.constraints();
+        ConstraintManager tmpConstraints = current.symbolic().constraints();
         tmpConstraints.addConstraint(condition);
 
-        if (!current.solve(tmpConstraints, *(current.concolics()))) {
+        if (!current.symbolic().solve(tmpConstraints, *(current.symbolic().concolics()))) {
             // Condition is always false in the current state
             return StatePair(nullptr, &current);
         }
@@ -1356,7 +1039,7 @@ Executor::StatePair S2EExecutor::conditionalFork(ExecutionState &current, const 
     }
 
     // Build constraints for branched state
-    ConstraintManager tmpConstraints = current.constraints();
+    ConstraintManager tmpConstraints = current.symbolic().constraints();
     if (conditionIsTrue) {
         tmpConstraints.addConstraint(Expr::createIsZero(condition));
     } else {
@@ -1364,7 +1047,7 @@ Executor::StatePair S2EExecutor::conditionalFork(ExecutionState &current, const 
     }
 
     AssignmentPtr concolics = Assignment::create(true);
-    if (!current.solve(tmpConstraints, *concolics)) {
+    if (!current.symbolic().solve(tmpConstraints, *concolics)) {
         if (conditionIsTrue) {
             return StatePair(&current, nullptr);
         } else {
@@ -1373,27 +1056,24 @@ Executor::StatePair S2EExecutor::conditionalFork(ExecutionState &current, const 
     }
 
     // Branch
-    auto branchedState = current.clone();
+    auto branchedState = current.clone(concolics);
     newState = branchedState;
 
     *klee::stats::forks += 1;
 
-    // Update concrete values for the branched state
-    branchedState->setConcolics(concolics);
-
     // Add constraint to both states
     if (conditionIsTrue) {
-        if (!current.addConstraint(condition)) {
+        if (!current.symbolic().addConstraint(condition)) {
             abort();
         }
-        if (!branchedState->addConstraint(Expr::createIsZero(condition))) {
+        if (!branchedState->symbolic().addConstraint(Expr::createIsZero(condition))) {
             abort();
         }
     } else {
-        if (!current.addConstraint(Expr::createIsZero(condition))) {
+        if (!current.symbolic().addConstraint(Expr::createIsZero(condition))) {
             abort();
         }
-        if (!branchedState->addConstraint(condition)) {
+        if (!branchedState->symbolic().addConstraint(condition)) {
             abort();
         }
     }
@@ -1411,24 +1091,21 @@ Executor::StatePair S2EExecutor::conditionalFork(ExecutionState &current, const 
     return StatePair(trueState, falseState);
 }
 
-Executor::StatePair S2EExecutor::unconditionalFork(ExecutionState &current, ExecutionStatePtr &newState) {
-    if (current.forkDisabled) {
+StatePair S2EExecutor::unconditionalFork(S2EExecutionState &current, ExecutionStatePtr &newState) {
+    if (!current.isForkingEnabled()) {
         return StatePair(&current, nullptr);
     }
 
-    auto clonedState = current.clone();
-    newState = clonedState;
-
     // Deep copy concolics().
-    clonedState->setConcolics(Assignment::create(current.concolics()));
+    auto clonedState = current.clone(Assignment::create(current.symbolic().concolics()));
+    newState = clonedState;
 
     return StatePair(&current, clonedState);
 }
 
-S2EExecutor::StatePair S2EExecutor::doFork(ExecutionState &current, const klee::ref<Expr> &condition,
-                                           bool keepConditionTrueInCurrentState, ExecutionStatePtr &newState) {
-    S2EExecutionState *currentState = dynamic_cast<S2EExecutionState *>(&current);
-    assert(currentState);
+StatePair S2EExecutor::doFork(S2EExecutionState &current, const klee::ref<Expr> &condition,
+                              bool keepConditionTrueInCurrentState, ExecutionStatePtr &newState) {
+    S2EExecutionState *currentState = &current;
     assert(!currentState->isRunningConcrete());
 
     StatePair res;
@@ -1440,7 +1117,7 @@ S2EExecutor::StatePair S2EExecutor::doFork(ExecutionState &current, const klee::
     //    as the fork will not branch.
     bool forkOk = true;
     if (!condition || !dyn_cast<klee::ConstantExpr>(condition)) {
-        if (currentState->forkDisabled) {
+        if (currentState->m_inherited.m_forkDisabled) {
             g_s2e->getDebugStream(currentState) << "fork disabled at " << hexval(currentState->regs()->getPc()) << "\n";
         }
 
@@ -1450,9 +1127,9 @@ S2EExecutor::StatePair S2EExecutor::doFork(ExecutionState &current, const klee::
         }
     }
 
-    bool oldForkStatus = currentState->forkDisabled;
-    if (!forkOk && !currentState->forkDisabled) {
-        currentState->forkDisabled = true;
+    bool oldForkStatus = currentState->m_inherited.m_forkDisabled;
+    if (!forkOk && !currentState->m_inherited.m_forkDisabled) {
+        currentState->m_inherited.m_forkDisabled = true;
     }
 
     if (condition) {
@@ -1461,7 +1138,7 @@ S2EExecutor::StatePair S2EExecutor::doFork(ExecutionState &current, const klee::
         res = unconditionalFork(current, newState);
     }
 
-    currentState->forkDisabled = oldForkStatus;
+    currentState->m_inherited.m_forkDisabled = oldForkStatus;
 
     if (!(res.first && res.second)) {
         return res;
@@ -1490,18 +1167,13 @@ S2EExecutor::StatePair S2EExecutor::doFork(ExecutionState &current, const klee::
             }
             out << '\n';
         }
-
-        // Handled in ::branch
-        if (newStates[i] != currentState) {
-            newStates[i]->m_needFinalizeTBExec = true;
-            newStates[i]->m_active = false;
-        }
     }
 
     if (VerboseFork) {
-        std::stringstream ss;
-        currentState->llvm.printStack(ss);
-        m_s2e->getDebugStream() << "Stack frame at fork:" << '\n' << ss.str() << "\n";
+        auto &os = m_s2e->getDebugStream();
+        os << "Stack frame at fork:\n";
+        currentState->interpreters().print(os);
+        os << "\n";
     }
 
     return res;
@@ -1521,9 +1193,9 @@ S2EExecutor::StatePair S2EExecutor::doFork(ExecutionState &current, const klee::
 /// \param keepConditionTrueInCurrentState set true if you want condition to hold in current state
 /// \return state pair
 ///
-S2EExecutor::StatePair S2EExecutor::forkCondition(S2EExecutionState *state, klee::ref<Expr> condition,
-                                                  bool keepConditionTrueInCurrentState) {
-    return fork(*state, condition, keepConditionTrueInCurrentState, skipCurrentInstructionInForkedState);
+StatePair S2EExecutor::forkCondition(S2EExecutionState *state, klee::ref<Expr> condition,
+                                     bool keepConditionTrueInCurrentState) {
+    return fork(*state, condition, keepConditionTrueInCurrentState, continueForkedState);
 }
 
 /// \brief Fork state for each value
@@ -1555,7 +1227,7 @@ std::vector<ExecutionStatePtr> S2EExecutor::forkValues(S2EExecutionState *state,
         klee::ref<klee::Expr> condition = E_NEQ(expr, *it);
 
         if (isSeedState) {
-            klee::ref<klee::Expr> eval = state->concolics()->evaluate(condition);
+            klee::ref<klee::Expr> eval = state->symbolic().concolics()->evaluate(condition);
             klee::ConstantExpr *ce = dyn_cast<klee::ConstantExpr>(eval);
             assert(ce && "Could not evaluate expression to constant");
             if (ce->isFalse()) {
@@ -1566,7 +1238,7 @@ std::vector<ExecutionStatePtr> S2EExecutor::forkValues(S2EExecutionState *state,
             }
         }
 
-        StatePair sp = fork(*state, condition, false, skipCurrentInstructionInForkedState);
+        StatePair sp = fork(*state, condition, false, continueForkedState);
 
         ret.push_back(sp.second);
 
@@ -1869,5 +1541,5 @@ void s2e_kill_state(const char *message) {
 }
 
 void s2e_print_instructions(bool val) {
-    PrintLLVMInstructions = val;
+    g_s2e->getExecutor()->setTraceInstructions(val);
 }

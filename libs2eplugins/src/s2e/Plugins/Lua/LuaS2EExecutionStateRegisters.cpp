@@ -84,7 +84,7 @@ int LuaS2EExecutionStateRegisters::read(lua_State *L) {
 
         case CONCRETE_EXAMPLE: {
             auto expr = m_state->regs()->read(offset, size * 8);
-            value = m_state->concretize(expr, "", true);
+            value = m_state->symbolic().concretize(expr, "", true);
         } break;
 
         default: {

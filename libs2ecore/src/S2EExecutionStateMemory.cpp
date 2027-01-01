@@ -36,38 +36,36 @@ namespace s2e {
 
 ObjectKey S2EExecutionStateMemory::s_dirtyMask;
 
-S2EExecutionStateMemory::S2EExecutionStateMemory()
-    : m_dirtyMask(nullptr), m_active(nullptr), m_asCache(nullptr), m_addressSpace(nullptr), m_notification(nullptr),
-      m_concretizer(nullptr) {
+S2EExecutionStateMemory::S2EExecutionStateMemory(klee::AddressSpace &addressSpace, AddressSpaceCache &asCache,
+                                                 const bool &active, klee::IConcretizer &concretizer)
+    : m_addressSpace(addressSpace), m_asCache(asCache), m_active(active), m_concretizer(concretizer) {
 }
 
-void S2EExecutionStateMemory::initialize(klee::AddressSpace *addressSpace, AddressSpaceCache *asCache,
-                                         const bool *active, klee::IAddressSpaceNotification *notification,
-                                         klee::IConcretizer *concretizer, const klee::ObjectStatePtr &dirtyMask) {
+S2EExecutionStateMemory::S2EExecutionStateMemory(const S2EExecutionStateMemory &o, klee::AddressSpace &addressSpace,
+                                                 AddressSpaceCache &asCache, const bool &active,
+                                                 klee::IConcretizer &concretizer)
+    : m_dirtyMask(o.m_dirtyMask), m_addressSpace(addressSpace), m_asCache(asCache), m_active(active),
+      m_concretizer(concretizer) {
+}
+
+void S2EExecutionStateMemory::initialize(const klee::ObjectStatePtr &dirtyMask) {
     assert(!s_dirtyMask.address);
     s_dirtyMask = dirtyMask->getKey();
     dirtyMask->setName("DirtyMask");
 
-    update(addressSpace, asCache, active, notification, concretizer);
+    acquireObjects();
 }
 
-void S2EExecutionStateMemory::update(klee::AddressSpace *addressSpace, AddressSpaceCache *asCache, const bool *active,
-                                     klee::IAddressSpaceNotification *notification, klee::IConcretizer *concretizer) {
-    auto dirtyMaskObject = addressSpace->findObject(s_dirtyMask.address);
-    m_dirtyMask = addressSpace->getWriteable(dirtyMaskObject);
-
-    m_addressSpace = addressSpace;
-    m_asCache = asCache;
-    m_notification = notification;
-    m_concretizer = concretizer;
-    m_active = active;
+void S2EExecutionStateMemory::acquireObjects() {
+    auto dirtyMask = m_addressSpace.findObject(s_dirtyMask.address);
+    m_dirtyMask = m_addressSpace.getWriteable(dirtyMask);
 }
 
 /***/
 
 uint64_t S2EExecutionStateMemory::getPhysicalAddress(uint64_t virtualAddress) const {
-    assert(*m_active && "Can not use getPhysicalAddress when the state"
-                        " is not active (TODO: fix it)");
+    assert(m_active && "Can not use getPhysicalAddress when the state"
+                       " is not active (TODO: fix it)");
     target_phys_addr_t physicalAddress = cpu_get_phys_page_debug(env, virtualAddress & TARGET_PAGE_MASK);
     if (physicalAddress == (target_phys_addr_t) -1) {
         return (uint64_t) -1;
@@ -107,13 +105,13 @@ ref<Expr> S2EExecutionStateMemory::read(uint64_t address, Expr::Width width, Add
         return hostAddress != (uint64_t) -1;
     };
 
-    return m_addressSpace->read(address, width, translate);
+    return m_addressSpace.read(address, width, translate);
 }
 
 bool S2EExecutionStateMemory::read(uint64_t address, void *buf, uint64_t size, AddressType addressType) {
 #ifdef CONFIG_SYMBEX_MP
     auto concretizer = [&](const ref<Expr> &e, const ObjectStateConstPtr &mo, size_t offset) -> uint8_t {
-        return (uint8_t) m_concretizer->concretize(e, "S2EExecutionStateMemory::read");
+        return (uint8_t) m_concretizer.concretize(e, "S2EExecutionStateMemory::read");
     };
 
     auto translate = [&](uint64_t addressToTranslate, uint64_t &hostAddress) -> bool {
@@ -121,7 +119,7 @@ bool S2EExecutionStateMemory::read(uint64_t address, void *buf, uint64_t size, A
         return hostAddress != (uint64_t) -1;
     };
 
-    return m_addressSpace->read(address, (uint8_t *) buf, size, concretizer, translate);
+    return m_addressSpace.read(address, (uint8_t *) buf, size, concretizer, translate);
 #else
     while (size > 0) {
         uint64_t hostAddress = getHostAddress(address, addressType);
@@ -163,7 +161,7 @@ bool S2EExecutionStateMemory::write(uint64_t address, const ref<Expr> &value, Ad
     } else {
 #ifdef CONFIG_SYMBEX_MP
         auto concretizer = [&](const ref<Expr> &e, const ObjectStateConstPtr &mo, size_t size) -> uint8_t {
-            return (uint8_t) m_concretizer->concretize(e, "S2EExecutionStateMemory::write");
+            return (uint8_t) m_concretizer.concretize(e, "S2EExecutionStateMemory::write");
         };
 
         auto translate = [&](uint64_t addressToTranslate, uint64_t &hostAddress) -> bool {
@@ -171,7 +169,7 @@ bool S2EExecutionStateMemory::write(uint64_t address, const ref<Expr> &value, Ad
             return hostAddress != (uint64_t) -1;
         };
 
-        return m_addressSpace->write(address, value, concretizer, translate);
+        return m_addressSpace.write(address, value, concretizer, translate);
 #else
         pabort("Not supported in single-path mode");
 #endif
@@ -190,7 +188,7 @@ bool S2EExecutionStateMemory::write(uint64_t address, const void *buf, uint64_t 
         return hostAddress != (uint64_t) -1;
     };
 
-    return m_addressSpace->write(address, (uint8_t *) buf, size, translate);
+    return m_addressSpace.write(address, (uint8_t *) buf, size, translate);
 #else
     while (size > 0) {
         uint64_t hostAddress = getHostAddress(address, addressType);
@@ -213,7 +211,7 @@ bool S2EExecutionStateMemory::write(uint64_t address, const void *buf, uint64_t 
 klee::ObjectStateConstPtr S2EExecutionStateMemory::getMemoryObject(uint64_t address, AddressType addressType) const {
     uint64_t hostAddr = getHostAddress(address, addressType);
     uint64_t pageAddr = hostAddr & SE_RAM_OBJECT_MASK;
-    return m_addressSpace->findObject(pageAddr);
+    return m_addressSpace.findObject(pageAddr);
 }
 
 const void *S2EExecutionStateMemory::getConcreteBuffer(uint64_t address, AddressType addressType) const {
@@ -238,7 +236,7 @@ bool S2EExecutionStateMemory::symbolic(uint64_t address, uint64_t size, AddressT
         return hostAddress != (uint64_t) -1;
     };
 
-    return m_addressSpace->symbolic(address, size, translate);
+    return m_addressSpace.symbolic(address, size, translate);
 #endif
     return false;
 }
@@ -251,7 +249,7 @@ void S2EExecutionStateMemory::transferRam(struct CPUTLBRAMEntry *te, uint64_t ho
     // This should probably be done using a signal in AddressSpace to notify
     // S2EExecutionStateTlb of the access.
     if (te) {
-        auto os = m_addressSpace->findObject(hostAddress);
+        auto os = m_addressSpace.findObject(hostAddress);
         if (!os) {
             pabort("Unmapped host address");
         }
@@ -262,22 +260,22 @@ void S2EExecutionStateMemory::transferRam(struct CPUTLBRAMEntry *te, uint64_t ho
             te->object_state = (void *) os.get();
             te->host_page = os->getAddress();
             te->addend = (uintptr_t) os->getConcreteBufferPtr()->get() - os->getAddress();
-            if (!m_addressSpace->isOwnedByUs(os)) {
+            if (!m_addressSpace.isOwnedByUs(os)) {
                 te->host_page |= TLB_NOT_OURS;
             }
         }
     }
 
     if (isWrite) {
-        if (!m_addressSpace->write(hostAddress, (uint8_t *) buf, size)) {
+        if (!m_addressSpace.write(hostAddress, (uint8_t *) buf, size)) {
             pabort("Error while writing to ram");
         }
     } else {
         auto concretizer = [&](const ref<Expr> &e, const ObjectStateConstPtr &mo, size_t size) -> uint8_t {
-            return (uint8_t) m_concretizer->concretize(e, "S2EExecutionStateMemory::transferRam");
+            return (uint8_t) m_concretizer.concretize(e, "S2EExecutionStateMemory::transferRam");
         };
 
-        if (!m_addressSpace->read(hostAddress, (uint8_t *) buf, size, concretizer)) {
+        if (!m_addressSpace.read(hostAddress, (uint8_t *) buf, size, concretizer)) {
             pabort("Error while reading from ram");
         }
     }
@@ -295,6 +293,25 @@ uint8_t S2EExecutionStateMemory::readDirtyMask(uint64_t host_address) {
 void S2EExecutionStateMemory::writeDirtyMask(uint64_t host_address, uint8_t val) {
     host_address -= s_dirtyMask.address;
     m_dirtyMask->write(host_address, val);
+}
+
+void S2EExecutionStateMemory::mergeDirtyMask(const S2EExecutionStateMemory &b) {
+    // Clear the bits that differ. A cleared bit sends the next write to that page
+    // through the slow path, which costs performance but never correctness. TLB
+    // entries cache the bit as TLB_NOTDIRTY, so a TLB filled from the old mask would
+    // be stale. This state is inactive here and has no TLB: doStateSwitch() flushes
+    // the TLB when the state is activated again, and every entry filled after that
+    // reads the merged mask.
+    assert(!m_active && !b.m_active);
+
+    uint8_t *dirtyMaskA = m_dirtyMask->getConcreteBuffer();
+    const uint8_t *dirtyMaskB = b.m_dirtyMask->getConcreteBuffer();
+
+    for (unsigned i = 0; i < s_dirtyMask.size; ++i) {
+        if (dirtyMaskA[i] != dirtyMaskB[i]) {
+            dirtyMaskA[i] = 0;
+        }
+    }
 }
 
 /** Read an ASCIIZ string from memory */

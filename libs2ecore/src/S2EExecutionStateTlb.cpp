@@ -21,7 +21,7 @@
 /// SOFTWARE.
 ///
 
-#include <klee/AddressSpace.h>
+#include <klee/Memory/AddressSpace.h>
 #include <llvm/Support/CommandLine.h>
 #include <s2e/cpu.h>
 #include <s2e/s2e_libcpu.h>
@@ -96,7 +96,7 @@ bool S2EExecutionStateTlb::addressSpaceChangeUpdateTlb(const klee::ObjectStateCo
         return false;
     }
 
-    m_asCache->invalidate(mo.address & SE_RAM_OBJECT_MASK);
+    m_asCache.invalidate(mo.address & SE_RAM_OBJECT_MASK);
     updateTlb(oldState, newState);
 #ifdef SE_ENABLE_PHYSRAM_TLB
     updateRamTlb(oldState, newState);
@@ -108,11 +108,11 @@ bool S2EExecutionStateTlb::addressSpaceChangeUpdateTlb(const klee::ObjectStateCo
 void S2EExecutionStateTlb::updateRamTlb(const klee::ObjectStateConstPtr &oldState,
                                         const klee::ObjectStatePtr &newState) {
     // An inactive state has no RAM TLB; it gets an empty one when activated.
-    if (!*m_active) {
+    if (!m_active) {
         return;
     }
 
-    CPUState *cpu = m_registers->getCpuCaches();
+    CPUState *cpu = m_registers.getCpuCaches();
     uintptr_t tlb_index = (oldState->getAddress() >> 12) & (CPU_TLB_SIZE - 1);
     CPUTLBRAMEntry *re = &cpu->neg.se_ram_tlb[tlb_index];
 
@@ -128,7 +128,7 @@ void S2EExecutionStateTlb::updateRamTlb(const klee::ObjectStateConstPtr &oldStat
             re->host_page = address;
             re->addend = (uintptr_t) newState->getConcreteBufferPtr()->get() - address;
         }
-        if (m_asCache->isOwnedByUs(newState)) {
+        if (m_asCache.isOwnedByUs(newState)) {
             re->host_page &= ~TLB_NOT_OURS;
         }
     }
@@ -144,14 +144,14 @@ void S2EExecutionStateTlb::updateTlb(const klee::ObjectStateConstPtr &oldState, 
     // An inactive state has no TLB, so there is nothing to repoint. Its map
     // must be empty: doStateSwitch() clears it on deactivation and a forked
     // state starts with an empty one.
-    if (!*m_active) {
+    if (!m_active) {
         if (!m_tlbMap.empty()) {
             pabort("Inactive state has a non-empty TLB cache map");
         }
         return;
     }
 
-    CPUState *cpu = m_registers->getCpuCaches();
+    CPUState *cpu = m_registers.getCpuCaches();
 
 #ifdef S2E_DEBUG_TLBCACHE
     g_s2e->getDebugStream(g_s2e_state.get())
@@ -183,7 +183,7 @@ void S2EExecutionStateTlb::updateTlb(const klee::ObjectStateConstPtr &oldState, 
                 entry->se_addend = entry->se_addend - (uintptr_t) oldState->getConcreteBuffer(true) +
                                    (uintptr_t) newState->getConcreteBuffer(true);
 
-                if (m_asCache->isOwnedByUs(newState)) {
+                if (m_asCache.isOwnedByUs(newState)) {
                     entry->addr_write &= ~TLB_NOT_OURS;
                 }
             }
@@ -233,7 +233,7 @@ void S2EExecutionStateTlb::flushTlbCachePage(const klee::ObjectStatePtr &objectS
         << "flushTlbCachePage: clearing cache entry for " << objectState << " (" << mmu_idx << "," << index << ")\n";
 #endif
 
-    CPUState *cpu = m_registers->getCpuCaches();
+    CPUState *cpu = m_registers.getCpuCaches();
     entryObject(cpu, mmu_idx, index) = nullptr;
     fastEntry(cpu, mmu_idx, index)->se_addend = 0;
 
@@ -273,7 +273,7 @@ void S2EExecutionStateTlb::flushTlbCachePage(const klee::ObjectStatePtr &objectS
  */
 void S2EExecutionStateTlb::updateTlbEntryConcreteStatus(unsigned mmu_idx, unsigned index,
                                                         const klee::ObjectStateConstPtr &state) {
-    CPUState *cpu = m_registers->getCpuCaches();
+    CPUState *cpu = m_registers.getCpuCaches();
     CPUTLBEntry *te = &cpu->neg.tlb.f[mmu_idx].table[index];
 
     if (!state->isAllConcrete()) {
@@ -298,7 +298,7 @@ void S2EExecutionStateTlb::updateTlbEntryConcreteStatus(unsigned mmu_idx, unsign
 #if defined(SE_ENABLE_PHYSRAM_TLB)
 void S2EExecutionStateTlb::clearRamTlb() {
     static CPUTLBRAMEntry empty = {0, 0, nullptr};
-    CPUState *cpu = m_registers->getCpuCaches();
+    CPUState *cpu = m_registers.getCpuCaches();
     for (unsigned i = 0; i < CPU_TLB_SIZE; i++) {
         cpu->neg.se_ram_tlb[i] = empty;
     }
@@ -306,7 +306,7 @@ void S2EExecutionStateTlb::clearRamTlb() {
 #endif
 
 void S2EExecutionStateTlb::clearTlbOwnership() {
-    CPUState *cpu = m_registers->getCpuCaches();
+    CPUState *cpu = m_registers.getCpuCaches();
 
     for (unsigned mmu_idx = 0; mmu_idx < NB_MMU_MODES; mmu_idx++) {
         for (unsigned i = 0; i < tlbSize(cpu, mmu_idx); i++) {
@@ -319,14 +319,14 @@ void S2EExecutionStateTlb::updateTlbEntry(int mmu_idx, uint64_t virtAddr, uint64
     assert((hostAddr & ~TARGET_PAGE_MASK) == 0);
     assert((virtAddr & ~TARGET_PAGE_MASK) == 0);
 
-    CPUState *cpu = m_registers->getCpuCaches();
+    CPUState *cpu = m_registers.getCpuCaches();
     unsigned int index = (virtAddr >> TARGET_PAGE_BITS) & (tlbSize(cpu, mmu_idx) - 1);
 
     CPUTLBEntry *entry = fastEntry(cpu, mmu_idx, index);
     ObjectState *oldObjectState = static_cast<ObjectState *>(entryObject(cpu, mmu_idx, index));
 
     /* Retrieve the object state using the host address */
-    auto newObjectState = m_asCache->get(hostAddr);
+    auto newObjectState = m_asCache.get(hostAddr);
     assert(newObjectState);
 
 /* Store the new mapping in the cache */
@@ -358,7 +358,7 @@ void S2EExecutionStateTlb::updateTlbEntry(int mmu_idx, uint64_t virtAddr, uint64
     } else {
         entry->se_addend = ((uintptr_t) newObjectState->getConcreteBuffer(true) - virtAddr);
 
-        if (m_asCache->isOwnedByUs(newObjectState)) {
+        if (m_asCache.isOwnedByUs(newObjectState)) {
             entry->addr_write &= ~TLB_NOT_OURS;
         } else {
             entry->addr_write |= TLB_NOT_OURS;
@@ -377,7 +377,7 @@ bool S2EExecutionStateTlb::audit() {
      * Go through the TLB and make sure that all object states are
      * properly referenced.
      */
-    CPUState *cpu = m_registers->getCpuCaches();
+    CPUState *cpu = m_registers.getCpuCaches();
 
     for (const auto &[os, refs] : m_tlbMap) {
         for (const auto &[mmu_idx, index] : refs) {

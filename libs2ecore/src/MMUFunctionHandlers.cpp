@@ -38,7 +38,7 @@
 #include <s2e/FunctionHandlers.h>
 #include <s2e/S2E.h>
 #include <s2e/S2EExecutionState.h>
-#include <s2e/S2EExecutor.h>
+#include <s2e/S2ELLVMInterpreter.h>
 #include <s2e/SymbolicHardwareHook.h>
 #include <s2e/s2e_libcpu.h>
 
@@ -51,7 +51,8 @@ using namespace klee;
 
 namespace s2e {
 
-static ref<ConstantExpr> handleForkAndConcretizeNative(Executor *executor, ExecutionState *state,
+static ref<ConstantExpr> handleForkAndConcretizeNative(LLVMInterpreter *interpreter, ExecutionState *state,
+                                                       klee::LLVMInterpreterState &llvmState,
                                                        klee::KInstruction *target, const ref<Expr> &symbAddress) {
     ref<ConstantExpr> constantAddress = dyn_cast<ConstantExpr>(symbAddress);
     if (!constantAddress) {
@@ -65,16 +66,17 @@ static ref<ConstantExpr> handleForkAndConcretizeNative(Executor *executor, Execu
         forkArgs.push_back(ref<Expr>(nullptr));
         forkArgs.push_back(ref<Expr>(nullptr));
         forkArgs.push_back(0);
-        handleForkAndConcretize(executor, state, kinst, forkArgs);
+        handleForkAndConcretize(interpreter, state, llvmState, kinst, forkArgs);
 
-        constantAddress = dyn_cast<ConstantExpr>(state->llvm.getDestCell(kinst).value);
+        constantAddress = dyn_cast<ConstantExpr>(llvmState.getDestCell(kinst).value);
         assert(constantAddress);
     }
     return constantAddress;
 }
 
-static void traceAccess(Executor *executor, ExecutionState *state, klee::KInstruction *target, const ref<Expr> &address,
-                        const ref<Expr> &value, unsigned size, unsigned flags) {
+static void traceAccess(LLVMInterpreter *interpreter, ExecutionState *state, klee::LLVMInterpreterState &llvmState,
+                        klee::KInstruction *target, const ref<Expr> &address, const ref<Expr> &value, unsigned size,
+                        unsigned flags) {
     // The memory events carry values of at most 64 bits. 16-byte accesses
     // are not reported, as in se_do_ld16_mmu() and se_do_st16_mmu().
     if (size > 8) {
@@ -92,7 +94,7 @@ static void traceAccess(Executor *executor, ExecutionState *state, klee::KInstru
     traceArgs.push_back(ConstantExpr::create(size, Expr::Int32));
     traceArgs.push_back(ConstantExpr::create(flags, Expr::Int64));
     traceArgs.push_back(ConstantExpr::create(0, Expr::Int64));
-    handlerAfterMemoryAccess(executor, state, target, traceArgs);
+    handlerAfterMemoryAccess(interpreter, state, llvmState, target, traceArgs);
 }
 
 /// Reads or writes a device register through the native softmmu. Devices
@@ -102,8 +104,9 @@ static ref<Expr> accessMmio(S2EExecutionState *state, CPUArchState *env, target_
     if (size == 16) {
         if (isWrite) {
             // Concretize the halves separately, as concretize() returns 64 bits.
-            uint64_t lo = state->concretize(ExtractExpr::create(value, 0, Expr::Int64), "mmio write", false);
-            uint64_t hi = state->concretize(ExtractExpr::create(value, 64, Expr::Int64), "mmio write", false);
+            uint64_t lo = state->symbolic().concretize(ExtractExpr::create(value, 0, Expr::Int64), "mmio write", false);
+            uint64_t hi =
+                state->symbolic().concretize(ExtractExpr::create(value, 64, Expr::Int64), "mmio write", false);
             cpu_st16_mmu(env, addr, int128_make128(lo, hi), oi, 0);
             return ref<Expr>();
         }
@@ -114,7 +117,7 @@ static ref<Expr> accessMmio(S2EExecutionState *state, CPUArchState *env, target_
     }
 
     if (isWrite) {
-        uint64_t v = state->concretize(value, "mmio write", false);
+        uint64_t v = state->symbolic().concretize(value, "mmio write", false);
         switch (size) {
             case 1:
                 cpu_stb_mmu(env, addr, v, oi, 0);
@@ -159,7 +162,8 @@ static ref<Expr> accessMmio(S2EExecutionState *state, CPUArchState *env, target_
 /// @param address the guest virtual address, possibly symbolic
 /// @param value the value to store, size bytes wide; unused for loads
 /// @return the value loaded, size bytes wide; null for stores
-static ref<Expr> accessMemory(Executor *executor, ExecutionState *state, klee::KInstruction *target, CPUArchState *env,
+static ref<Expr> accessMemory(LLVMInterpreter *interpreter, ExecutionState *state,
+                              klee::LLVMInterpreterState &llvmState, klee::KInstruction *target, CPUArchState *env,
                               const ref<Expr> &address, const ref<Expr> &value, MemOpIdx oi, bool isWrite,
                               unsigned size) {
     S2EExecutionState *s2estate = static_cast<S2EExecutionState *>(state);
@@ -168,7 +172,7 @@ static ref<Expr> accessMemory(Executor *executor, ExecutionState *state, klee::K
     const MMUAccessType type = isWrite ? MMU_DATA_STORE : MMU_DATA_LOAD;
     const Expr::Width width = size * 8;
 
-    ref<ConstantExpr> constantAddress = handleForkAndConcretizeNative(executor, state, target, address);
+    ref<ConstantExpr> constantAddress = handleForkAndConcretizeNative(interpreter, state, llvmState, target, address);
     target_ulong addr = constantAddress->getZExtValue();
 
     if (addr & ((1u << memop_alignment_bits(get_memop(oi))) - 1)) {
@@ -185,9 +189,10 @@ static ref<Expr> accessMemory(Executor *executor, ExecutionState *state, klee::K
             MemOpIdx byteOi = make_memop_idx(MO_UB, mmu_idx);
             if (isWrite) {
                 auto byte = ExtractExpr::create(value, i * 8, Expr::Int8);
-                accessMemory(executor, state, target, env, byteAddress, byte, byteOi, true, 1);
+                accessMemory(interpreter, state, llvmState, target, env, byteAddress, byte, byteOi, true, 1);
             } else {
-                auto byte = accessMemory(executor, state, target, env, byteAddress, ref<Expr>(), byteOi, false, 1);
+                auto byte = accessMemory(interpreter, state, llvmState, target, env, byteAddress, ref<Expr>(), byteOi,
+                                         false, 1);
                 result = result ? ConcatExpr::create(byte, result) : byte;
             }
         }
@@ -218,7 +223,7 @@ static ref<Expr> accessMemory(Executor *executor, ExecutionState *state, klee::K
 
     if (flags & TLB_MMIO) {
         result = accessMmio(s2estate, env, addr, value, oi, isWrite, size);
-        traceAccess(executor, state, target, address, isWrite ? value : result, size,
+        traceAccess(interpreter, state, llvmState, target, address, isWrite ? value : result, size,
                     (isWrite ? MEM_TRACE_FLAG_WRITE : 0) | MEM_TRACE_FLAG_IO);
         return result;
     }
@@ -238,33 +243,34 @@ static ref<Expr> accessMemory(Executor *executor, ExecutionState *state, klee::K
         result = s2estate->mem()->read(host, width, HostAddress);
     }
 
-    traceAccess(executor, state, target, address, isWrite ? value : result, size, isWrite ? MEM_TRACE_FLAG_WRITE : 0);
+    traceAccess(interpreter, state, llvmState, target, address, isWrite ? value : result, size,
+                isWrite ? MEM_TRACE_FLAG_WRITE : 0);
     return result;
 }
 
 /// Handles helper_ld{ub,uw,ul,q,sb,sw,sl}_mmu(env, addr, oi, retaddr). They
 /// return a register-sized value, zero or sign extended.
 template <unsigned SIZE, bool SIGNED>
-static void handleLoad(Executor *executor, ExecutionState *state, klee::KInstruction *target,
-                       std::vector<ref<Expr>> &args) {
+static void handleLoad(LLVMInterpreter *interpreter, ExecutionState *state, klee::LLVMInterpreterState &llvmState,
+                       klee::KInstruction *target, std::vector<ref<Expr>> &args) {
     assert(args.size() == 4);
     auto env = (CPUArchState *) cast<ConstantExpr>(args[0])->getZExtValue();
     MemOpIdx oi = cast<ConstantExpr>(args[2])->getZExtValue();
 
-    ref<Expr> value = accessMemory(executor, state, target, env, args[1], ref<Expr>(), oi, false, SIZE);
+    ref<Expr> value = accessMemory(interpreter, state, llvmState, target, env, args[1], ref<Expr>(), oi, false, SIZE);
 
     const Expr::Width retWidth = sizeof(tcg_target_ulong) * 8;
     if (value->getWidth() < retWidth) {
         value = SIGNED ? SExtExpr::create(value, retWidth) : ZExtExpr::create(value, retWidth);
     }
-    state->llvm.bindLocal(target, value);
+    llvmState.bindLocal(target, value);
 }
 
 /// Handles helper_st{b,w,l,q}_mmu(env, addr, val, oi, retaddr). The value
 /// argument can be wider than the access.
 template <unsigned SIZE>
-static void handleStore(Executor *executor, ExecutionState *state, klee::KInstruction *target,
-                        std::vector<ref<Expr>> &args) {
+static void handleStore(LLVMInterpreter *interpreter, ExecutionState *state, klee::LLVMInterpreterState &llvmState,
+                        klee::KInstruction *target, std::vector<ref<Expr>> &args) {
     assert(args.size() == 5);
     auto env = (CPUArchState *) cast<ConstantExpr>(args[0])->getZExtValue();
     MemOpIdx oi = cast<ConstantExpr>(args[3])->getZExtValue();
@@ -274,32 +280,32 @@ static void handleStore(Executor *executor, ExecutionState *state, klee::KInstru
         value = ExtractExpr::create(value, 0, SIZE * 8);
     }
 
-    accessMemory(executor, state, target, env, args[1], value, oi, true, SIZE);
+    accessMemory(interpreter, state, llvmState, target, env, args[1], value, oi, true, SIZE);
 }
 
 /// Handles helper_ld16_mmu(env, addr, oi, retaddr). Its Int128 result is a
 /// {i64, i64} structure in the bitcode, low half first. KLEE holds the
 /// structure as one 128-bit value, so the loaded value can be bound as is.
-static void handleLoad16(Executor *executor, ExecutionState *state, klee::KInstruction *target,
-                         std::vector<ref<Expr>> &args) {
+static void handleLoad16(LLVMInterpreter *interpreter, ExecutionState *state, klee::LLVMInterpreterState &llvmState,
+                         klee::KInstruction *target, std::vector<ref<Expr>> &args) {
     assert(args.size() == 4);
     auto env = (CPUArchState *) cast<ConstantExpr>(args[0])->getZExtValue();
     MemOpIdx oi = cast<ConstantExpr>(args[2])->getZExtValue();
 
-    ref<Expr> value = accessMemory(executor, state, target, env, args[1], ref<Expr>(), oi, false, 16);
-    state->llvm.bindLocal(target, value);
+    ref<Expr> value = accessMemory(interpreter, state, llvmState, target, env, args[1], ref<Expr>(), oi, false, 16);
+    llvmState.bindLocal(target, value);
 }
 
 /// Handles helper_st16_mmu(env, addr, val, oi, retaddr). The Int128 value
 /// arrives in the bitcode as two 64-bit arguments, low half first.
-static void handleStore16(Executor *executor, ExecutionState *state, klee::KInstruction *target,
-                          std::vector<ref<Expr>> &args) {
+static void handleStore16(LLVMInterpreter *interpreter, ExecutionState *state, klee::LLVMInterpreterState &llvmState,
+                          klee::KInstruction *target, std::vector<ref<Expr>> &args) {
     assert(args.size() == 6);
     auto env = (CPUArchState *) cast<ConstantExpr>(args[0])->getZExtValue();
     MemOpIdx oi = cast<ConstantExpr>(args[4])->getZExtValue();
 
     ref<Expr> value = ConcatExpr::create(args[3], args[2]);
-    accessMemory(executor, state, target, env, args[1], value, oi, true, 16);
+    accessMemory(interpreter, state, llvmState, target, env, args[1], value, oi, true, 16);
 }
 
 static Handler s_handlerInfo[] = {
@@ -314,7 +320,7 @@ static Handler s_handlerInfo[] = {
 #undef add
 };
 
-void S2EExecutor::replaceExternalFunctionsWithSpecialHandlers() {
+void S2ELLVMInterpreter::replaceExternalFunctionsWithSpecialHandlers() {
     unsigned N = sizeof(s_handlerInfo) / sizeof(s_handlerInfo[0]);
 
     for (unsigned i = 0; i < N; ++i) {
@@ -331,7 +337,7 @@ static const char *s_disabledHelpers[] = {
     "helper_iret_protected",
 };
 
-void S2EExecutor::disableConcreteLLVMHelpers() {
+void S2ELLVMInterpreter::disableConcreteLLVMHelpers() {
     unsigned N = sizeof(s_disabledHelpers) / sizeof(s_disabledHelpers[0]);
 
     for (unsigned i = 0; i < N; ++i) {

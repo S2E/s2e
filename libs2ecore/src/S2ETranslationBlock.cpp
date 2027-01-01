@@ -30,13 +30,11 @@ namespace s2e {
 
 S2ETranslationBlock::~S2ETranslationBlock() {
     if (translationBlock) {
-        auto executor = g_s2e->getExecutor();
-
-        auto m_kmodule = executor->getModule();
+        auto kmodule = g_s2e->getExecutor()->getLLVMInterpreter().getModule();
 
         // We may have generated LLVM code that was never executed
-        if (m_kmodule->getKFunction(translationBlock)) {
-            m_kmodule->removeFunction(translationBlock);
+        if (kmodule->getKFunction(translationBlock)) {
+            kmodule->removeFunction(translationBlock);
         } else {
             translationBlock->eraseFromParent();
         }

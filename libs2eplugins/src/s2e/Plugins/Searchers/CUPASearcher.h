@@ -24,7 +24,7 @@
 #ifndef S2E_PLUGINS_CUPASEARCHER_H
 #define S2E_PLUGINS_CUPASEARCHER_H
 
-#include <klee/Searcher.h>
+#include <klee/Searcher/Searcher.h>
 #include <s2e/CorePlugin.h>
 #include <s2e/Plugin.h>
 #include <s2e/Plugins/OSMonitors/Support/ModuleExecutionDetector.h>

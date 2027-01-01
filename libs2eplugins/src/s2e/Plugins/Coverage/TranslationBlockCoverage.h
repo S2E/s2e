@@ -30,7 +30,7 @@
 #include <s2e/S2EExecutor.h>
 #include <s2e/Synchronization.h>
 
-#include <klee/Internal/ADT/ImmutableSet.h>
+#include <klee/ADT/ImmutableSet.h>
 
 #include <unordered_map>
 

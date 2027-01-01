@@ -7,17 +7,19 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "klee/Solver.h"
+#include "klee/Solver/Solver.h"
 
-#include "klee/Constraints.h"
+#include "klee/Constraints/ConstraintManager.h"
 #include "klee/Expr.h"
-#include "klee/SolverImpl.h"
+#include "klee/Solver/SolverImpl.h"
 
-#include "klee/util/ExprUtil.h"
+#include "klee/ExprUtils/ExprUtil.h"
+#include "klee/Solver/SolverBuilders.h"
 
 #include <iostream>
 #include <map>
 #include <ostream>
+#include <unordered_set>
 #include <vector>
 
 using namespace klee;

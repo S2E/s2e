@@ -86,7 +86,7 @@ bool checkInstruction(const Instruction *i) {
         case Instruction::Select: {
             // Note we do not enforce that operand 1 and 2 are scalar because the
             // scalarizer pass might not remove these. This could be selecting which
-            // vector operand to feed to another instruction. The Executor can handle
+            // vector operand to feed to another instruction. The Interpreter can handle
             // this so case so this is not a problem
             return checkOperandTypeIsScalarInt(i, 0) && checkOperandsHaveSameType(i, 1, 2);
         }

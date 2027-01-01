@@ -234,14 +234,14 @@ void LuaFunctionInstrumentation::forkInstrumentation(S2EExecutionState *state, c
 
     // The child executes the end of the call instruction again, so that FunctionMonitor
     // reports the call in the child too.
-    auto prepareChild = [this](klee::ExecutionStatePtr parent, const S2EExecutor::StatePair &sp) {
+    auto prepareChild = [this](klee::ExecutionStatePtr parent, const klee::StatePair &sp) {
         if (!sp.second) {
             return;
         }
 
-        S2EExecutor::reexecuteCurrentInstructionInForkedState(parent, sp);
-
         auto child = static_pointer_cast<S2EExecutionState>(sp.second).get();
+        child->interpreters().top().restartInstruction();
+
         DECLARE_PLUGINSTATE_N(LuaFunctionInstrumentationPluginState, childState, child);
         childState->makeChild(true);
     };

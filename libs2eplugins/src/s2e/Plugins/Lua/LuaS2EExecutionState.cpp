@@ -39,6 +39,7 @@ Lunar<LuaS2EExecutionState>::RegType LuaS2EExecutionState::methods[] = {
     LUNAR_DECLARE_METHOD(LuaS2EExecutionState, createSymbolicValue),
     LUNAR_DECLARE_METHOD(LuaS2EExecutionState, kill),
     LUNAR_DECLARE_METHOD(LuaS2EExecutionState, yield),
+    LUNAR_DECLARE_METHOD(LuaS2EExecutionState, fork),
     LUNAR_DECLARE_METHOD(LuaS2EExecutionState, setPluginProperty),
     LUNAR_DECLARE_METHOD(LuaS2EExecutionState, getPluginProperty),
     LUNAR_DECLARE_METHOD(LuaS2EExecutionState, debug),
@@ -98,6 +99,28 @@ int LuaS2EExecutionState::kill(lua_State *L) {
 int LuaS2EExecutionState::yield(lua_State *L) {
     m_state->yield();
     return 0;
+}
+
+/// Forks the state without adding constraints. The Lua function continues in the current
+/// state only. Returns true to the script if there is a new state.
+int LuaS2EExecutionState::fork(lua_State *L) {
+    auto executor = g_s2e->getExecutor();
+
+    if (m_state->isRunningConcrete()) {
+        if (m_isRunningTb) {
+            // The new state could not finish the native code of the block.
+            g_s2e->getWarningsStream(m_state) << "LuaS2EExecutionState: cannot fork in concrete mode\n";
+            lua_pushboolean(L, false);
+            return 1;
+        }
+
+        m_state->switchToSymbolic();
+        executor->updateConcreteFastPath(m_state);
+    }
+
+    auto sp = executor->fork(*m_state);
+    lua_pushboolean(L, sp.first && sp.second);
+    return 1;
 }
 
 int LuaS2EExecutionState::getPluginProperty(lua_State *L) {

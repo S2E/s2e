@@ -23,7 +23,7 @@
 #include <iostream>
 #include "gtest/gtest.h"
 
-#include <klee/util/BitArray.h>
+#include <klee/ADT/BitArray.h>
 
 using namespace klee;
 

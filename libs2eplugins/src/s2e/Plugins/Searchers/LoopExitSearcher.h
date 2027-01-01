@@ -34,7 +34,7 @@
 #include <s2e/Plugins/StaticAnalysis/LoopDetector.h>
 #include <s2e/S2EExecutionState.h>
 
-#include <klee/Searcher.h>
+#include <klee/Searcher/Searcher.h>
 
 #include <boost/multi_index/member.hpp>
 #include <boost/multi_index/ordered_index.hpp>

@@ -23,7 +23,7 @@
 #include <iostream>
 #include "gtest/gtest.h"
 
-#include <klee/BitfieldSimplifier.h>
+#include <klee/ExprUtils/BitfieldSimplifier.h>
 
 using namespace klee;
 

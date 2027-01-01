@@ -7,8 +7,8 @@
 //
 //===----------------------------------------------------------------------===//
 
-#ifndef __KLEE_COMMON_H__
-#define __KLEE_COMMON_H__
+#ifndef KLEE_COMMON_H
+#define KLEE_COMMON_H
 
 #ifdef __CYGWIN__
 #ifndef WINDOWS
@@ -94,4 +94,4 @@ inline std::ostream &operator<<(std::ostream &out, const hexval &h) {
 }
 } // namespace klee
 
-#endif /* __KLEE_COMMON_H__ */
+#endif /* KLEE_COMMON_H */

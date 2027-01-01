@@ -23,7 +23,7 @@
 
 #include <s2e/cpu.h>
 
-#include <klee/util/ExprTemplates.h>
+#include <klee/ExprUtils/ExprTemplates.h>
 #include <llvm/Support/CommandLine.h>
 #include <s2e/ConfigFile.h>
 #include <s2e/S2E.h>

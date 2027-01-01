@@ -1,0 +1,9 @@
+test:
+    description: "Checks that a Lua script can fork, yield, and kill a state in an onTimer handler"
+
+    targets:
+        - linux32-basic36-timer-fork
+        - linux64-basic36-timer-fork
+
+    build-options:
+        post-project-generation-script: fix-config.sh

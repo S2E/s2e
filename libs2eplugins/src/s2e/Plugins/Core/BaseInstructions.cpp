@@ -39,8 +39,9 @@
 #include <iostream>
 #include <sstream>
 
-#include <klee/Searcher.h>
-#include <klee/Solver.h>
+#include <klee/Searcher/Searcher.h>
+#include <klee/Solver/Solver.h>
+#include <klee/Solver/SolverBuilders.h>
 #include <llvm/ADT/DenseSet.h>
 
 #include <llvm/Support/CommandLine.h>
@@ -315,7 +316,7 @@ void BaseInstructions::printExpression(S2EExecutionState *state) {
     getInfoStream() << "SymbExpression " << nameStr << " - " << val << '\n';
 
     if (!isa<klee::ConstantExpr>(val)) {
-        klee::ref<klee::Expr> concrete = state->concolics()->evaluate(val);
+        klee::ref<klee::Expr> concrete = state->symbolic().concolics()->evaluate(val);
         getInfoStream() << "SymbExpression " << nameStr << " - Value: " << concrete << '\n';
     }
 }
@@ -634,7 +635,7 @@ void BaseInstructions::assumeInternal(S2EExecutionState *state, klee::ref<klee::
 
     getDebugStream(state) << "Assuming " << boolExpr << "\n";
 
-    if (!state->addConstraint(boolExpr, true)) {
+    if (!state->symbolic().addConstraint(boolExpr, true)) {
         s2e()->getExecutor()->terminateState(state, "Tried to add an invalid constraint");
     }
 }
@@ -698,9 +699,9 @@ void BaseInstructions::getRange(S2EExecutionState *state) {
         return;
     }
 
-    auto solver = state->solver();
+    auto solver = state->symbolic().solver();
 
-    Query query(state->constraints(), value);
+    Query query(state->symbolic().constraints(), value);
     range = solver->getRange(query);
 
     getDebugStream(state) << "BaseInstructions: range " << range.first << " to " << range.second << "\n";
@@ -715,7 +716,7 @@ void BaseInstructions::getConstraintsCountForExpression(S2EExecutionState *state
     unsigned size = state->getPointerSize();
     value = state->regs()->read(CPU_OFFSET(regs[R_EAX]), size * 8);
 
-    Query query(state->constraints(), value);
+    Query query(state->symbolic().constraints(), value);
     std::vector<klee::ref<klee::Expr>> requiredConstraints;
     klee::getIndependentConstraintsForQuery(query, requiredConstraints);
 
@@ -737,7 +738,7 @@ void BaseInstructions::forkCount(S2EExecutionState *state) {
     getDebugStream(state) << "s2e_fork: will fork " << count << " time(s)\n";
 
     for (unsigned i = 0; i < count; ++i) {
-        S2EExecutor::StatePair sp = s2e()->getExecutor()->fork(*state);
+        klee::StatePair sp = s2e()->getExecutor()->fork(*state);
         assert(sp.first == state);
         assert(sp.second && sp.second != sp.first);
     }

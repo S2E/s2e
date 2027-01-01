@@ -33,7 +33,7 @@ klee::ObjectStateConstPtr AddressSpaceCache::get(uintptr_t page_addr) {
 
     auto os = m_memcache.get(page_addr);
     if (!os) {
-        os = m_addressSpace->findObject(page_addr);
+        os = m_addressSpace.findObject(page_addr);
         m_memcache.put(page_addr, os);
     }
 
@@ -52,12 +52,12 @@ klee::ObjectStatePtr AddressSpaceCache::getBaseObject(const klee::ObjectStatePtr
         hostAddress -= offset;
         auto os = m_memcache.get(hostAddress);
         if (!os) {
-            os = m_addressSpace->findObject(hostAddress);
+            os = m_addressSpace.findObject(hostAddress);
             assert(os);
             m_memcache.put(hostAddress, os);
         }
         // XXX: do we need a writable one?
-        return m_addressSpace->getWriteable(os);
+        return m_addressSpace.getWriteable(os);
     }
 
     return object;

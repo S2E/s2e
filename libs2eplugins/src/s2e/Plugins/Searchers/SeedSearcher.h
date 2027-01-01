@@ -37,7 +37,7 @@
 #include <s2e/Synchronization.h>
 #include <s2e/Utils.h>
 
-#include <klee/Searcher.h>
+#include <klee/Searcher/Searcher.h>
 
 #include <llvm/ADT/DenseSet.h>
 

@@ -10,8 +10,8 @@
 #include "QueryLoggingSolver.h"
 
 #include "klee/Expr.h"
-#include "klee/Internal/Support/QueryLog.h"
-#include "klee/util/ExprPPrinter.h"
+#include "klee/Printer/ExprPPrinter.h"
+#include "klee/Solver/SolverBuilders.h"
 
 using namespace klee;
 

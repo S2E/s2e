@@ -332,7 +332,14 @@ static CPUTimer *s_timer = nullptr;
 
 static void s2e_timer_cb(void *opaque) {
     CorePlugin *c = (CorePlugin *) opaque;
-    c->onTimer.emit();
+
+    try {
+        c->onTimer.emit();
+    } catch (s2e::CpuExitException &) {
+        // A plugin yielded or terminated the current state, or wants to leave the CPU
+        // loop. Timers run outside of the loop, which checks the state when it starts.
+    }
+
     libcpu_mod_timer(s_timer, libcpu_get_clock_ms(rt_clock) + 1000);
 }
 

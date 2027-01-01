@@ -7,7 +7,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "klee/Internal/Support/ModuleUtil.h"
+#include "klee/Module/ModuleUtil.h"
 #include <klee/Common.h>
 
 #include "llvm/Analysis/ValueTracking.h"

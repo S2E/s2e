@@ -26,8 +26,8 @@
 #define ADDRESS_SPACE_CACHE_H
 
 #include <inttypes.h>
-#include <klee/AddressSpace.h>
-#include <klee/Memory.h>
+#include <klee/Memory/AddressSpace.h>
+#include <klee/Memory/ObjectState.h>
 #include "MemoryCache.h"
 #include "s2e_config.h"
 
@@ -41,15 +41,19 @@ public:
         S2EMemoryCache;
 
 private:
-    klee::AddressSpace *m_addressSpace;
+    klee::AddressSpace &m_addressSpace;
     mutable S2EMemoryCache m_memcache;
 
 public:
-    AddressSpaceCache(klee::AddressSpace *as) : m_addressSpace(as) {
+    explicit AddressSpaceCache(klee::AddressSpace &as) : m_addressSpace(as) {
     }
 
-    void update(klee::AddressSpace *as) {
-        m_addressSpace = as;
+    /// The copy would use the address space of the original.
+    AddressSpaceCache(const AddressSpaceCache &) = delete;
+
+    /// Copies the cached entries for a new state that has the given address space.
+    AddressSpaceCache(const AddressSpaceCache &o, klee::AddressSpace &as)
+        : m_addressSpace(as), m_memcache(o.m_memcache) {
     }
 
     void invalidate(uintptr_t page_addr) {
@@ -69,7 +73,7 @@ public:
                                      const std::vector<klee::ObjectStatePtr> &newObjects);
 
     inline bool isOwnedByUs(const klee::ObjectStateConstPtr &os) {
-        return m_addressSpace->isOwnedByUs(os);
+        return m_addressSpace.isOwnedByUs(os);
     }
 };
 } // namespace s2e
