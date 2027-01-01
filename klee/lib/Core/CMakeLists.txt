@@ -12,7 +12,7 @@ klee_add_component(kleeCore
 	Context.cpp
 	CoreStats.cpp
 	ExecutionState.cpp
-	LLVMExecutionState.cpp
+	LLVMInterpreterState.cpp
 	Executor.cpp
 	ExternalDispatcher.cpp
 	Memory.cpp

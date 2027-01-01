@@ -24,7 +24,7 @@
 #include "IAddressSpaceListener.h"
 
 #include "IExecutionState.h"
-#include "LLVMExecutionState.h"
+#include "LLVMInterpreterState.h"
 
 #include <boost/intrusive_ptr.hpp>
 
@@ -88,7 +88,7 @@ protected:
 public:
     /// Disables forking, set by user code.
     bool forkDisabled;
-    LLVMExecutionState llvm;
+    LLVMInterpreterState llvm;
 
     virtual SolverPtr solver() {
         return m_solver;

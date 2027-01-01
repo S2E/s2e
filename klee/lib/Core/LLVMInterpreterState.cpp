@@ -23,7 +23,7 @@
 
 #include <iomanip>
 
-#include "klee/LLVMExecutionState.h"
+#include "klee/LLVMInterpreterState.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/raw_ostream.h"
@@ -37,21 +37,21 @@ cl::opt<bool> DebugPrintInstructions("debug-print-instructions", cl::desc("Print
 
 extern cl::opt<bool> DebugLogStateMerge;
 
-LLVMExecutionState::~LLVMExecutionState() {
+LLVMInterpreterState::~LLVMInterpreterState() {
     while (!stack.empty()) {
         popFrame();
     }
 }
 
-Cell &LLVMExecutionState::getArgumentCell(KFunction *kf, unsigned index) {
+Cell &LLVMInterpreterState::getArgumentCell(KFunction *kf, unsigned index) {
     return stack.back().locals[kf->getArgRegister(index)];
 }
 
-Cell &LLVMExecutionState::getDestCell(KInstruction *target) {
+Cell &LLVMInterpreterState::getDestCell(KInstruction *target) {
     return stack.back().locals[target->dest];
 }
 
-void LLVMExecutionState::stepInstruction() {
+void LLVMInterpreterState::stepInstruction() {
     if (DebugPrintInstructions) {
         llvm::errs() << *stats::instructions << " ";
         llvm::errs() << *(pc->inst) << "\n";
@@ -62,7 +62,7 @@ void LLVMExecutionState::stepInstruction() {
     ++pc;
 }
 
-void LLVMExecutionState::transferToBasicBlock(BasicBlock *dst, BasicBlock *src) {
+void LLVMInterpreterState::transferToBasicBlock(BasicBlock *dst, BasicBlock *src) {
     // Note that in general phi nodes can reuse phi values from the same
     // block but the incoming value is the eval() result *before* the
     // execution of any phi nodes. this is pathological and doesn't
@@ -85,7 +85,7 @@ void LLVMExecutionState::transferToBasicBlock(BasicBlock *dst, BasicBlock *src) 
     }
 }
 
-void LLVMExecutionState::printStack(std::stringstream &msg) const {
+void LLVMInterpreterState::printStack(std::stringstream &msg) const {
     msg << "Stack: \n";
     unsigned idx = 0;
     for (stack_ty::const_reverse_iterator it = stack.rbegin(), ie = stack.rend(); it != ie; ++it) {
@@ -111,11 +111,11 @@ void LLVMExecutionState::printStack(std::stringstream &msg) const {
     }
 }
 
-void LLVMExecutionState::pushFrame(KInstIterator caller, KFunction *kf) {
+void LLVMInterpreterState::pushFrame(KInstIterator caller, KFunction *kf) {
     stack.push_back(StackFrame(caller, kf));
 }
 
-void LLVMExecutionState::popFrame() {
+void LLVMInterpreterState::popFrame() {
     StackFrame &sf = stack.back();
     for (auto it : sf.allocas) {
         state->addressSpace().unbindObject(it);
@@ -123,16 +123,16 @@ void LLVMExecutionState::popFrame() {
     stack.pop_back();
 }
 
-void LLVMExecutionState::bindLocal(KInstruction *target, ref<Expr> value) {
+void LLVMInterpreterState::bindLocal(KInstruction *target, ref<Expr> value) {
 
     getDestCell(target).value = state->simplifyExpr(value);
 }
 
-void LLVMExecutionState::bindArgument(KFunction *kf, unsigned index, ref<Expr> value) {
+void LLVMInterpreterState::bindArgument(KFunction *kf, unsigned index, ref<Expr> value) {
     getArgumentCell(kf, index).value = state->simplifyExpr(value);
 }
 
-bool LLVMExecutionState::mergeable(const LLVMExecutionState &b) const {
+bool LLVMInterpreterState::mergeable(const LLVMInterpreterState &b) const {
     auto &m = *klee_message_stream;
 
     if (pc != b.pc) {
@@ -172,7 +172,7 @@ bool LLVMExecutionState::mergeable(const LLVMExecutionState &b) const {
     return true;
 }
 
-void LLVMExecutionState::merge(const LLVMExecutionState &b, const ref<Expr> &inA) {
+void LLVMInterpreterState::merge(const LLVMInterpreterState &b, const ref<Expr> &inA) {
     auto &m = *klee_message_stream;
 
     // XXX should we have a preference as to which predicate to use?

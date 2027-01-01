@@ -21,8 +21,8 @@
 /// SOFTWARE.
 ///
 
-#ifndef KLEE_LLVMEXECUTIONSTATE_H
-#define KLEE_LLVMEXECUTIONSTATE_H
+#ifndef KLEE_LLVMINTERPRETERSTATE_H
+#define KLEE_LLVMINTERPRETERSTATE_H
 
 #include "klee/Internal/Module/Cell.h"
 #include "klee/Internal/Module/KInstIterator.h"
@@ -56,12 +56,12 @@ struct StackFrame {
 
 using stack_ty = llvm::SmallVector<StackFrame, 16>;
 
-class LLVMExecutionState {
+class LLVMInterpreterState {
 public:
-    LLVMExecutionState(IExecutionState *state) : state(state) {
+    LLVMInterpreterState(IExecutionState *state) : state(state) {
     }
-    LLVMExecutionState() = delete;
-    ~LLVMExecutionState();
+    LLVMInterpreterState() = delete;
+    ~LLVMInterpreterState();
 
     IExecutionState *state = nullptr;
 
@@ -84,8 +84,8 @@ public:
     void popFrame();
     void bindLocal(KInstruction *target, ref<Expr> value);
     void bindArgument(KFunction *kf, unsigned index, ref<Expr> value);
-    bool mergeable(const LLVMExecutionState &b) const;
-    void merge(const LLVMExecutionState &b, const ref<Expr> &inA);
+    bool mergeable(const LLVMInterpreterState &b) const;
+    void merge(const LLVMInterpreterState &b, const ref<Expr> &inA);
 };
 
 } // namespace klee

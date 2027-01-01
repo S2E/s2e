@@ -43,7 +43,7 @@
 #include <klee/Expr.h>
 #include <klee/Internal/Module/KInstruction.h>
 #include <klee/Internal/Module/KModule.h>
-#include <klee/LLVMExecutionState.h>
+#include <klee/LLVMInterpreterState.h>
 #include <klee/Stats/CoreStats.h>
 
 using namespace klee;

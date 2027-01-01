@@ -112,7 +112,7 @@ protected:
     void executeMemoryOperation(ExecutionState &state, bool isWrite, ref<Expr> address,
                                 ref<Expr> value /* undef if read */, KInstruction *target /* undef if write */);
 
-    const Cell &eval(KInstruction *ki, unsigned index, LLVMExecutionState &state) const;
+    const Cell &eval(KInstruction *ki, unsigned index, LLVMInterpreterState &state) const;
 
     typedef void (*FunctionHandler)(Executor *executor, ExecutionState *state, KInstruction *target,
                                     std::vector<ref<Expr>> &arguments);

@@ -287,7 +287,7 @@ void Executor::initializeGlobals(ExecutionState &state) {
     }
 }
 
-const Cell &Executor::eval(KInstruction *ki, unsigned index, LLVMExecutionState &state) const {
+const Cell &Executor::eval(KInstruction *ki, unsigned index, LLVMInterpreterState &state) const {
     assert(index < ki->inst->getNumOperands());
     int vnumber = ki->operands[index];
 
