@@ -20,52 +20,14 @@
 /// SOFTWARE.
 ///
 
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <sys/types.h>
-#include <unistd.h>
-
 #include <klee/Memory/PagePool.h>
-#include <klee/Memory/Pages.h>
+
+#include <cassert>
 
 namespace klee {
 
 const uint64_t PagePoolDesc::POOL_PAGE_COUNT = 2 * 1024 * 1024 / 4096;
 const uint64_t PagePoolDesc::POOL_PAGE_SIZE = PagePoolDesc::POOL_PAGE_COUNT * 4096;
-
-Pages::Pages(unsigned numPages) : m_buffer(nullptr), m_size(0) {
-    assert(numPages > 0);
-    m_size = numPages * PAGE_SIZE;
-    m_buffer = (uint8_t *) mmap(NULL, m_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (m_buffer == MAP_FAILED) {
-        throw std::bad_alloc();
-    }
-    m_pageStatus = BitArray::create(numPages, true);
-}
-
-Pages::~Pages() {
-    munmap(m_buffer, m_size);
-}
-
-uint8_t *Pages::alloc() {
-    unsigned index;
-    if (!m_pageStatus->findFirstSet(index)) {
-        return nullptr;
-    }
-
-    m_pageStatus->unset(index);
-    auto ret = getBuffer() + index * PAGE_SIZE;
-    assert(ret >= getBuffer());
-    return ret;
-}
-
-void Pages::free(uint8_t *addr) {
-    assert(addr >= getBuffer() && addr < getBuffer() + m_size);
-    ptrdiff_t offset = addr - getBuffer();
-    auto page = offset / PAGE_SIZE;
-    assert(!m_pageStatus->get(page));
-    m_pageStatus->set(page);
-}
 
 PagePoolPtr PagePool::get() {
     static PagePoolPtr pool = create();

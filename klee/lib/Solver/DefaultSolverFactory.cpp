@@ -27,10 +27,9 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include "klee/Solver/SolverFactory.h"
+#include "klee/Solver/DefaultSolverFactory.h"
 #include "klee/Common.h"
 #include "klee/Config/config.h"
-#include "klee/Solver/DefaultSolverFactory.h"
 #include "klee/Solver/Solver.h"
 #include "klee/Solver/SolverBuilders.h"
 #include "klee/Solver/Z3Solver.h"

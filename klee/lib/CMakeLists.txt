@@ -9,11 +9,13 @@
 # The sources are in one directory per component, like the headers in include/klee.
 
 klee_add_component(kleeBasic
-    Stats/Statistics.cpp
+    Stats/Statistic.cpp
+    Stats/StatisticManager.cpp
 )
 
 klee_add_component(kleeSupport
     Memory/PagePool.cpp
+    Memory/Pages.cpp
     Support/Time.cpp
     Support/Timer.cpp
 )
@@ -22,8 +24,20 @@ klee_add_component(kleaverExpr
     Constraints/ConstraintManager.cpp
     Evaluator/CachedAssignmentEvaluator.cpp
     Evaluator/ExprEvaluator.cpp
+    Expr/ArithmeticExprs.cpp
+    Expr/Array.cpp
+    Expr/CastExpr.cpp
+    Expr/CastExprs.cpp
+    Expr/CmpExprs.cpp
+    Expr/ConcatExpr.cpp
+    Expr/ConstantExpr.cpp
     Expr/Expr.cpp
-    Expr/Updates.cpp
+    Expr/ExtractExpr.cpp
+    Expr/NotExpr.cpp
+    Expr/ReadExpr.cpp
+    Expr/SelectExpr.cpp
+    Expr/UpdateList.cpp
+    Expr/UpdateNode.cpp
     ExprUtils/BitfieldSimplifier.cpp
     ExprUtils/ExprBuilder.cpp
     ExprUtils/ExprUtil.cpp
@@ -38,6 +52,8 @@ set(KLEE_SOLVER_SRCS
     Solver/CachingSolver.cpp
     Solver/CexCachingSolver.cpp
     Solver/ConstantDivision.cpp
+    Solver/DefaultSolverFactory.cpp
+    Solver/DummySolver.cpp
     Solver/FastCexSolver.cpp
     Solver/IncompleteSolver.cpp
     Solver/IndependentSolver.cpp
@@ -45,8 +61,10 @@ set(KLEE_SOLVER_SRCS
     Solver/QueryLoggingSolver.cpp
     Solver/SMTLIBLoggingSolver.cpp
     Solver/Solver.cpp
-    Solver/SolverFactory.cpp
+    Solver/SolverImpl.cpp
+    Solver/StagedSolverImpl.cpp
     Solver/TimingSolver.cpp
+    Solver/ValidatingSolver.cpp
     Stats/SolverStats.cpp
 )
 
@@ -64,6 +82,7 @@ klee_add_component(kleaverSolver ${KLEE_SOLVER_SRCS})
 klee_add_component(kleeModule
     Module/InstructionOperandTypeCheckPass.cpp
     Module/IntrinsicCleaner.cpp
+    Module/KFunction.cpp
     Module/KInstruction.cpp
     Module/KModule.cpp
     Module/LowerSwitch.cpp
@@ -83,6 +102,8 @@ klee_add_component(kleeCore
     Interpreter/SpecialFunctionHandler.cpp
     Memory/AddressSpace.cpp
     Memory/ObjectState.cpp
+    Searcher/DFSSearcher.cpp
+    Searcher/RandomSearcher.cpp
     Searcher/Searcher.cpp
     State/SymbolicState.cpp
     Stats/CoreStats.cpp

@@ -1,4 +1,4 @@
-//===-- Updates.cpp -------------------------------------------------------===//
+//===-- UpdateList.cpp ----------------------------------------------------===//
 //
 //                     The KLEE Symbolic Virtual Machine
 //
@@ -13,37 +13,7 @@
 
 using namespace klee;
 
-///
-
-UpdateNode::UpdateNode(const UpdateNodePtr &_next, const ref<Expr> &_index, const ref<Expr> &_value)
-    : m_refCount(0), next(_next), index(_index), value(_value) {
-    assert(_value->getWidth() == Expr::Int8 && "Update value should be 8-bit wide.");
-    computeHash();
-    if (next) {
-        size = 1 + next->size;
-    } else {
-        size = 1;
-    }
-}
-
-UpdateNode::~UpdateNode() {
-}
-
-int UpdateNode::compare(const UpdateNodePtr &b) const {
-    if (int i = index.compare(b->index)) {
-        return i;
-    }
-    return value.compare(b->value);
-}
-
-void UpdateNode::computeHash() {
-    hashValue = index->hash() ^ value->hash();
-    if (next) {
-        hashValue ^= next->hash();
-    }
-}
-
-///
+uint64_t UpdateList::count = 0;
 
 UpdateList::UpdateList(ArrayPtr _root, const UpdateNodePtr _head)
     : root(_root), head(_head), m_refCount(0), m_hashValue(0) {

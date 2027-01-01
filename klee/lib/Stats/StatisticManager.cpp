@@ -1,4 +1,4 @@
-//===-- Statistics.cpp ----------------------------------------------------===//
+//===-- StatisticManager.cpp ----------------------------------------------===//
 //
 //                     The KLEE Symbolic Virtual Machine
 //
@@ -10,7 +10,6 @@
 #include <mutex>
 #include <sstream>
 
-#include "klee/Stats/Statistic.h"
 #include "klee/Stats/StatisticManager.h"
 
 namespace klee {
@@ -29,7 +28,7 @@ StatisticManagerPtr getStatisticManager() {
     return s_statsManager;
 }
 
-static StatisticManagerPtr getOrCreateStatisticManager() {
+StatisticManagerPtr getOrCreateStatisticManager() {
     std::unique_lock lock(s_mutex);
 
     if (s_statsManager == nullptr) {
@@ -60,39 +59,6 @@ std::string StatisticManager::getCSVLine() const {
     }
     ss << "\n";
     return ss.str();
-}
-
-/* *** */
-
-std::atomic<unsigned> Statistic::s_id(0);
-
-Statistic::Statistic(const std::string &_name, const std::string &_shortName)
-    : mId(s_id.fetch_add(1, std::memory_order_seq_cst)), mName(_name), mShortName(_shortName) {
-}
-
-Statistic::~Statistic() {
-}
-
-StatisticPtr Statistic::create(const std::string &_name, const std::string &_shortName) {
-    auto ret = StatisticPtr(new Statistic(_name, _shortName));
-    if (ret != nullptr) {
-        getOrCreateStatisticManager()->registerStatistic(ret);
-    }
-
-    return ret;
-}
-
-Statistic &Statistic::operator+=(const uint64_t addend) {
-    getStatisticManager()->incrementStatistic(*this, addend);
-    return *this;
-}
-
-uint64_t Statistic::getValue() const {
-    return getStatisticManager()->getValue(*this);
-}
-
-void Statistic::setValue(uint64_t value) {
-    return getStatisticManager()->setValue(*this, value);
 }
 
 } // namespace stats
