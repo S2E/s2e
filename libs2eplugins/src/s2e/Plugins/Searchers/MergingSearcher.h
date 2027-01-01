@@ -32,7 +32,7 @@
 
 #include <llvm/ADT/DenseSet.h>
 
-#include <klee/Searcher.h>
+#include <klee/Searcher/Searcher.h>
 
 #include <unordered_set>
 

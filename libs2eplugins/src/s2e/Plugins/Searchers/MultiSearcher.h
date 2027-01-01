@@ -23,7 +23,7 @@
 #ifndef S2E_PLUGINS_MultiSearcher_H
 #define S2E_PLUGINS_MultiSearcher_H
 
-#include <klee/Searcher.h>
+#include <klee/Searcher/Searcher.h>
 #include <s2e/CorePlugin.h>
 #include <s2e/Plugin.h>
 #include <s2e/S2EExecutionState.h>

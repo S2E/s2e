@@ -33,13 +33,13 @@
 
 #include <klee/Common.h>
 #include <klee/Context.h>
-#include <klee/Memory.h>
-#include <klee/Solver.h>
+#include <klee/Memory/ObjectState.h>
+#include <klee/Solver/Solver.h>
 #include <s2e/S2E.h>
 #include <s2e/Utils.h>
 #include <s2e/s2e_libcpu.h>
 
-#include <klee/util/ExprPPrinter.h>
+#include <klee/Printer/ExprPPrinter.h>
 #include <llvm/Support/CommandLine.h>
 #include <s2e/CorePlugin.h>
 

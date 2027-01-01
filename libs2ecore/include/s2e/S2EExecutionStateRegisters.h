@@ -26,10 +26,10 @@
 #define S2E_REGISTERS_H_
 
 #include <inttypes.h>
-#include <klee/AddressSpace.h>
-#include <klee/IAddressSpaceListener.h>
-#include <klee/IConcretizer.h>
-#include <klee/Memory.h>
+#include <klee/Memory/AddressSpace.h>
+#include <klee/Memory/IAddressSpaceListener.h>
+#include <klee/Memory/ObjectState.h>
+#include <klee/State/IConcretizer.h>
 
 extern "C" {
 struct CPUX86State;

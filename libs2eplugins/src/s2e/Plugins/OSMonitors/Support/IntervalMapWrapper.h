@@ -28,7 +28,7 @@
 
 #include <inttypes.h>
 
-#include <klee/Internal/ADT/IntervalMap.h>
+#include <klee/ADT/IntervalMap.h>
 
 namespace llvm {
 

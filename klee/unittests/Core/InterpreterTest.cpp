@@ -38,13 +38,13 @@
 #include "llvm/Support/Error.h"
 #include "llvm/Support/MemoryBuffer.h"
 
-#include <klee/ExecutionState.h>
 #include <klee/Expr.h>
-#include <klee/ExternalDispatcher.h>
-#include <klee/Internal/Module/KInstruction.h>
-#include <klee/Internal/Module/KModule.h>
-#include <klee/LLVMInterpreter.h>
-#include <klee/LLVMInterpreterState.h>
+#include <klee/Interpreter/ExternalDispatcher.h>
+#include <klee/Interpreter/LLVMInterpreter.h>
+#include <klee/Interpreter/LLVMInterpreterState.h>
+#include <klee/Module/KInstruction.h>
+#include <klee/Module/KModule.h>
+#include <klee/State/ExecutionState.h>
 #include <klee/Stats/CoreStats.h>
 
 using namespace klee;

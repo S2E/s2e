@@ -25,8 +25,8 @@
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 
-#include <klee/AddressSpace.h>
-#include <klee/ExecutionState.h>
+#include <klee/Memory/AddressSpace.h>
+#include <klee/State/ExecutionState.h>
 
 using namespace klee;
 using ::testing::_;

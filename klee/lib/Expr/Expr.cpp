@@ -13,12 +13,12 @@
 #include "llvm/Support/CommandLine.h"
 // FIXME: We shouldn't need this once fast constant support moves into
 // Core. If we need to do arithmetic, we probably want to use APInt.
-#include "klee/Internal/Support/IntEvaluation.h"
+#include "klee/Support/IntEvaluation.h"
 
 #include <llvm/ADT/Hashing.h>
 #include <llvm/ADT/StringExtras.h>
 #include <llvm/Support/raw_os_ostream.h>
-#include "klee/util/ExprPPrinter.h"
+#include "klee/Printer/ExprPPrinter.h"
 
 #include <iostream>
 #include <sstream>

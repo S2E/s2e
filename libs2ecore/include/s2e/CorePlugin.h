@@ -24,12 +24,12 @@
 #ifndef S2E_CORE_PLUGIN_H
 #define S2E_CORE_PLUGIN_H
 
-#include <klee/ExecutionState.h>
 #include <klee/Expr.h>
+#include <klee/State/ExecutionState.h>
 #include <s2e/Plugin.h>
 
 #include <inttypes.h>
-#include <klee/Memory.h>
+#include <klee/Memory/ObjectState.h>
 #include <vector>
 
 #include <klee/Common.h>

@@ -26,7 +26,7 @@
 #ifndef S2E_INHERITEDSTATE_H
 #define S2E_INHERITEDSTATE_H
 
-#include <klee/Memory.h>
+#include <klee/Memory/ObjectState.h>
 #include "InitialStateTag.h"
 
 #include "S2ETranslationBlock.h"

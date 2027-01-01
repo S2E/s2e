@@ -10,7 +10,7 @@
 #include <iostream>
 #include "gtest/gtest.h"
 
-#include <klee/Internal/ADT/ImmutableMap.h>
+#include <klee/ADT/ImmutableMap.h>
 
 using namespace klee;
 

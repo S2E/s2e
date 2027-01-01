@@ -24,9 +24,9 @@
 #ifndef S2E_EXECUTIONSTATE_H
 #define S2E_EXECUTIONSTATE_H
 
-#include <klee/ExecutionState.h>
-#include <klee/LLVMInterpreterState.h>
-#include <klee/Memory.h>
+#include <klee/Interpreter/LLVMInterpreterState.h>
+#include <klee/Memory/ObjectState.h>
+#include <klee/State/ExecutionState.h>
 
 #include "AddressSpaceCache.h"
 #include "PluginStateManager.h"

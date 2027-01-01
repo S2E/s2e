@@ -20,7 +20,7 @@
 /// SOFTWARE.
 ///
 
-#include <klee/util/ExprTemplates.h>
+#include <klee/ExprUtils/ExprTemplates.h>
 
 #include "BaseFunctionModels.h"
 

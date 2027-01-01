@@ -29,7 +29,7 @@
 #include <s2e/Plugins/OSMonitors/Support/ModuleExecutionDetector.h>
 #include <s2e/S2EExecutionState.h>
 
-#include <klee/Searcher.h>
+#include <klee/Searcher/Searcher.h>
 
 #include <vector>
 

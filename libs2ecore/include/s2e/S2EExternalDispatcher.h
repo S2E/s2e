@@ -29,7 +29,7 @@
 #include <setjmp.h>
 #include <signal.h>
 
-#include <klee/ExternalDispatcher.h>
+#include <klee/Interpreter/ExternalDispatcher.h>
 
 namespace s2e {
 

@@ -7,7 +7,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "klee/Internal/Support/Timer.h"
+#include "klee/Support/Timer.h"
 
 #include "klee/Config/config.h"
 #if (LLVM_VERSION_MAJOR == 2 && LLVM_VERSION_MINOR < 7)

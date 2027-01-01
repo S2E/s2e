@@ -28,7 +28,7 @@
 #include <s2e/S2EExecutionState.h>
 
 #include <klee/Expr.h>
-#include <klee/util/ExprTemplates.h>
+#include <klee/ExprUtils/ExprTemplates.h>
 
 #include "BaseFunctionModels.h"
 

@@ -23,7 +23,7 @@
 #include <iostream>
 #include "gtest/gtest.h"
 
-#include <klee/util/PagePool.h>
+#include <klee/Memory/PagePool.h>
 
 using namespace klee;
 

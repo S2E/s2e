@@ -30,7 +30,7 @@
 #include <s2e/Plugins/StaticAnalysis/ControlFlowGraph.h>
 #include <s2e/S2EExecutionState.h>
 
-#include <klee/Internal/ADT/ImmutableSet.h>
+#include <klee/ADT/ImmutableSet.h>
 #include <llvm/ADT/DenseSet.h>
 #include <llvm/ADT/StringMap.h>
 

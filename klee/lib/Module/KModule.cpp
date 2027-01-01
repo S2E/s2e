@@ -12,13 +12,13 @@
 // FIXME: This does not belong here.
 #include "klee/Common.h"
 
-#include "klee/Internal/Module/KModule.h"
+#include "klee/Module/KModule.h"
 
 #include "Passes.h"
 
-#include "klee/Internal/Module/Cell.h"
-#include "klee/Internal/Module/KInstruction.h"
-#include "klee/Internal/Support/ModuleUtil.h"
+#include "klee/Module/Cell.h"
+#include "klee/Module/KInstruction.h"
+#include "klee/Module/ModuleUtil.h"
 
 #include <klee/Context.h>
 

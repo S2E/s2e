@@ -26,8 +26,8 @@
 
 #include <unordered_map>
 
-#include <klee/IStateForker.h>
-#include <klee/StateManager.h>
+#include <klee/Interpreter/IStateForker.h>
+#include <klee/State/StateManager.h>
 #include <llvm/Support/raw_ostream.h>
 #include <s2e/s2e_libcpu.h>
 #include <timer.h>

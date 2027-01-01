@@ -39,8 +39,8 @@
 #include <iostream>
 #include <sstream>
 
-#include <klee/Searcher.h>
-#include <klee/Solver.h>
+#include <klee/Searcher/Searcher.h>
+#include <klee/Solver/Solver.h>
 #include <llvm/ADT/DenseSet.h>
 
 #include <llvm/Support/CommandLine.h>

@@ -28,13 +28,13 @@
  */
 
 #include "klee/Common.h"
-#include "klee/Constraints.h"
-#include "klee/Solver.h"
-#include "klee/SolverImpl.h"
+#include "klee/Constraints/ConstraintManager.h"
+#include "klee/Evaluator/Assignment.h"
+#include "klee/ExprUtils/ExprHashMap.h"
+#include "klee/ExprUtils/ExprUtil.h"
+#include "klee/Solver/Solver.h"
+#include "klee/Solver/SolverImpl.h"
 #include "klee/Stats/SolverStats.h"
-#include "klee/util/Assignment.h"
-#include "klee/util/ExprHashMap.h"
-#include "klee/util/ExprUtil.h"
 
 #include <llvm/Support/CommandLine.h>
 #include <llvm/Support/raw_ostream.h>

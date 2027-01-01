@@ -38,10 +38,10 @@
 #include <llvm/Support/CommandLine.h>
 #include <llvm/Support/DynamicLibrary.h>
 
-#include <klee/Memory.h>
-#include <klee/SolverFactory.h>
+#include <klee/ExprUtils/ExprTemplates.h>
+#include <klee/Memory/ObjectState.h>
+#include <klee/Solver/SolverFactory.h>
 #include <klee/Stats/CoreStats.h>
-#include <klee/util/ExprTemplates.h>
 
 #include <tcg/tcg-llvm.h>
 

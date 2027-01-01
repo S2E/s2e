@@ -27,7 +27,7 @@
 
 #include <vector>
 
-#include <klee/util/ConcreteBuffer.h>
+#include <klee/Memory/ConcreteBuffer.h>
 
 using namespace klee;
 

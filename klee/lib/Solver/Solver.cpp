@@ -7,17 +7,17 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "klee/Solver.h"
+#include "klee/Solver/Solver.h"
 #include <klee/Common.h>
-#include "klee/SolverImpl.h"
+#include "klee/Solver/SolverImpl.h"
 
 #include "klee/Stats/SolverStats.h"
 
-#include "klee/Constraints.h"
+#include "klee/Constraints/ConstraintManager.h"
+#include "klee/Evaluator/Assignment.h"
 #include "klee/Expr.h"
-#include "klee/Internal/Support/Timer.h"
-#include "klee/util/Assignment.h"
-#include "klee/util/ExprPPrinter.h"
+#include "klee/Printer/ExprPPrinter.h"
+#include "klee/Support/Timer.h"
 
 #include <cassert>
 #include <cstdio>

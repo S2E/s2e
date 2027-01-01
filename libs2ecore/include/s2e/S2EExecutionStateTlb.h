@@ -25,7 +25,7 @@
 
 #define S2E_EXECUTION_STATE_TLB
 
-#include <klee/Memory.h>
+#include <klee/Memory/ObjectState.h>
 #include <unordered_map>
 #include <vector>
 #include "AddressSpaceCache.h"

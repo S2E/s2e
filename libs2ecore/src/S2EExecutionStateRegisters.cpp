@@ -27,7 +27,7 @@
 #include <s2e/S2EExecutionStateRegisters.h>
 #include <s2e/Utils.h>
 
-#include <klee/util/ExprTemplates.h>
+#include <klee/ExprUtils/ExprTemplates.h>
 #include <llvm/Support/CommandLine.h>
 
 // XXX: The idea is to avoid function calls

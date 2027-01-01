@@ -7,10 +7,10 @@
 //
 //===----------------------------------------------------------------------===//
 
-#ifndef KLEE_CORESTATS_H
-#define KLEE_CORESTATS_H
+#ifndef KLEE_STATS_CORESTATS_H
+#define KLEE_STATS_CORESTATS_H
 
-#include "Statistic.h"
+#include "klee/Stats/Statistic.h"
 
 namespace klee {
 namespace stats {

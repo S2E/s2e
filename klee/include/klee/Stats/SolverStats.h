@@ -7,10 +7,10 @@
 //
 //===----------------------------------------------------------------------===//
 
-#ifndef KLEE_SOLVERSTATS_H
-#define KLEE_SOLVERSTATS_H
+#ifndef KLEE_STATS_SOLVERSTATS_H
+#define KLEE_STATS_SOLVERSTATS_H
 
-#include "Statistic.h"
+#include "klee/Stats/Statistic.h"
 
 namespace klee {
 namespace stats {

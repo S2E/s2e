@@ -26,8 +26,8 @@
 #include <gtest/gtest.h>
 
 #include <klee/Context.h>
-#include <klee/Memory.h>
-#include <klee/SymbolicState.h>
+#include <klee/Memory/ObjectState.h>
+#include <klee/State/SymbolicState.h>
 
 using namespace klee;
 

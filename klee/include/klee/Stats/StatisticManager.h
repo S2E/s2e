@@ -1,4 +1,4 @@
-//===-- Statistics.h --------------------------------------------*- C++ -*-===//
+//===-- StatisticManager.h --------------------------------------*- C++ -*-===//
 //
 //                     The KLEE Symbolic Virtual Machine
 //
@@ -7,15 +7,15 @@
 //
 //===----------------------------------------------------------------------===//
 
-#ifndef KLEE_STATISTIC_MANAGER_H
-#define KLEE_STATISTIC_MANAGER_H
+#ifndef KLEE_STATS_STATISTICMANAGER_H
+#define KLEE_STATS_STATISTICMANAGER_H
 
 #include <cassert>
 #include <memory>
 #include <unordered_map>
 #include <vector>
 
-#include "Statistic.h"
+#include "klee/Stats/Statistic.h"
 
 namespace klee {
 namespace stats {

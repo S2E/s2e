@@ -34,7 +34,7 @@
 
 #include <cpu/se_softmmu.h>
 
-#include <klee/Memory.h>
+#include <klee/Memory/ObjectState.h>
 
 #include <llvm/IR/DataLayout.h>
 #include <llvm/IR/Function.h>

@@ -25,7 +25,7 @@
 
 #define S2E_EXECUTION_STATE_MEMORY
 
-#include <klee/IConcretizer.h>
+#include <klee/State/IConcretizer.h>
 #include "AddressSpaceCache.h"
 
 namespace s2e {

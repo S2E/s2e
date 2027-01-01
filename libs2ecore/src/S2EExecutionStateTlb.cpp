@@ -21,7 +21,7 @@
 /// SOFTWARE.
 ///
 
-#include <klee/AddressSpace.h>
+#include <klee/Memory/AddressSpace.h>
 #include <llvm/Support/CommandLine.h>
 #include <s2e/cpu.h>
 #include <s2e/s2e_libcpu.h>

@@ -26,7 +26,7 @@
 #ifndef S2E_LLVMINTERPRETER_H
 #define S2E_LLVMINTERPRETER_H
 
-#include <klee/LLVMInterpreter.h>
+#include <klee/Interpreter/LLVMInterpreter.h>
 
 class TCGLLVMTranslator;
 

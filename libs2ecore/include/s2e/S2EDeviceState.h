@@ -30,7 +30,7 @@
 #include <stdint.h>
 #include <vector>
 
-#include <klee/AddressSpace.h>
+#include <klee/Memory/AddressSpace.h>
 #include "InitialStateTag.h"
 
 #include "s2e_block.h"

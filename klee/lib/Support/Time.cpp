@@ -7,7 +7,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "klee/Internal/System/Time.h"
+#include "klee/Support/Time.h"
 #include <chrono>
 #include <sys/resource.h>
 

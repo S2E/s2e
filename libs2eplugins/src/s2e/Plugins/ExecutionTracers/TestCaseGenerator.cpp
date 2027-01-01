@@ -26,7 +26,7 @@
 #include <iomanip>
 
 #include <boost/regex.hpp>
-#include <klee/Internal/ADT/ImmutableMap.h>
+#include <klee/ADT/ImmutableMap.h>
 #include <s2e/Plugins/OSMonitors/Linux/LinuxMonitor.h>
 #include <s2e/Plugins/OSMonitors/Windows/WindowsCrashMonitor.h>
 #include <s2e/S2E.h>

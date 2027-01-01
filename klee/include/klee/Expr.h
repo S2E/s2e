@@ -19,8 +19,8 @@
 
 #include <boost/intrusive_ptr.hpp>
 
-#include "klee/util/Bits.h"
-#include "klee/util/Ref.h"
+#include "klee/ADT/Bits.h"
+#include "klee/ADT/Ref.h"
 
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/DenseMap.h"

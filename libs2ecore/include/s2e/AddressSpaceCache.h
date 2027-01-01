@@ -26,8 +26,8 @@
 #define ADDRESS_SPACE_CACHE_H
 
 #include <inttypes.h>
-#include <klee/AddressSpace.h>
-#include <klee/Memory.h>
+#include <klee/Memory/AddressSpace.h>
+#include <klee/Memory/ObjectState.h>
 #include "MemoryCache.h"
 #include "s2e_config.h"
 

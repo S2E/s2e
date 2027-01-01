@@ -27,10 +27,10 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include "klee/SolverFactory.h"
+#include "klee/Solver/SolverFactory.h"
 #include "klee/Common.h"
 #include "klee/Config/config.h"
-#include "klee/Solver.h"
+#include "klee/Solver/Solver.h"
 
 #include <llvm/Support/CommandLine.h>
 

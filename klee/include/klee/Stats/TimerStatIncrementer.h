@@ -7,11 +7,11 @@
 //
 //===----------------------------------------------------------------------===//
 
-#ifndef KLEE_TIMERSTATINCREMENTER_H
-#define KLEE_TIMERSTATINCREMENTER_H
+#ifndef KLEE_STATS_TIMERSTATINCREMENTER_H
+#define KLEE_STATS_TIMERSTATINCREMENTER_H
 
-#include "klee/Internal/Support/Timer.h"
-#include "Statistic.h"
+#include "klee/Stats/Statistic.h"
+#include "klee/Support/Timer.h"
 
 namespace klee {
 namespace stats {

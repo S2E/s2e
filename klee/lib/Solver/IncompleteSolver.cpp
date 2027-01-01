@@ -7,10 +7,10 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "klee/IncompleteSolver.h"
+#include "klee/Solver/IncompleteSolver.h"
 #include <klee/Common.h>
 
-#include "klee/Constraints.h"
+#include "klee/Constraints/ConstraintManager.h"
 
 using namespace klee;
 using namespace llvm;

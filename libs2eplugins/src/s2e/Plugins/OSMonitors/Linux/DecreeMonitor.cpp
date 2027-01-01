@@ -31,8 +31,8 @@
 #include <s2e/Utils.h>
 #include <s2e/cpu.h>
 
-#include <klee/Solver.h>
-#include <klee/util/ExprTemplates.h>
+#include <klee/ExprUtils/ExprTemplates.h>
+#include <klee/Solver/Solver.h>
 
 #include <iostream>
 

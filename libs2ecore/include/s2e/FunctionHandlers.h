@@ -24,7 +24,7 @@
 #include <vector>
 
 #include <klee/Expr.h>
-#include <klee/LLVMInterpreter.h>
+#include <klee/Interpreter/LLVMInterpreter.h>
 #include <llvm/ADT/SmallVector.h>
 #include <llvm/IR/Module.h>
 
