@@ -579,36 +579,6 @@ Array::~Array() {
 
 /***/
 
-// XXX: The following optimizations seem to make things worse
-#if 0
-#define __LIFT_CONST_SELECT_1(e1, ...)                                                          \
-    if (const SelectExpr *se = dyn_cast<SelectExpr>(e1))                                        \
-        if (se->hasConstantCases())                                                             \
-            return SelectExpr::create(se->getCondition(), create(se->getTrue(), ##__VA_ARGS__), \
-                                      create(se->getFalse(), ##__VA_ARGS__));
-
-#define __LIFT_CONST_SELECT_2(e1, e2, ...)                                                                          \
-    if (const SelectExpr *se = dyn_cast<SelectExpr>(e1)) {                                                          \
-        if (const SelectExpr *se2 = dyn_cast<SelectExpr>(e2))                                                       \
-            if (se->getCondition() == se2 > getCondition())                                                         \
-                return SelectExpr::create(se->getCondition(), create(se->getTrue(), se2->getTrue(), ##__VA_ARGS__), \
-                                          create(se->getFalse(), se2->getFalse(), ##__VA_ARGS__));                  \
-        if (se->hasConstantCases())                                                                                 \
-            return SelectExpr::create(se->getCondition(), create(se->getTrue(), e2, ##__VA_ARGS__),                 \
-                                      create(se->getFalse(), e2, ##__VA_ARGS__));                                   \
-    }                                                                                                               \
-    if (const SelectExpr *se = dyn_cast<SelectExpr>(e2))                                                            \
-        if (se->hasConstantCases())                                                                                 \
-            return SelectExpr::create(se->getCondition(), create(e1, se->getTrue(), ##__VA_ARGS__),                 \
-                                      create(e1, se->getFalse(), ##__VA_ARGS__));
-
-#else
-#define __LIFT_CONST_SELECT_1(e1, ...)
-#define __LIFT_CONST_SELECT_2(e1, e2, ...)
-#endif
-
-/***/
-
 ref<Expr> ReadExpr::create(const UpdateListPtr &ul, ref<Expr> index) {
     if (const SelectExpr *se = dyn_cast<SelectExpr>(index))
         if (se->hasConstantCases())
@@ -745,8 +715,6 @@ ref<Expr> ConcatExpr::create(const ref<Expr> &l, const ref<Expr> &r) {
         }
     }
 
-    __LIFT_CONST_SELECT_2(l, r);
-
     return ConcatExpr::alloc(l, r);
 }
 
@@ -836,8 +804,6 @@ ref<Expr> ExtractExpr::create(const ref<Expr> &expr, unsigned off, Width w) {
         }
     }
 
-    __LIFT_CONST_SELECT_1(expr, off, w);
-
     auto ret = ExtractExpr::alloc(expr, off, w);
     auto ret1 = SimplifyExtractAndZext(ret);
     return SimplifyExtractLShr(ret1);
@@ -848,8 +814,6 @@ ref<Expr> ExtractExpr::create(const ref<Expr> &expr, unsigned off, Width w) {
 ref<Expr> NotExpr::create(const ref<Expr> &e) {
     if (ConstantExpr *CE = dyn_cast<ConstantExpr>(e))
         return CE->Not();
-
-    __LIFT_CONST_SELECT_1(e);
 
     return NotExpr::alloc(e);
 }
@@ -887,7 +851,6 @@ ref<Expr> ZExtExpr::create(const ref<Expr> &e, Width w) {
                 }
             }
         }
-        __LIFT_CONST_SELECT_1(e, w);
         return ZExtExpr::alloc(e, w);
     }
 }
@@ -901,7 +864,6 @@ ref<Expr> SExtExpr::create(const ref<Expr> &e, Width w) {
     } else if (ConstantExpr *CE = dyn_cast<ConstantExpr>(e)) {
         return CE->SExt(w);
     } else {
-        __LIFT_CONST_SELECT_1(e, w);
         return SExtExpr::alloc(e, w);
     }
 }
@@ -1321,29 +1283,13 @@ static ref<Expr> AShrExpr_create(const ref<Expr> &l, const ref<Expr> &r) {
         if (ConstantExpr *cl = dyn_cast<ConstantExpr>(l)) {           \
             if (ConstantExpr *cr = dyn_cast<ConstantExpr>(r))         \
                 return cl->_op(cr);                                   \
-            __LIFT_CONST_SELECT_2(l, r);                              \
             return _e_op##_createPartialR(cl, r.get());               \
         } else if (ConstantExpr *cr = dyn_cast<ConstantExpr>(r)) {    \
-            __LIFT_CONST_SELECT_1(l, r);                              \
             return _e_op##_createPartial(l.get(), cr);                \
         }                                                             \
-        __LIFT_CONST_SELECT_2(l, r);                                  \
         return _e_op##_create(l.get(), r.get());                      \
     }
 
-#if 1
-
-#define BCREATE(_e_op, _op)                                           \
-    ref<Expr> _e_op::create(const ref<Expr> &l, const ref<Expr> &r) { \
-        assert(l->getWidth() == r->getWidth() && "type mismatch");    \
-        if (ConstantExpr *cl = dyn_cast<ConstantExpr>(l))             \
-            if (ConstantExpr *cr = dyn_cast<ConstantExpr>(r))         \
-                return cl->_op(cr);                                   \
-        __LIFT_CONST_SELECT_2(l, r);                                  \
-        return _e_op##_create(l, r);                                  \
-    }
-#else
-
 #define BCREATE(_e_op, _op)                                           \
     ref<Expr> _e_op::create(const ref<Expr> &l, const ref<Expr> &r) { \
         assert(l->getWidth() == r->getWidth() && "type mismatch");    \
@@ -1352,8 +1298,6 @@ static ref<Expr> AShrExpr_create(const ref<Expr> &l, const ref<Expr> &r) {
                 return cl->_op(cr);                                   \
         return _e_op##_create(l, r);                                  \
     }
-
-#endif
 
 BCREATE_R(AddExpr, Add, AddExpr_createPartial, AddExpr_createPartialR)
 BCREATE_R(SubExpr, Sub, SubExpr_createPartial, SubExpr_createPartialR)
