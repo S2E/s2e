@@ -77,7 +77,8 @@ You should have files that look like this:
     ...
 
 These are concrete input files that demonstrate the vulnerability. Pick one of them and run it on the binary on your
-host machine under GDB, as follows.
+host machine under GDB, as follows. These steps require a Linux host. On macOS, programs in the Podman container cannot
+be debugged this way.
 
 
 4. Confirm that the PoVs exercise the vulnerabilities
@@ -286,11 +287,12 @@ once, and the program's output is ignored.
 
 
 For this reason, replaying a CGC-style PoV is more complex. It requires a special setup so that the PoV can communicate
-with the CB. The ``verify-pov.sh`` script takes care of all the steps. First, the PoV file must be compiled to a binary.
-Then the ``povtest`` tool takes this binary and connects its standard input/output to the challenge binary's output/input.
-It negotiates the PoV parameters with the PoV binary and monitors the challenge binary for crashes. When the PoV terminates,
-``povtest`` verifies that the challenge binary crashed at the correct location (type 1 PoV) or the PoV binary exfiltrated
-the correct data from the challenge binary's address space (type 2 PoV).
+with the CB. The ``verify-pov.sh`` script takes care of all the steps. On macOS, it runs them in a container. First, the
+PoV file must be compiled to a binary. Then the ``povtest`` tool takes this binary and connects its standard
+input/output to the challenge binary's output/input. It negotiates the PoV parameters with the PoV binary and monitors
+the challenge binary for crashes. When the PoV terminates, ``povtest`` verifies that the challenge binary crashed at the
+correct location (type 1 PoV) or the PoV binary exfiltrated the correct data from the challenge binary's address space
+(type 2 PoV).
 
 .. code-block:: console
 

@@ -40,8 +40,12 @@ set(S2EGUEST_INCLUDE_DIR CACHE STRING "path to S2E guest include directory")
 set(CONFIG_HOST_H "${CMAKE_BINARY_DIR}/include/cpu/config-host.h")
 file(WRITE ${CONFIG_HOST_H}
 "
+#if defined(__x86_64__)
 #define HOST_X86_64 1
+#endif
+#ifdef __linux__
 #define CONFIG_LINUX 1
+#endif
 #define CONFIG_LIBCPU_DATADIR \"${CONFIG_LIBCPU_DATADIR}\"
 #define LIBCPU_VERSION \"1.0.50\"
 #define CONFIG_DATE \"${CONFIG_DATE}\"

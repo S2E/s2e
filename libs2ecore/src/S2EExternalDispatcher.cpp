@@ -31,7 +31,7 @@ using namespace llvm;
 
 namespace s2e {
 
-jmp_buf S2EExternalDispatcher::s2e_cpuExitJmpBuf;
+sigjmp_buf S2EExternalDispatcher::s2e_cpuExitJmpBuf;
 
 S2EExternalDispatcher::S2EExternalDispatcher() {
 }
@@ -45,7 +45,7 @@ bool S2EExternalDispatcher::call(external_fcn_t targetFunction, const Arguments 
 
     saveJmpBuf();
 
-    if (setjmp(env_cpu(env)->jmp_env)) {
+    if (sigsetjmp(env_cpu(env)->jmp_env, 0)) {
         restoreJmpBuf();
         throw CpuExitException();
     } else {

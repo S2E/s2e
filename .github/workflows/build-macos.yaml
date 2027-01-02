@@ -1,0 +1,31 @@
+name: Build libs2e.so on macOS
+on: [pull_request]
+jobs:
+  build:
+    # Apple silicon
+    runs-on: macos-26
+    steps:
+      - name: Check out repository code
+        uses: actions/checkout@v7
+
+      # Same packages as in macos_dependencies of s2e-env (s2e_env/dat/config.yaml)
+      - name: Install packages
+        run: |
+          set -ex
+          brew install boost capstone cmake glib googletest libelf libmemcached \
+            llvm@19 pkgconf protobuf
+
+      - name: Build libs2e.so
+        run: |
+          set -x
+          cd ..
+          mkdir build && cd build
+          make -f ../s2e/Makefile all
+
+      - name: Run KLEE and libtcg tests
+        run: |
+          set -x
+          cd ../build
+          make -f ../s2e/Makefile check
+
+      - run: echo "🍏 This job's status is ${{ job.status }}."

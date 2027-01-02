@@ -41,15 +41,29 @@ add_executable(
 # Specify whole path for libraries so that libs2e can be relinked if any of them changes.
 # Just specifying the short library name prevents cmake from detecting the dependency.
 if(WITH_TARGET MATCHES "s2e")
+if(APPLE)
+set(LIBS -Wl,-force_load,${LIBS2EPLUGINS_LIBRARY_DIR}/libs2eplugins.a -Wl,-force_load,${LIBS2ECORE_LIBRARY_DIR}/libs2ecore.a ${LIBS})
+else()
 set(LIBS -Wl,--whole-archive ${LIBS2EPLUGINS_LIBRARY_DIR}/libs2eplugins.a ${LIBS2ECORE_LIBRARY_DIR}/libs2ecore.a -Wl,--no-whole-archive ${LIBS})
+endif()
 endif()
 
 # libtcg refers to the softmmu and runtime helpers that libcpu defines
 # (helper_*_mmu, helper_atomic_*, helper_lookup_tb_ptr), so the linker must
 # search the two archives together.
+if(APPLE)
+# The macOS linker does not depend on the order of the libraries
+set(LIBS ${LIBS} ${LIBCPU_LIBRARY_DIR}/libcpu.a ${LIBTCG_LIBRARY_DIR}/libtcg.a)
+else()
 set(LIBS ${LIBS} -Wl,--start-group ${LIBCPU_LIBRARY_DIR}/libcpu.a ${LIBTCG_LIBRARY_DIR}/libtcg.a -Wl,--end-group)
+endif()
 
 llvm_map_components_to_libnames(LLVM_LIBS core passes support bitreader bitstreamreader bitwriter transformutils scalaropts codegen)
+if(APPLE)
+    # The macOS linker rejects undefined symbols. The LLVM headers reference this library.
+    llvm_map_components_to_libnames(LLVM_MCJIT_LIBS mcjit)
+    list(APPEND LLVM_LIBS ${LLVM_MCJIT_LIBS})
+endif()
 
 if(WITH_TARGET MATCHES "s2e")
     set(LIBS ${LIBS} ${KLEE_LIBRARY_DIR}/libkleeCore.a
@@ -64,15 +78,23 @@ if(WITH_TARGET MATCHES "s2e")
                      lua
                      ${LLVM_LIBS}
                      z3.a
-                     gomp
                      ${PROTOBUF_LIBRARIES})
     set(LIBS ${LIBS} boost_serialization
                      boost_regex)
+    if(NOT APPLE)
+        set(LIBS ${LIBS} gomp)
+    endif()
+elseif(APPLE)
+    # crashdump.cpp uses libvmi in all the targets, and the macOS linker rejects undefined symbols
+    set(LIBS ${LIBS} ${VMI_LIBRARY_DIR}/libvmi.a elf ${LLVM_LIBS})
 endif()
 
-set(LIBS ${LIBS} ${LIBUTILS_LIBRARY_DIR}/libutils.a ${CAPSTONE_LIBRARIES} pthread glib-2.0 bsd dl)
+set(LIBS ${LIBS} ${LIBUTILS_LIBRARY_DIR}/libutils.a ${CAPSTONE_LIBRARIES} pthread glib-2.0)
+if(NOT APPLE)
+    set(LIBS ${LIBS} bsd dl)
+endif()
 
-target_link_libraries(tests2e PUBLIC ${LIBUTILS_LIBRARY_DIR}/libutils.a pthread glib-2.0)
+target_link_libraries(tests2e PUBLIC ${LIBCPU_LIBRARY_DIR}/libcpu.a ${LIBUTILS_LIBRARY_DIR}/libutils.a pthread glib-2.0)
 target_link_libraries(s2e ${LIBS})
 
 
@@ -91,4 +113,11 @@ set(COMMON_FLAGS "${COMMON_FLAGS} -Wall -fPIC -fno-strict-aliasing -fexceptions"
 
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${WERROR_FLAGS} ${COMMON_FLAGS} -std=c++20")
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${WERROR_FLAGS} ${COMMON_FLAGS}")
-set(CMAKE_SHARED_LINKER_FLAGS "-Wl,--as-needed -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/mapfile")
+if(APPLE)
+    # dyld finds the functions to intercept through a section, not through exported symbols
+    set(CMAKE_SHARED_LINKER_FLAGS "-Wl,-dead_strip_dylibs -Wl,-exported_symbols_list,/dev/null")
+    # The rest of the build expects the same name on all platforms
+    set_target_properties(s2e PROPERTIES SUFFIX ".so")
+else()
+    set(CMAKE_SHARED_LINKER_FLAGS "-Wl,--as-needed -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/mapfile")
+endif()

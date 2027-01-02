@@ -64,6 +64,11 @@ extern "C" unsigned __int128 native_add128(unsigned __int128 a, unsigned __int12
     return a + b;
 }
 
+/// Native function with arguments before and after a 128-bit integer.
+extern "C" uint64_t native_mix128(uint64_t a, uint64_t b, unsigned __int128 c, uint64_t d, uint32_t e) {
+    return a + 2 * b + 3 * (uint64_t) c + 5 * (uint64_t) (c >> 64) + 7 * d + 11 * e;
+}
+
 namespace {
 
 /// The exception that TestInterpreter::fork() throws after interruptNextFork().
@@ -2433,6 +2438,84 @@ TEST_F(InterpreterMergeTest, ClearResetsAllInterpreters) {
     // The state can run code again.
     callFunction(*m_a, fn, 7);
     EXPECT_EQ(m_interpreter.runStack(*m_a), constant(1007));
+}
+
+/// Clang declares a 128-bit argument as one i128 on AArch64. The callee must get
+/// both halves, and the arguments that follow must stay in place.
+TEST(InterpreterTest, ExternalFunctionTakes128Bits) {
+    llvm::LLVMContext ctx;
+    TestInterpreter interpreter(ctx);
+    llvm::sys::DynamicLibrary::AddSymbol("native_mix128", (void *) native_mix128);
+
+    auto i32 = llvm::Type::getInt32Ty(ctx);
+    auto i64 = llvm::Type::getInt64Ty(ctx);
+    auto i128 = llvm::Type::getInt128Ty(ctx);
+    auto fnTy = llvm::FunctionType::get(i64, {i64, i64, i128, i64, i32}, false);
+    auto module = interpreter.getLLVMModule();
+    auto callee = llvm::Function::Create(fnTy, llvm::Function::ExternalLinkage, "native_mix128", module);
+    auto caller = llvm::Function::Create(fnTy, llvm::Function::ExternalLinkage, "caller", module);
+
+    llvm::IRBuilder<> builder(llvm::BasicBlock::Create(ctx, "entry", caller));
+    std::vector<llvm::Value *> args;
+    for (auto &arg : caller->args()) {
+        args.push_back(&arg);
+    }
+    builder.CreateRet(builder.CreateCall(callee, args));
+
+    const uint64_t low = 0x1122334455667788ull;
+    const uint64_t high = 0x99aabbccddeeff00ull;
+    auto s = interpreter.createState();
+    auto r = interpreter.runFunction(*s, caller,
+                                     {klee::ConstantExpr::create(1, 64), klee::ConstantExpr::create(2, 64),
+                                      klee::ConstantExpr::alloc(APInt(128, {low, high})),
+                                      klee::ConstantExpr::create(3, 64), klee::ConstantExpr::create(4, 32)});
+    EXPECT_EQ(dyn_cast<klee::ConstantExpr>(r)->getZExtValue(),
+              native_mix128(1, 2, ((unsigned __int128) high << 64) | low, 3, 4));
+}
+
+// ============================================================
+// Byte swaps
+// ============================================================
+
+TEST(InterpreterTest, ByteSwap) {
+    const APInt value(128, {0x1122334455667788ull, 0x99aabbccddeeff00ull});
+
+    for (unsigned width : {16, 32, 64, 128}) {
+        llvm::LLVMContext ctx;
+        TestInterpreter interpreter(ctx);
+
+        auto type = llvm::Type::getIntNTy(ctx, width);
+        auto fnTy = llvm::FunctionType::get(type, {type}, false);
+        auto fn = llvm::Function::Create(fnTy, llvm::Function::ExternalLinkage, "swap", interpreter.getLLVMModule());
+
+        llvm::IRBuilder<> builder(llvm::BasicBlock::Create(ctx, "entry", fn));
+        builder.CreateRet(builder.CreateUnaryIntrinsic(llvm::Intrinsic::bswap, fn->getArg(0)));
+
+        const APInt arg = value.trunc(width);
+        auto s = interpreter.createState();
+        auto r = interpreter.runFunction(*s, fn, {klee::ConstantExpr::alloc(arg)});
+        EXPECT_EQ(dyn_cast<klee::ConstantExpr>(r)->getAPValue(), arg.byteSwap()) << "width " << width;
+    }
+}
+
+// ============================================================
+// Freeze
+// ============================================================
+
+TEST(InterpreterTest, FreezeReturnsItsOperand) {
+    llvm::LLVMContext ctx;
+    TestInterpreter interpreter(ctx);
+
+    auto i64 = llvm::Type::getInt64Ty(ctx);
+    auto fnTy = llvm::FunctionType::get(i64, {i64}, false);
+    auto fn = llvm::Function::Create(fnTy, llvm::Function::ExternalLinkage, "freeze", interpreter.getLLVMModule());
+
+    llvm::IRBuilder<> builder(llvm::BasicBlock::Create(ctx, "entry", fn));
+    builder.CreateRet(builder.CreateFreeze(fn->getArg(0)));
+
+    auto s = interpreter.createState();
+    auto r = interpreter.runFunction(*s, fn, {klee::ConstantExpr::create(0x1122334455667788ull, 64)});
+    EXPECT_EQ(dyn_cast<klee::ConstantExpr>(r)->getZExtValue(), 0x1122334455667788ull);
 }
 
 } // namespace

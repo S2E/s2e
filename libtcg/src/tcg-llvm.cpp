@@ -833,13 +833,38 @@ Value *TCGLLVMTranslator::generateQemuMemOp(bool ld, Value *value, Value *addr, 
 #endif // CONFIG_SOFTMMU
 }
 
+/// Builds an Int128 argument from its two halves
+Value *TCGLLVMTranslator::joinInt128(Value *lo, Value *hi) {
+    Type *i128 = intType(128);
+    Value *shiftedHi = m_builder.CreateShl(m_builder.CreateZExt(hi, i128), 64);
+    return m_builder.CreateOr(shiftedHi, m_builder.CreateZExt(lo, i128));
+}
+
+/// Assigns an Int128 result to the first two outputs of op, low half first.
+/// @param value the result of a helper. The calling convention of the host decides
+/// its type in the bitcode: {i64, i64} on x86_64, i128 on AArch64.
+void TCGLLVMTranslator::setInt128Values(const TCGOp *op, Value *value) {
+    Value *lo, *hi;
+
+    if (value->getType()->isStructTy()) {
+        lo = m_builder.CreateExtractValue(value, 0);
+        hi = m_builder.CreateExtractValue(value, 1);
+    } else {
+        lo = m_builder.CreateTrunc(value, intType(64));
+        hi = m_builder.CreateTrunc(m_builder.CreateLShr(value, 64), intType(64));
+    }
+
+    setValue(op->args[0], lo);
+    setValue(op->args[1], hi);
+}
+
 /// Generates a 16-byte guest memory access, as qemu_ld2 and qemu_st2 do.
 ///
 /// @param lo the low 64 bits of the value to store; unused for loads
 /// @param hi the high 64 bits of the value to store; unused for loads
 /// @param oi the memory operation and MMU index of the access
-/// @return the {i64, i64} structure that helper_ld16_mmu() returns, low half
-/// first, or nullptr for stores
+/// @return the Int128 that helper_ld16_mmu() returns, see setInt128Values(),
+/// or nullptr for stores
 Value *TCGLLVMTranslator::generateQemuMemOp128(bool ld, Value *lo, Value *hi, Value *addr, MemOpIdx oi) {
     assert(addr->getType() == intType(TARGET_LONG_BITS));
     assert((get_memop(oi) & MO_SIZE) == MO_128);
@@ -847,10 +872,12 @@ Value *TCGLLVMTranslator::generateQemuMemOp128(bool ld, Value *lo, Value *hi, Va
 #if defined(CONFIG_SOFTMMU) && defined(CONFIG_SYMBEX)
     // helper_ld16_mmu(env, addr, oi, retaddr) and
     // helper_st16_mmu(env, addr, val, oi, retaddr), where val is an Int128
-    // that the bitcode passes as two 64-bit arguments, low half first.
+    // that the bitcode passes as two 64-bit arguments, low half first, or as
+    // one i128 argument, depending on the calling convention of the host.
     Function *helper = ld ? m_qemu_ld16_helper : m_qemu_st16_helper;
     FunctionType *helperType = helper->getFunctionType();
-    unsigned oiIndex = ld ? 2 : 4;
+    bool splitValue = !ld && helperType->getParamType(2)->isIntegerTy(64);
+    unsigned oiIndex = ld ? 2 : (splitValue ? 4 : 3);
 
     addr = m_builder.CreateZExt(addr, helperType->getParamType(1));
     auto oiValue = ConstantInt::get(helperType->getParamType(oiIndex), oi);
@@ -860,7 +887,11 @@ Value *TCGLLVMTranslator::generateQemuMemOp128(bool ld, Value *lo, Value *hi, Va
         return attachCurrentPc(m_builder.CreateCall(helper, {m_cpuState, addr, oiValue, retAddr}));
     }
 
-    attachCurrentPc(m_builder.CreateCall(helper, {m_cpuState, addr, lo, hi, oiValue, retAddr}));
+    if (splitValue) {
+        attachCurrentPc(m_builder.CreateCall(helper, {m_cpuState, addr, lo, hi, oiValue, retAddr}));
+    } else {
+        attachCurrentPc(m_builder.CreateCall(helper, {m_cpuState, addr, joinInt128(lo, hi), oiValue, retAddr}));
+    }
     return nullptr;
 #else
     abort();
@@ -906,9 +937,13 @@ int TCGLLVMTranslator::generateOperation(const TCGOp *op) {
                 int retIdx = temp_idx(arg_temp(op->args[0]));
                 retType = wordType(getValueBits(retIdx));
             } else {
-                // An Int128 result, which clang returns as {i64, i64}
+                // An Int128 result, see setInt128Values()
+#if defined(__aarch64__)
+                retType = intType(128);
+#else
                 Type *i64 = intType(64);
                 retType = StructType::get(getContext(), {i64, i64});
+#endif
             }
 
             auto helperAddress = tcg_call_func(op);
@@ -928,6 +963,16 @@ int TCGLLVMTranslator::generateOperation(const TCGOp *op) {
             }
 
             FunctionType *FTy = helperFunc->getFunctionType();
+
+            // TCG passes an Int128 as two arguments. Join them if the helper has only one.
+            for (unsigned i = 0; i < FTy->getNumParams(); ++i) {
+                if (FTy->getParamType(i)->isIntegerTy(128)) {
+                    argValues[i] = joinInt128(argValues[i], argValues[i + 1]);
+                    argTypes[i] = argValues[i]->getType();
+                    argValues.erase(argValues.begin() + i + 1);
+                    argTypes.erase(argTypes.begin() + i + 1);
+                }
+            }
 
             /**
              * Cast arguments to target function type.
@@ -966,8 +1011,7 @@ int TCGLLVMTranslator::generateOperation(const TCGOp *op) {
             } else if (nb_oargs == 2) {
                 // TCG splits an Int128 result into two outputs, the low half
                 // first (TCG_CALL_RET_NORMAL on a little endian host).
-                setValue(op->args[0], m_builder.CreateExtractValue(result, 0));
-                setValue(op->args[1], m_builder.CreateExtractValue(result, 1));
+                setInt128Values(op, result);
             }
         } break;
 
@@ -1230,8 +1274,7 @@ int TCGLLVMTranslator::generateOperation(const TCGOp *op) {
 
         case INDEX_op_qemu_ld2: {
             Value *v = generateQemuMemOp128(true, nullptr, nullptr, getValue(op->args[2]), op->args[3]);
-            setValue(op->args[0], m_builder.CreateExtractValue(v, 0));
-            setValue(op->args[1], m_builder.CreateExtractValue(v, 1));
+            setInt128Values(op, v);
         } break;
 
         case INDEX_op_qemu_st2: {

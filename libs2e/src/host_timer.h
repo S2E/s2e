@@ -50,18 +50,19 @@ public:
 private:
     std::function<void()> m_callback;
 
-    /// A blocking timerfd on CLOCK_MONOTONIC that the helper thread reads.
+    /// The helper thread blocks on this descriptor. This is a timerfd on
+    /// HOST_MONOTONIC_CLOCK, or a kqueue with one timer on macOS.
     int m_timer_fd = -1;
 
     /// Protects the fields below, which both the owner and the helper thread use.
     pthread_mutex_t m_lock;
 
-    /// The deadline that the owner requested last, in CLOCK_MONOTONIC
+    /// The deadline that the owner requested last, in HOST_MONOTONIC_CLOCK
     /// nanoseconds, or NO_DEADLINE when the timer is disarmed.
     int64_t m_deadline;
 
-    /// The expiry time programmed in the timerfd, or NO_DEADLINE once it expired.
-    /// Until the timerfd expires, this time is never later than m_deadline.
+    /// The expiry time programmed in the host timer, or NO_DEADLINE once it expired.
+    /// Until the host timer expires, this time is never later than m_deadline.
     int64_t m_armed;
 
     /// Tells the helper thread to exit on its next wake up.
@@ -76,6 +77,9 @@ private:
 
     void start();
     void program(int64_t deadline);
+    void open_timer();
+    void close_timer();
+    bool wait_timer();
     static int64_t now();
     static void *thread_fcn(void *opaque);
 
@@ -96,10 +100,10 @@ public:
 
     /// Replaces any previous deadline. Makes a system call only when the new
     /// deadline is earlier than the one programmed in the host timer.
-    /// @param deadline an absolute CLOCK_MONOTONIC time in nanoseconds, or NO_DEADLINE
+    /// @param deadline an absolute HOST_MONOTONIC_CLOCK time in nanoseconds, or NO_DEADLINE
     void arm_at(int64_t deadline);
 
-    /// Removes the deadline. The timerfd stays programmed, so arming the timer
+    /// Removes the deadline. The host timer stays programmed, so arming the timer
     /// again for the same deadline makes no system call.
     void disarm() {
         arm_at(NO_DEADLINE);

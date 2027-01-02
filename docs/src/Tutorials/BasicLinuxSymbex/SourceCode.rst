@@ -63,7 +63,8 @@ We want to cover all of the code of the following program by exploring all the p
 Compiling and running
 =====================
 
-First, compile and run the program as usual, to make sure that it works.
+First, compile and run the program as usual, to make sure that it works. On macOS, run the ``gcc`` commands of this
+tutorial and the resulting programs in a container, as described in `Using s2e-env <../../s2e-env.rst>`__.
 
 .. code-block:: bash
 

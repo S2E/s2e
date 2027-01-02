@@ -23,7 +23,6 @@
  */
 
 #include <assert.h>
-#include <bsd/string.h>
 // #include <elf.h>
 #include <glib.h>
 #include <inttypes.h>
@@ -46,7 +45,7 @@
 #include <utils/cutils.h>
 #include <utils/osdep.h>
 
-#include <utils/host/x86_64/cpuinfo.h>
+#include <utils/host/cpuinfo.h>
 
 #include <tcg/tcg.h>
 
@@ -781,7 +780,11 @@ static int tcg_out_pool_finalize(TCGContext *s) {
 typedef enum {
     C_Dynamic = -2,
     C_NotImplemented = -1,
+#if defined(__aarch64__)
+#include "aarch64/tcg-target-con-set.h"
+#else
 #include "x86_64/tcg-target-con-set.h"
+#endif
 } TCGConstraintSetIndex;
 
 static TCGConstraintSetIndex tcg_target_op_def(TCGOpcode, TCGType, unsigned);
@@ -831,7 +834,11 @@ typedef struct TCGConstraintSet {
 #define C_N1_O1_I4(O1, O2, I1, I2, I3, I4) {2, 4, {"&" #O1, #O2, #I1, #I2, #I3, #I4}},
 
 static const TCGConstraintSet constraint_sets[] = {
+#if defined(__aarch64__)
+#include "aarch64/tcg-target-con-set.h"
+#else
 #include "x86_64/tcg-target-con-set.h"
+#endif
 };
 
 #undef C_O0_I1
@@ -992,13 +999,13 @@ typedef struct TCGOutOpSubtract {
     void (*out_rir)(TCGContext *s, TCGType type, TCGReg a0, tcg_target_long a1, TCGReg a2);
 } TCGOutOpSubtract;
 
+#if defined(__aarch64__)
+#include "aarch64/tcg-target.c.inc"
+#else
 #include "x86_64/tcg-target.c.inc"
-
-#ifndef CONFIG_TCG_INTERPRETER
-/* Validate CPUTLBDescFast placement. */
-// QEMU_BUILD_BUG_ON((int) (offsetof(CPUNegativeOffsetState, tlb.f[0]) - sizeof(CPUNegativeOffsetState)) <
-//                   MIN_TLB_MASK_TABLE_OFS);
 #endif
+
+/* S2E: libcpu checks the placement of CPUTLBDescFast, see cpu/state.h */
 
 /*
  * We require these functions for slow-path function calls.
@@ -3029,7 +3036,11 @@ static void process_constraint_sets(void) {
         args_ct[i].regs |= MASK; \
         break;
 
+#if defined(__aarch64__)
+#include "aarch64/tcg-target-con-str.h"
+#else
 #include "x86_64/tcg-target-con-str.h"
+#endif
 
 #undef REGS
 #undef CONST

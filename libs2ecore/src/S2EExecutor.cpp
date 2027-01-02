@@ -542,12 +542,12 @@ void S2EExecutor::doStateSwitch(S2EExecutionStatePtr oldState, S2EExecutionState
         // jmp_env belongs to the host call stack that is performing the
         // switch, not to the incoming state, so it is carried across the
         // restore of the CPU execution fields.
-        jmp_buf jmp_env;
-        memcpy(&jmp_env, &env_cpu(env)->jmp_env, sizeof(jmp_buf));
+        sigjmp_buf jmp_env;
+        memcpy(&jmp_env, &env_cpu(env)->jmp_env, sizeof(sigjmp_buf));
 
         newState->m_registers.restoreConcreteState();
 
-        memcpy(&env_cpu(env)->jmp_env, &jmp_env, sizeof(jmp_buf));
+        memcpy(&env_cpu(env)->jmp_env, &jmp_env, sizeof(sigjmp_buf));
 
         newState->m_active = true;
 
@@ -788,7 +788,7 @@ uintptr_t S2EExecutor::executeTranslationBlockConcrete(S2EExecutionState *state,
     uintptr_t ret = 0;
     S2EExternalDispatcher::saveJmpBuf();
 
-    if (setjmp(env_cpu(env)->jmp_env)) {
+    if (sigsetjmp(env_cpu(env)->jmp_env, 0)) {
         S2EExternalDispatcher::restoreJmpBuf();
         throw CpuExitException();
     } else {
@@ -804,7 +804,7 @@ uintptr_t S2EExecutor::executeTranslationBlockSlow(struct CPUX86State *env1, str
         uintptr_t ret = g_s2e->getExecutor()->executeTranslationBlock(g_s2e_state.get(), tb);
         return ret;
     } catch (s2e::CpuExitException &) {
-        longjmp(env_cpu(env)->jmp_env, 1);
+        siglongjmp(env_cpu(env)->jmp_env, 1);
     }
 }
 
@@ -1345,7 +1345,7 @@ inline void S2EExecutor::setCCOpEflags(S2EExecutionState *state) {
 
                 executeFunction(state, "helper_set_cc_op_eflags");
             } catch (s2e::CpuExitException &) {
-                longjmp(env_cpu(env)->jmp_env, 1);
+                siglongjmp(env_cpu(env)->jmp_env, 1);
             }
         }
     } else {
@@ -1380,7 +1380,7 @@ inline void S2EExecutor::doInterrupt(S2EExecutionState *state, int intno, int is
         try {
             executeFunction(state, "se_do_interrupt_all", args);
         } catch (s2e::CpuExitException &) {
-            longjmp(env_cpu(env)->jmp_env, 1);
+            siglongjmp(env_cpu(env)->jmp_env, 1);
         }
     }
 }

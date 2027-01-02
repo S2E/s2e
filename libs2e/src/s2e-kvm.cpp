@@ -342,6 +342,8 @@ int S2EKVM::checkExtension(int capability) {
         case KVM_CAP_VCPU_EVENTS:
         case KVM_CAP_IRQFD:
         case KVM_CAP_IRQCHIP:
+        case KVM_CAP_GET_TSC_KHZ:
+        case KVM_CAP_TSC_CONTROL:
         case KVM_CAP_INTERNAL_ERROR_DATA:   // TODO
         case KVM_CAP_SIGNAL_MSI:            // TODO
         case KVM_CAP_X86_ROBUST_SINGLESTEP: // TODO

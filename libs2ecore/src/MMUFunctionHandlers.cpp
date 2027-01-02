@@ -284,8 +284,9 @@ static void handleStore(LLVMInterpreter *interpreter, ExecutionState *state, kle
 }
 
 /// Handles helper_ld16_mmu(env, addr, oi, retaddr). Its Int128 result is a
-/// {i64, i64} structure in the bitcode, low half first. KLEE holds the
-/// structure as one 128-bit value, so the loaded value can be bound as is.
+/// {i64, i64} structure in the bitcode, low half first, or an i128 on AArch64
+/// hosts. KLEE holds the structure as one 128-bit value, so the loaded value
+/// can be bound as is.
 static void handleLoad16(LLVMInterpreter *interpreter, ExecutionState *state, klee::LLVMInterpreterState &llvmState,
                          klee::KInstruction *target, std::vector<ref<Expr>> &args) {
     assert(args.size() == 4);
@@ -297,14 +298,16 @@ static void handleLoad16(LLVMInterpreter *interpreter, ExecutionState *state, kl
 }
 
 /// Handles helper_st16_mmu(env, addr, val, oi, retaddr). The Int128 value
-/// arrives in the bitcode as two 64-bit arguments, low half first.
+/// arrives in the bitcode as two 64-bit arguments, low half first, or as one
+/// i128 argument on AArch64 hosts.
 static void handleStore16(LLVMInterpreter *interpreter, ExecutionState *state, klee::LLVMInterpreterState &llvmState,
                           klee::KInstruction *target, std::vector<ref<Expr>> &args) {
-    assert(args.size() == 6);
+    const bool split = args.size() == 6;
+    assert(split || args.size() == 5);
     auto env = (CPUArchState *) cast<ConstantExpr>(args[0])->getZExtValue();
-    MemOpIdx oi = cast<ConstantExpr>(args[4])->getZExtValue();
+    MemOpIdx oi = cast<ConstantExpr>(args[split ? 4 : 3])->getZExtValue();
 
-    ref<Expr> value = ConcatExpr::create(args[3], args[2]);
+    ref<Expr> value = split ? ConcatExpr::create(args[3], args[2]) : args[2];
     accessMemory(interpreter, state, llvmState, target, env, args[1], value, oi, true, 16);
 }
 

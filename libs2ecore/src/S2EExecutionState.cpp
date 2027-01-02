@@ -476,7 +476,7 @@ void S2EExecutionState::jumpToSymbolic() {
     g_s2e->getExecutor()->updateConcreteFastPath(this);
 
     // XXX: what about regs_to_env ?
-    longjmp(env_cpu(env)->jmp_env, 1);
+    siglongjmp(env_cpu(env)->jmp_env, 1);
 }
 
 bool S2EExecutionState::needToJumpToSymbolic() const {

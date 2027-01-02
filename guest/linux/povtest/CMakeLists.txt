@@ -20,7 +20,7 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-add_executable(povtest main.c)
+add_executable(povtest main.c gdb_client.c)
 
 target_link_libraries(povtest pov cgc pthread)
 

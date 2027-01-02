@@ -65,7 +65,9 @@ extern "C" {
 #include <glib.h>
 
 #include <cinttypes>
+#if defined(__x86_64__)
 #include <cpuid.h>
+#endif
 #include <cstring>
 #include <functional>
 #include <memory>
@@ -246,6 +248,16 @@ unsigned countCalls(llvm::Function *f, const char *callee) {
     return count;
 }
 
+/// Checks that a rotation does not use shifts. The expanders fall back to a
+/// pair of shifts, and the count of one of them is out of range. The hosts mask
+/// the count, so comparing the results does not find this, but it is undefined
+/// in LLVM and gives 0 in KLEE.
+void checkNoShifts(llvm::Function *f) {
+    for (auto &inst : llvm::instructions(f)) {
+        g_assert_false(inst.isShift());
+    }
+}
+
 typedef uint64_t (*TbFunction)(TestEnv *env);
 
 /// Compiles a copy of the translator's module, which holds the helpers of
@@ -378,7 +390,10 @@ void compareWithHostCode(const TestCase &c, TranslationBlock *hostTb, Translatio
         initCpu(&host, in);
         initCpu(&llvm, in);
 
+        // Hosts such as macOS on AArch64 do not allow a thread to write and execute the code at the same time
+        qemu_thread_jit_execute();
         uint64_t hostRet = tcg_qemu_tb_exec((CPUArchState *) &host.env, hostTb->tc.ptr);
+        qemu_thread_jit_write();
         uint64_t llvmRet = entry(&llvm.env);
 
         if (hostRet != llvmRet || memcmp(&host.env, &llvm.env, sizeof(TestEnv))) {
@@ -458,7 +473,7 @@ void gen_mulsh_i64(TCGv_i64 d, TCGv_i64 a, TCGv_i64 b) {
 // i32 or i64, T the matching TCGType.
 
 /// out0 = op(in0, in1)
-#define BINARY_W(NAME, OPC, EXPANDER, W, T)                                                 \
+#define BINARY_W(NAME, OPC, EXPANDER, W, T, ...)                                            \
     addCase(                                                                                \
         NAME "_" #W, OPC, T,                                                                \
         [](bool raw) {                                                                      \
@@ -468,11 +483,11 @@ void gen_mulsh_i64(TCGv_i64 d, TCGv_i64 a, TCGv_i64 b) {
                 EXPANDER##_##W(s_out_##W[0], s_in_##W[0], s_in_##W[1]);                     \
             }                                                                               \
         },                                                                                  \
-        true)
+        true, ##__VA_ARGS__)
 
-#define BINARY(NAME, OPC, EXPANDER)                   \
-    BINARY_W(NAME, OPC, EXPANDER, i32, TCG_TYPE_I32); \
-    BINARY_W(NAME, OPC, EXPANDER, i64, TCG_TYPE_I64)
+#define BINARY(NAME, OPC, EXPANDER, ...)                             \
+    BINARY_W(NAME, OPC, EXPANDER, i32, TCG_TYPE_I32, ##__VA_ARGS__); \
+    BINARY_W(NAME, OPC, EXPANDER, i64, TCG_TYPE_I64, ##__VA_ARGS__)
 
 /// out0 = op(in0)
 #define UNARY_W(NAME, OPC, EXPANDER, W, T)                                \
@@ -732,8 +747,8 @@ void addControlFlowCases() {
 }
 
 void addCases() {
-    BINARY("rotl", INDEX_op_rotl, tcg_gen_rotl);
-    BINARY("rotr", INDEX_op_rotr, tcg_gen_rotr);
+    BINARY("rotl", INDEX_op_rotl, tcg_gen_rotl, checkNoShifts);
+    BINARY("rotr", INDEX_op_rotr, tcg_gen_rotr, checkNoShifts);
     BINARY("andc", INDEX_op_andc, tcg_gen_andc);
     BINARY("orc", INDEX_op_orc, tcg_gen_orc);
     BINARY("eqv", INDEX_op_eqv, tcg_gen_eqv);
@@ -771,6 +786,7 @@ void addCases() {
 /* Initialization                                                  */
 /*******************************************************************/
 
+#if defined(__x86_64__)
 uint32_t xgetbvLow(uint32_t index) {
     uint32_t low, high;
     asm("xgetbv" : "=a"(low), "=d"(high) : "c"(index));
@@ -814,6 +830,11 @@ void setHostFeatures() {
 
     cpuinfo = info;
 }
+#else
+/// libutils already detects the features of the other hosts
+void setHostFeatures() {
+}
+#endif
 
 void initTcg() {
     tcg_init(0, 0, 1);

@@ -1,3 +1,36 @@
+if [ "$(uname)" = "Darwin" ]; then
+    # The default objdump on macOS does not show the names of the functions that
+    # ELF binaries call through the PLT
+    objdump() {
+        x86_64-linux-gnu-objdump "$@"
+    }
+
+    # Homebrew installs the GNU timeout command under this name
+    timeout() {
+        gtimeout "$@"
+    }
+
+    # S2E has its own Podman machine, named s2e
+    podman() {
+        command podman --connection s2e "$@"
+    }
+fi
+
+# Runs a command in the container that s2e build uses for the guest tools. This allows
+# running x86 Linux binaries on macOS.
+run_in_container() {
+    podman run --platform linux/amd64 --rm -v "$S2EDIR:$S2EDIR" -w "$(pwd)" s2e-build-env-tools "$@"
+}
+
+# Applies a sed expression to a file. The -i option of GNU sed and that of BSD sed
+# are only compatible when they have a backup suffix.
+sed_in_place() {
+    local EXPRESSION="$1"
+    local FILE="$2"
+    sed -i.bak "$EXPRESSION" "$FILE"
+    rm "$FILE.bak"
+}
+
 get_bitness() {
     local TARGET_NAME="$(basename $1)"
     if echo $TARGET_NAME | grep -q 32; then

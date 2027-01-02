@@ -48,6 +48,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #include "cgc.h"
@@ -294,17 +295,45 @@ int init_stack(uintptr_t top, uintptr_t size) {
     return 0;
 }
 
+/// This is the structure that the rt_sigaction system call expects. It differs from that of the C library.
+struct kernel_sigaction {
+    sigsys_handler_t handler;
+    unsigned long flags;
+    void (*restorer)(void);
+    uint64_t mask;
+};
+
+#define KERNEL_SA_RESTORER 0x04000000
+
+#define STR_(x) #x
+#define STR(x)  STR_(x)
+
+/// Returns from the SIGSYS handler.
+///
+/// By default, signal handlers return through the vDSO, which is outside of the exclusion range.
+/// The Linux kernel never intercepts that system call, but QEMU's user mode emulation does, which
+/// kills the process. This function is part of the loader, so it is in the exclusion range.
+void sigsys_restorer(void);
+__asm__(".pushsection .text\n"
+        ".type sigsys_restorer, @function\n"
+        "sigsys_restorer:\n"
+        "    movl $" STR(__NR_rt_sigreturn) ", %eax\n"
+                                            "    int $0x80\n"
+                                            ".size sigsys_restorer, .-sigsys_restorer\n"
+                                            ".popsection\n");
+
 /// @brief Initializes syscall interception. This requires a recent kernel.
 /// Parameters specify the exclusion range. Syscalls will not be intercepted there.
 int init_intercept(sigsys_handler_t handler, char *intercept_flag, uintptr_t exclusion_start,
                    uintptr_t exclusion_size) {
     int ret = -1;
-    struct sigaction new_action = {0};
-    new_action.sa_flags = SA_SIGINFO;
-    new_action.sa_sigaction = handler;
-    sigemptyset(&new_action.sa_mask);
+    struct kernel_sigaction new_action = {0};
+    new_action.handler = handler;
+    new_action.flags = SA_SIGINFO | KERNEL_SA_RESTORER;
+    new_action.restorer = sigsys_restorer;
 
-    ret = sigaction(SIGSYS, &new_action, 0);
+    // The sigaction() function of the C library does not allow setting the restorer.
+    ret = syscall(SYS_rt_sigaction, SIGSYS, &new_action, NULL, sizeof(new_action.mask));
     if (ret < 0) {
         fprintf(stderr, "could not set sigaction\n");
         goto out;

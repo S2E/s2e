@@ -4512,6 +4512,11 @@ floatx80 floatx80_round(floatx80 a, float_status *status) {
     return floatx80_round_pack_canonical(&p, status);
 }
 
+/*
+ * S2E: KLEE cannot run constructors of the helper bitcode. The bitcode assumes
+ * that the FMA of the host works.
+ */
+#ifndef SYMBEX_LLVM_LIB
 static void __attribute__((constructor)) softfloat_init(void) {
     union_float64 ua, ub, uc, ur;
 
@@ -4531,3 +4536,4 @@ static void __attribute__((constructor)) softfloat_init(void) {
         force_soft_fma = true;
     }
 }
+#endif

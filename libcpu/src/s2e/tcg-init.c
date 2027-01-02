@@ -28,6 +28,7 @@
 #include <cpu/config.h>
 #include <cpu/types.h>
 #include <tcg/tcg.h>
+#include <tcg/utils/target-info.h>
 #include "cpu.h"
 #include "exec-all.h"
 
@@ -111,4 +112,9 @@ void tcg_exec_cpu_init(CPUState *cpu) {
        decisions that S2E makes for each TB in the CPU loop. */
     cpu->tcg_cflags = CF_NO_GOTO_PTR;
 #endif
+}
+
+/// @return the number of bits of target_ulong
+unsigned target_long_bits(void) {
+    return TARGET_LONG_BITS;
 }

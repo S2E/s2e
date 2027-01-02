@@ -2,7 +2,7 @@
 Profiling S2E
 =============
 
-This page explains how to profile memory and CPU performance.
+This page explains how to profile memory and CPU performance. The tools that it uses require a Linux host.
 
 
 Profiling memory usage
@@ -12,7 +12,7 @@ We are going to use `heaptrack <https://github.com/KDE/heaptrack>`_. Its main ad
 is that it is possible to inject it in a running S2E process. Others require using ``LD_PRELOAD``, which interferes
 with ``libs2e.so`` and causes crashes. The disadvantage is that you cannot inject it before S2E starts.
 
-1. Build ``heaptrack`` from source. Avoid using the one that ships with Ubuntu 18.04, it may not be as reliable.
+1. Build ``heaptrack`` from source. Avoid using the one that ships with your distribution, it may not be as reliable.
 
 2. Start S2E
 

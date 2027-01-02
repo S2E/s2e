@@ -33,6 +33,11 @@
 #include <sys/types.h>
 #include <vector>
 
+#ifdef __APPLE__
+// off_t always has 64 bits on macOS, which does not define the glibc type
+typedef off_t off64_t;
+#endif
+
 namespace vmi {
 
 class FileProvider {

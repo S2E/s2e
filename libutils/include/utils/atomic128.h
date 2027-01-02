@@ -62,8 +62,19 @@ extern "C" {
  * Therefore, special case each platform.
  */
 
+/*
+ * S2E: libutils has no per-host include directory, so the host version is
+ * chosen here. The bitcode that KLEE runs uses the generic version on AArch64,
+ * because KLEE cannot run inline assembly.
+ */
 #include "utils/host/generic/atomic128-cas.h"
+#if defined(__x86_64__)
 #include "utils/host/x86_64/atomic128-ldst.h"
+#elif defined(__aarch64__) && !defined(SYMBEX_LLVM_LIB)
+#include "utils/host/aarch64/atomic128-ldst.h"
+#else
+#include "utils/host/generic/atomic128-ldst.h"
+#endif
 
 #ifdef __cplusplus
 }

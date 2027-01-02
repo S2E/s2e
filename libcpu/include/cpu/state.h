@@ -237,12 +237,15 @@ typedef union IcountDecr {
  * The most frequently used members should be last, closest to env.
  */
 typedef struct CPUNegativeOffsetState {
-    CPUTLB tlb;
-
 #if defined(SE_ENABLE_PHYSRAM_TLB)
-    /* The RAM TLB has no CPUTLBDescFast and keeps its own pinned size. */
+    /*
+     * The RAM TLB has no CPUTLBDescFast and keeps its own pinned size.
+     * It must come before tlb, see MAX_TLB_FAST_DISTANCE.
+     */
     CPUTLBRAMEntry se_ram_tlb[CPU_TLB_SIZE];
 #endif
+
+    CPUTLB tlb;
 
     IcountDecr icount_decr;
 
@@ -321,6 +324,15 @@ typedef struct CPUState {
 
 /* Validate placement of CPUNegativeOffsetState. */
 QEMU_BUILD_BUG_ON(offsetof(CPUState, neg) != sizeof(CPUState) - sizeof(CPUNegativeOffsetState));
+
+/*
+ * Validate CPUTLBDescFast placement. The generated code reads it at a negative
+ * offset from env. The aarch64 backend uses LDP, whose smallest offset is -512.
+ *
+ * S2E: upstream has this check in tcg.c, but libtcg does not see CPUState.
+ */
+#define MAX_TLB_FAST_DISTANCE 512
+QEMU_BUILD_BUG_ON(sizeof(CPUNegativeOffsetState) - offsetof(CPUNegativeOffsetState, tlb.f[0]) > MAX_TLB_FAST_DISTANCE);
 
 typedef struct ArchCPU {
     CPUState parent_obj;

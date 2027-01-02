@@ -37,6 +37,16 @@
 #define CONFIG_MADVISE        1
 #define CONFIG_POSIX_MEMALIGN 1
 
+// Upstream sets these from meson's host_os; every supported host is POSIX.
+// utils/futex.h keys HAVE_FUTEX on CONFIG_LINUX.
+#define CONFIG_POSIX 1
+#if defined(__linux__)
+#define CONFIG_LINUX 1
+#elif defined(__APPLE__)
+#define CONFIG_DARWIN 1
+#endif
+
+#ifdef CONFIG_LINUX
 // pthread_condattr_setclock is plain POSIX; glibc always provides it.
 #define CONFIG_PTHREAD_CONDATTR_SETCLOCK 1
 
@@ -49,11 +59,13 @@
 // malloc_trim is glibc; rcu.c uses it to return freed memory to the OS.
 #define CONFIG_MALLOC_TRIM 1
 
-// Upstream sets these from meson's host_os; every supported host is POSIX.
-// utils/futex.h keys HAVE_FUTEX on CONFIG_LINUX.
-#define CONFIG_POSIX 1
-#ifdef __linux__
-#define CONFIG_LINUX 1
+// The kernel provides the hardware capabilities of AArch64 hosts.
+#define CONFIG_GETAUXVAL 1
+#endif
+
+#ifdef CONFIG_DARWIN
+// macOS can only set the name of the calling thread.
+#define CONFIG_PTHREAD_SETNAME_NP_WO_TID 1
 #endif
 
 // Upstream sets this if the compiler has cpuid.h, as GCC and clang do on x86.

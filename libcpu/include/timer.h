@@ -28,6 +28,18 @@ extern "C" {
 
 #define SCALE_MS 1000000
 
+/*
+ * S2E: the clock of get_clock(). On macOS, CLOCK_MONOTONIC is the wall clock
+ * minus the boot time, so it follows the adjustments of the wall clock and may go
+ * backwards. CLOCK_UPTIME_RAW does not, and like CLOCK_MONOTONIC on Linux, it stops
+ * while the host sleeps.
+ */
+#ifdef __APPLE__
+#define HOST_MONOTONIC_CLOCK CLOCK_UPTIME_RAW
+#else
+#define HOST_MONOTONIC_CLOCK CLOCK_MONOTONIC
+#endif
+
 typedef struct CPUTimer CPUTimer;
 typedef struct CPUClock CPUClock;
 typedef void CPUTimerCB(void *opaque);
@@ -84,7 +96,6 @@ void libcpu_clock_notify(CPUClock *clock);
 int64_t libcpu_get_next_timer_delay_ns(void);
 void init_clocks(void);
 
-int64_t cpu_get_ticks(void);
 void cpu_enable_ticks(void);
 void cpu_disable_ticks(void);
 
@@ -94,6 +105,16 @@ struct CPUX86State;
 /// vCPU. It can be null.
 uint64_t cpu_get_tsc(struct CPUX86State *env);
 void cpu_set_tsc(uint64_t tsc);
+
+/// The TSC frequency when the KVM client does not set one: one tick per nanosecond.
+#define DEFAULT_TSC_KHZ 1000000
+
+/// Returns the frequency of the guest TSC in kHz.
+int64_t cpu_get_tsc_khz(void);
+
+/// Changes the frequency of the guest TSC, which continues from its current value.
+/// @param tsc_khz the new frequency, or 0 for the default one
+void cpu_set_tsc_khz(int64_t tsc_khz);
 
 static inline CPUTimer *libcpu_new_timer_ms(CPUClock *clock, CPUTimerCB *cb, void *opaque) {
     return libcpu_new_timer(clock, SCALE_MS, cb, opaque);
@@ -118,15 +139,11 @@ static inline int64_t get_clock_realtime(void) {
 extern int use_rt_clock;
 
 static inline int64_t get_clock(void) {
-#if defined(__linux__) || (defined(__FreeBSD__) && __FreeBSD_version >= 500000) || defined(__DragonFly__) || \
-    defined(__FreeBSD_kernel__)
     if (use_rt_clock) {
         struct timespec ts;
-        clock_gettime(CLOCK_MONOTONIC, &ts);
+        clock_gettime(HOST_MONOTONIC_CLOCK, &ts);
         return ts.tv_sec * 1000000000LL + ts.tv_nsec;
-    } else
-#endif
-    {
+    } else {
         /* XXX: using gettimeofday leads to problems if the date
            changes, so it should be avoided. */
         return get_clock_realtime();
@@ -134,19 +151,6 @@ static inline int64_t get_clock(void) {
 }
 
 int64_t cpu_get_clock(void);
-
-/*******************************************/
-/* host CPU ticks (if available) */
-
-static inline int64_t cpu_get_real_ticks(void) {
-    uint32_t low, high;
-    int64_t val;
-    asm volatile("rdtsc" : "=a"(low), "=d"(high));
-    val = high;
-    val <<= 32;
-    val |= low;
-    return val;
-}
 
 #ifdef __cplusplus
 }

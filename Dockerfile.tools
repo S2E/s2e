@@ -43,6 +43,9 @@ RUN apt-get update && dpkg --add-architecture i386 && apt-get update &&         
     libpfm4-dev \
     clang-15
 
+# The testsuite uses these packages on macOS to verify POVs
+RUN apt-get update && apt-get -y install --no-install-recommends gdb wine wine32
+
 # Rootless Podman maps container root to the calling user, so files that a
 # container writes to a bind mount belong to that user. For example, guest tools
 # can be built as follows:

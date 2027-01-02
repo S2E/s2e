@@ -51,11 +51,9 @@
 #endif /* CONFIG_LINUX */
 
 /***********************************************************/
-/* guest cycle counter */
+/* guest clock */
 
 TimersState timers_state = {
-    .cpu_ticks_prev = 0,
-    .cpu_ticks_offset = 0,
     .cpu_clock_offset = 0,
     .cpu_ticks_enabled = 0,
 
@@ -64,45 +62,9 @@ TimersState timers_state = {
     .cpu_clock_prev = 0,
     .cpu_clock_prev_scaled = 0,
 
-    .cpu_ticks_prev_unscaled = 0,
-    .cpu_ticks_prev_scaled = 0,
-
+    .cpu_tsc_khz = DEFAULT_TSC_KHZ,
     .cpu_tsc_base = 0,
 };
-
-/* return the host CPU cycle counter and handle stop/restart */
-int64_t cpu_get_ticks(void) {
-    if (!timers_state.cpu_ticks_enabled) {
-        return timers_state.cpu_ticks_offset;
-    } else {
-        int64_t ticks;
-        ticks = cpu_get_real_ticks();
-        if (timers_state.cpu_ticks_prev > ticks) {
-            /* Note: non increasing ticks may happen if the host uses
-               software suspend */
-            timers_state.cpu_ticks_offset += timers_state.cpu_ticks_prev - ticks;
-        }
-        timers_state.cpu_ticks_prev = ticks;
-
-        /*
-         * S2E: the ticks slow down by the same factor as cpu_get_clock(). The
-         * guest TSC comes from these ticks, so it must keep the rate of the
-         * virtual clock that drives the guest timers.
-         */
-        int64_t cur_ticks = ticks + timers_state.cpu_ticks_offset;
-        int64_t increment = cur_ticks - timers_state.cpu_ticks_prev_unscaled;
-        assert(increment >= 0);
-
-        int64_t scaled = increment / timers_state.cpu_clock_scale_factor;
-        int64_t result = timers_state.cpu_ticks_prev_scaled + scaled;
-
-        /* The remainder of the division counts at the next read */
-        timers_state.cpu_ticks_prev_scaled = result;
-        timers_state.cpu_ticks_prev_unscaled += scaled * timers_state.cpu_clock_scale_factor;
-
-        return result;
-    }
-}
 
 /*
  * Return the host CPU monotonic timer and handle stop/restart.
@@ -137,33 +99,27 @@ int64_t cpu_get_clock(void) {
     }
 }
 
-/* enable cpu_get_ticks() */
+/* enable cpu_get_clock() */
 void cpu_enable_ticks(void) {
     if (!timers_state.cpu_ticks_enabled) {
         int64_t cur_clock = get_clock();
-        int64_t cur_ticks = cpu_get_real_ticks();
 
-        timers_state.cpu_ticks_offset -= cur_ticks;
         timers_state.cpu_clock_offset -= cur_clock;
         timers_state.cpu_ticks_enabled = 1;
 
-        /* Restart the host suspend check from the current host ticks, and the scaling from the frozen values */
-        timers_state.cpu_ticks_prev = cur_ticks;
+        /* Restart the scaling from the frozen value */
         timers_state.cpu_clock_prev = cur_clock + timers_state.cpu_clock_offset;
         timers_state.cpu_clock_prev_scaled = timers_state.cpu_clock_prev;
-        timers_state.cpu_ticks_prev_unscaled = cur_ticks + timers_state.cpu_ticks_offset;
-        timers_state.cpu_ticks_prev_scaled = timers_state.cpu_ticks_prev_unscaled;
 
         /* The virtual clock did not advance while stopped, so its deadlines moved later in host time */
         libcpu_clock_notify(vm_clock);
     }
 }
 
-/* disable cpu_get_ticks() : the clock is stopped. Until cpu_enable_ticks(),
-   cpu_get_ticks() and cpu_get_clock() return the values of this point. */
+/* disable cpu_get_clock() : the clock is stopped. Until cpu_enable_ticks(),
+   cpu_get_clock() and cpu_get_tsc() return the values of this point. */
 void cpu_disable_ticks(void) {
     if (timers_state.cpu_ticks_enabled) {
-        timers_state.cpu_ticks_offset = cpu_get_ticks();
         timers_state.cpu_clock_offset = cpu_get_clock();
         timers_state.cpu_ticks_enabled = 0;
     }
@@ -183,9 +139,8 @@ void cpu_enable_scaling(int scale) {
         return;
     }
 
-    /* The time elapsed since the last reads counts at the old scale */
+    /* The time elapsed since the last read counts at the old scale */
     cpu_get_clock();
-    cpu_get_ticks();
 
     timers_state.cpu_clock_scale_factor = scale;
 

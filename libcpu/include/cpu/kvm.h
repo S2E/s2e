@@ -7,14 +7,29 @@
  * Note: you must update KVM_API_VERSION if you change this interface.
  */
 
+/* S2E: the guest is always x86, so other hosts cannot use their own headers */
+#if defined(__linux__) && (defined(__x86_64__) || defined(__i386__))
+#define KVM_USE_HOST_HEADERS
+#endif
+
+#ifdef KVM_USE_HOST_HEADERS
 #include <linux/types.h>
+#endif
 
 #ifndef BIT
 #define BIT(n) (1 << (n))
 #endif
 
+#ifdef KVM_USE_HOST_HEADERS
 #include <asm/kvm.h>
 #include <linux/ioctl.h>
+#else
+#pragma GCC diagnostic push
+/* Flexible arrays in unions */
+#pragma GCC diagnostic ignored "-Wextern-c-compat"
+#include <cpu/asm-x86/kvm.h>
+#pragma GCC diagnostic pop
+#endif
 
 #define KVM_API_VERSION 12
 

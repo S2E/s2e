@@ -242,7 +242,7 @@ void qemu_ram_free_from_ptr(ram_addr_t addr) {
 }
 
 static void print_ram_blocks(void) {
-    fprintf(stderr, "phys_dirty: %p  phys_dirty_size: %lx\n", ram_list.phys_dirty, ram_list.phys_dirty_size);
+    fprintf(stderr, "phys_dirty: %p  phys_dirty_size: %" PRIx64 "\n", ram_list.phys_dirty, ram_list.phys_dirty_size);
 
     for (unsigned i = 0; i < ram_list.block_count; ++i) {
         RAMBlock *block = &ram_list.blocks[i];

@@ -104,7 +104,7 @@ int main(int argc, char **argv) {
 
     ssize_t read_count = binary->read(buffer.get(), count, address);
     if (read_count != count) {
-        printf("Could only read %ld bytes from %lx\n", read_count, address);
+        printf("Could only read %zd bytes from %" PRIx64 "\n", read_count, address);
     }
 
     hexDump(std::cout, address, buffer.get(), read_count);

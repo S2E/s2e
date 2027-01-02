@@ -99,7 +99,8 @@ emulation is that we get the maturity and performance of QEMU's DBT, with only a
 indirection of the KVM interface. Overall, it took about six person-month to refactor the code, most of it was the
 tedious task of moving code around. We will explain the process in details later below.
 
-Our KVM CPU emulator comes as a user-space shared library that can be loaded into the KVM client using ``LD_PRELOAD``.
+Our KVM CPU emulator comes as a user-space shared library that can be loaded into the KVM client using ``LD_PRELOAD``
+on Linux and ``DYLD_INSERT_LIBRARIES`` on macOS. It does not need hardware virtualization or a KVM driver on the host.
 The library intercepts the ``open`` and ``ioctl`` system calls to ``/dev/kvm``, as well as ``mmap`` and a few others.
 The ``open`` hook checks that the file name is ``/dev/kvm``, and if so, returns a fake handle that will be later checked
 and intercepted by the ``ioctl`` and other system call hooks. We could also have replaced the KVM driver itself and

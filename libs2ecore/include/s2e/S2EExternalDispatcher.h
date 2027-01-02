@@ -37,7 +37,7 @@ namespace s2e {
 class S2EExternalDispatcher : public klee::ExternalDispatcher {
 private:
     // FIXME: This is not reentrant.
-    static jmp_buf s2e_cpuExitJmpBuf;
+    static sigjmp_buf s2e_cpuExitJmpBuf;
 
 public:
     S2EExternalDispatcher();

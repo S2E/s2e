@@ -20,9 +20,12 @@
 /// SOFTWARE.
 ///
 
+#include <glib.h>
+#include <initializer_list>
 #include <stdio.h>
 
 #include <cpu/exec.h>
+#include <timer.h>
 
 #include "coroutine.h"
 
@@ -44,11 +47,42 @@ static void test_coroutine() {
     }
 }
 
+// The guest TSC must run at the requested frequency, relative to the virtual
+// clock, and must not jump when the frequency changes.
+static void test_tsc_frequency() {
+    cpu_enable_ticks();
+    g_assert_cmpint(cpu_get_tsc_khz(), ==, DEFAULT_TSC_KHZ);
+
+    for (int64_t khz : {3700083, 25000, 0}) {
+        const int64_t expected_khz = khz ? khz : DEFAULT_TSC_KHZ;
+
+        // Leave the clock stopped, so that it has the same value in all the calls below
+        cpu_disable_ticks();
+        cpu_set_tsc(1ull << 40);
+        cpu_set_tsc_khz(khz);
+        g_assert_cmpint(cpu_get_tsc_khz(), ==, expected_khz);
+        g_assert_cmpuint(cpu_get_tsc(nullptr), ==, 1ull << 40);
+        const int64_t start = cpu_get_clock();
+
+        cpu_enable_ticks();
+        g_usleep(20000);
+        cpu_disable_ticks();
+
+        const double elapsed_ms = (cpu_get_clock() - start) / (double) SCALE_MS;
+        const double ticks = cpu_get_tsc(nullptr) - (1ull << 40);
+        g_assert_cmpfloat(elapsed_ms, >=, 20);
+        g_assert_cmpfloat_with_epsilon(ticks, elapsed_ms * expected_khz, 2);
+
+        cpu_enable_ticks();
+    }
+}
+
 int main() {
     // cpu_gen_init();
     // tcg_prologue_init(&tcg_ctx);
     printf("Starting tests...\n");
     test_coroutine();
+    test_tsc_frequency();
 
     return 0;
 }

@@ -28,9 +28,14 @@
 #include <signal.h>
 #include <stdio.h>
 
-typedef int (*open_t)(const char *pathname, int flags, mode_t mode);
+typedef int (*open_t)(const char *pathname, int flags, ...);
 typedef int (*close_t)(int fd);
+#ifdef __APPLE__
+typedef off_t off64_t;
+typedef int (*ioctl_t)(int d, unsigned long request, ...);
+#else
 typedef int (*ioctl_t)(int d, int request, ...);
+#endif
 typedef ssize_t (*write_t)(int fd, const void *buf, size_t count);
 typedef int (*dup_t)(int fd);
 

@@ -24,7 +24,9 @@
 #include <memory.h>
 #include <poll.h>
 #include <signal.h>
+#ifndef __APPLE__
 #include <sys/eventfd.h>
+#endif
 #include <unistd.h>
 
 #include <cpu/exec.h>
@@ -172,9 +174,7 @@ VCPU::~VCPU() {
     libcpu_set_clock_notify(nullptr, nullptr);
     m_exit_timer.stop();
 
-    if (m_halt_fd >= 0) {
-        close(m_halt_fd);
-    }
+    close_halt_fd(m_halt_fd, m_halt_write_fd);
 }
 
 VCPU *VCPU::current() {
@@ -544,24 +544,51 @@ int VCPU::run(int vcpu_fd) {
 }
 
 void VCPU::init_halt_fd() {
+#ifdef __APPLE__
+    int fds[2];
+    if (pipe(fds) < 0) {
+        fprintf(stderr, "Could not create halt pipe\n");
+        exit(-1);
+    }
+
+    for (auto fd : fds) {
+        if (fcntl(fd, F_SETFL, O_NONBLOCK) < 0 || fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) {
+            fprintf(stderr, "Could not configure halt pipe\n");
+            exit(-1);
+        }
+    }
+
+    int fd = fds[0];
+    int write_fd = fds[1];
+#else
     int fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     if (fd < 0) {
         fprintf(stderr, "Could not create halt eventfd\n");
         exit(-1);
     }
+    int write_fd = fd;
+#endif
 
-    // A signal handler may use the descriptor at any time, it must always be valid
+    // A signal handler may use the descriptors at any time, they must always be valid
     int old_fd = m_halt_fd;
+    int old_write_fd = m_halt_write_fd;
     m_halt_fd = fd;
-    if (old_fd >= 0) {
-        close(old_fd);
+    m_halt_write_fd = write_fd;
+    close_halt_fd(old_fd, old_write_fd);
+}
+
+void VCPU::close_halt_fd(int fd, int write_fd) {
+    if (write_fd >= 0 && write_fd != fd) {
+        close(write_fd);
+    }
+    if (fd >= 0) {
+        close(fd);
     }
 }
 
 void VCPU::wait_while_halted(int64_t delay) {
     static constexpr int64_t NS_PER_SEC = 1000 * 1000 * 1000;
 
-    struct pollfd pfd = {.fd = m_halt_fd, .events = POLLIN, .revents = 0};
     struct timespec ts = {.tv_sec = delay / NS_PER_SEC, .tv_nsec = delay % NS_PER_SEC};
 
     // Like KVM_RUN, wait with the signal mask of the client, so that the signals it uses
@@ -575,21 +602,31 @@ void VCPU::wait_while_halted(int64_t delay) {
     // to bound the wait when there are no timers.
     m_halt_waiting = true;
     if (!m_exit_requested) {
+#ifdef __APPLE__
+        // macOS has no ppoll
+        fd_set fds;
+        FD_ZERO(&fds);
+        FD_SET(m_halt_fd, &fds);
+        pselect(m_halt_fd + 1, &fds, nullptr, nullptr, delay < 0 ? nullptr : &ts, mask);
+#else
+        struct pollfd pfd = {.fd = m_halt_fd, .events = POLLIN, .revents = 0};
         ppoll(&pfd, 1, delay < 0 ? nullptr : &ts, mask);
+#endif
     }
     m_halt_waiting = false;
 
     // KVM_RUN returns to the client after this, which satisfies all the requests so far
     m_exit_requested = false;
 
-    uint64_t val;
-    if (read(m_halt_fd, &val, sizeof(val)) < 0 && errno != EAGAIN && errno != EINTR) {
-        fprintf(stderr, "Could not read halt eventfd: %s\n", strerror(errno));
+    // An eventfd only holds one value. A pipe holds one for each request.
+    uint64_t val[64];
+    if (read(m_halt_fd, val, sizeof(val)) < 0 && errno != EAGAIN && errno != EINTR) {
+        fprintf(stderr, "Could not read halt descriptor: %s\n", strerror(errno));
     }
 }
 
 int VCPU::interrupt(kvm_interrupt *interrupt) {
-    libcpu_log_mask(CPU_LOG_KVM, "IRQ %d env->eflags=%lx hflags=%x hflags2=%x ptr=%#x\n", interrupt->irq,
+    libcpu_log_mask(CPU_LOG_KVM, "IRQ %d env->eflags=%" PRIx64 " hflags=%x hflags2=%x ptr=%#x\n", interrupt->irq,
                     (uint64_t) env->eflags, env->hflags, env->hflags2, get_tpr());
 
     assert(!m_handlingKvmCallback);
@@ -771,7 +808,7 @@ void VCPU::request_exit_cpu_loop() {
     // This may run in a signal handler, preserve errno for the interrupted code
     int saved_errno = errno;
     uint64_t val = 1;
-    if (write(m_halt_fd, &val, sizeof(val)) < 0 && errno != EAGAIN) {
+    if (write(m_halt_write_fd, &val, sizeof(val)) < 0 && errno != EAGAIN) {
         // The cpu would sleep forever
         abort();
     }
@@ -1037,6 +1074,21 @@ int VCPU::sys_ioctl(int fd, int request, uint64_t arg1) {
 
         case KVM_SET_VCPU_EVENTS: {
             libcpu_log_mask(CPU_LOG_KVM, "Not implemented KVM_SET_VCPU_EVENTS\n");
+            ret = 0;
+        } break;
+
+        // Snapshots contain the frequency of the TSC. The KVM client restores it, so
+        // that the guest clock runs at the same rate on any host.
+        case KVM_GET_TSC_KHZ: {
+            ret = cpu_get_tsc_khz();
+        } break;
+
+        case KVM_SET_TSC_KHZ: {
+            if (arg1 > INT32_MAX) {
+                errno = EINVAL;
+                break;
+            }
+            cpu_set_tsc_khz(arg1);
             ret = 0;
         } break;
 

@@ -21,16 +21,23 @@
 ///
 
 /// @file
-/// A one-shot host timer backed by a timerfd and a helper thread.
+/// A one-shot host timer backed by a timerfd, or a kqueue on macOS,
+/// and a helper thread.
 
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __APPLE__
+#include <sys/event.h>
+#else
 #include <sys/timerfd.h>
+#endif
 #include <time.h>
 #include <unistd.h>
+
+#include <timer.h>
 
 #include "host_timer.h"
 
@@ -54,7 +61,7 @@ void HostTimer::start() {
     m_armed = NO_DEADLINE;
     m_stopping = false;
 
-    m_timer_fd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC);
+    open_timer();
     if (m_timer_fd < 0) {
         fprintf(stderr, "libs2e: could not create the host timer: %s\n", strerror(errno));
         exit(-1);
@@ -73,20 +80,79 @@ void HostTimer::start() {
         exit(-1);
     }
 
+#ifndef __APPLE__
+    // On macOS, only the thread itself can set its name
     pthread_setname_np(m_thread, "s2e-timer");
+#endif
     m_thread_running = true;
     m_owner = getpid();
 }
 
-/// Reads CLOCK_MONOTONIC. On Linux, this goes through the vDSO and makes no system call.
+/// Reads HOST_MONOTONIC_CLOCK. On Linux, this goes through the vDSO and makes no system call.
 int64_t HostTimer::now() {
     timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
+    clock_gettime(HOST_MONOTONIC_CLOCK, &ts);
     return ts.tv_sec * NS_PER_SEC + ts.tv_nsec;
 }
 
-/// Programs the timerfd to expire at @p deadline. The caller holds m_lock.
-/// @param deadline an absolute CLOCK_MONOTONIC time in nanoseconds, greater than zero
+#ifdef __APPLE__
+
+void HostTimer::open_timer() {
+    m_timer_fd = kqueue();
+}
+
+void HostTimer::close_timer() {
+    // A child process does not inherit the kqueues of its parent. The number may
+    // already belong to another file there.
+    if (m_timer_fd >= 0 && m_owner == getpid()) {
+        close(m_timer_fd);
+    }
+    m_timer_fd = -1;
+}
+
+bool HostTimer::wait_timer() {
+    struct kevent event;
+    return kevent(m_timer_fd, nullptr, 0, &event, 1, nullptr) >= 0;
+}
+
+/// Programs the host timer to expire at @p deadline. The caller holds m_lock.
+/// @param deadline an absolute HOST_MONOTONIC_CLOCK time in nanoseconds, greater than zero
+void HostTimer::program(int64_t deadline) {
+    // Adding the timer again replaces it and clears an expiry that was not read yet.
+    // Without NOTE_CRITICAL, the kernel may delay the expiry to save power.
+    int64_t delay = deadline - now();
+    struct kevent event;
+    EV_SET(&event, 0, EVFILT_TIMER, EV_ADD | EV_ONESHOT, NOTE_NSECONDS | NOTE_CRITICAL, delay > 0 ? delay : 0, nullptr);
+
+    if (kevent(m_timer_fd, &event, 1, nullptr, 0, nullptr) < 0) {
+        // The cpu would miss its timer interrupts
+        fprintf(stderr, "libs2e: could not arm the host timer: %s\n", strerror(errno));
+        abort();
+    }
+
+    m_armed = deadline;
+}
+
+#else
+
+void HostTimer::open_timer() {
+    m_timer_fd = timerfd_create(HOST_MONOTONIC_CLOCK, TFD_CLOEXEC);
+}
+
+void HostTimer::close_timer() {
+    if (m_timer_fd >= 0) {
+        close(m_timer_fd);
+        m_timer_fd = -1;
+    }
+}
+
+bool HostTimer::wait_timer() {
+    uint64_t expirations;
+    return read(m_timer_fd, &expirations, sizeof(expirations)) >= 0;
+}
+
+/// Programs the host timer to expire at @p deadline. The caller holds m_lock.
+/// @param deadline an absolute HOST_MONOTONIC_CLOCK time in nanoseconds, greater than zero
 void HostTimer::program(int64_t deadline) {
     itimerspec spec = {};
     spec.it_value.tv_sec = deadline / NS_PER_SEC;
@@ -101,14 +167,19 @@ void HostTimer::program(int64_t deadline) {
     m_armed = deadline;
 }
 
+#endif
+
 void *HostTimer::thread_fcn(void *opaque) {
     auto timer = static_cast<HostTimer *>(opaque);
 
+#ifdef __APPLE__
+    pthread_setname_np("s2e-timer");
+#endif
+
     while (true) {
-        // Programming the timerfd again clears an expiry that was not read yet,
-        // so the read only returns once the latest programmed time is reached.
-        uint64_t expirations;
-        if (read(timer->m_timer_fd, &expirations, sizeof(expirations)) < 0) {
+        // Programming the timer again clears an expiry that was not read yet,
+        // so this only returns once the latest programmed time is reached.
+        if (!timer->wait_timer()) {
             if (errno == EINTR) {
                 continue;
             }
@@ -126,7 +197,7 @@ void *HostTimer::thread_fcn(void *opaque) {
         timer->m_armed = NO_DEADLINE;
 
         // The owner may have moved the deadline later or removed it since the
-        // timerfd was programmed. Only the deadline it requested last counts.
+        // host timer was programmed. Only the deadline it requested last counts.
         bool expired = timer->m_deadline <= now();
         if (!expired && timer->m_deadline != NO_DEADLINE) {
             timer->program(timer->m_deadline);
@@ -175,10 +246,7 @@ void HostTimer::stop() {
     }
 
     m_thread_running = false;
-    if (m_timer_fd >= 0) {
-        close(m_timer_fd);
-        m_timer_fd = -1;
-    }
+    close_timer();
 }
 
 void HostTimer::restart_after_fork() {
@@ -188,8 +256,7 @@ void HostTimer::restart_after_fork() {
 
     // Closing the copy of the child leaves the timer of the parent untouched
     m_thread_running = false;
-    close(m_timer_fd);
-    m_timer_fd = -1;
+    close_timer();
     start();
 }
 

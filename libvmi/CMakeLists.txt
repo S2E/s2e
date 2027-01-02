@@ -62,11 +62,18 @@ find_library(LIBDWARF_LIB
              libdwarf.a
              HINTS ${CMAKE_INSTALL_PREFIX}/lib)
 
+# Homebrew installs the headers in a subdirectory
+find_path(LIBELF_INCLUDE_DIRS
+          NAMES libelf.h
+          PATH_SUFFIXES libelf
+          REQUIRED)
+
 # LLVM include paths should come first, because the one in /opt
 # may contain LLVM include files that were built for a different
 # configuration.
 include_directories(SYSTEM ${LLVM_INCLUDE_DIRS}
                     ${LIBDWARF_INCLUDE_DIRS}
+                    ${LIBELF_INCLUDE_DIRS}
                     ${RapidJSON_INCLUDE_DIRS})
 
 include_directories("include")

@@ -23,7 +23,7 @@
  */
 #include <utils/bswap.h>
 #include <utils/cutils.h>
-#include <utils/host/x86_64/cpuinfo.h>
+#include <utils/host/cpuinfo.h>
 #include <utils/osdep.h>
 
 typedef bool (*biz_accel_fn)(const void *, size_t);
@@ -79,7 +79,13 @@ static bool buffer_is_zero_int_ge256(const void *buf, size_t len) {
     return t == 0;
 }
 
+#if defined(__x86_64__)
 #include <utils/host/x86_64/bufferiszero.c.inc>
+#elif defined(__aarch64__)
+#include <utils/host/aarch64/bufferiszero.c.inc>
+#else
+#include <utils/host/generic/bufferiszero.c.inc>
+#endif
 
 static biz_accel_fn buffer_is_zero_accel;
 static unsigned accel_index;

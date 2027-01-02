@@ -2,6 +2,8 @@
 
 set -e
 
+. ${TESTSUITE_ROOT}/helpers.sh
+
 echo "Patching s2e-config.lua..."
 
 PROJECT_NAME="$(basename $PROJECT_DIR)"
@@ -9,7 +11,7 @@ PROJECT_NAME="$(basename $PROJECT_DIR)"
 # The io sync case reads an I/O port with ioperm(), which needs root, so the
 # target runs with sudo. s2e.so is not preloaded, the test does not use it.
 if echo $PROJECT_NAME | grep -q linux; then
-sed -i 's|LD_PRELOAD="${S2E_SO}" "${TARGET}"|sudo "${TARGET}"|' "$PROJECT_DIR/bootstrap.sh"
+sed_in_place 's|LD_PRELOAD="${S2E_SO}" "${TARGET}"|sudo "${TARGET}"|' "$PROJECT_DIR/bootstrap.sh"
 grep -q 'sudo "${TARGET}"' "$PROJECT_DIR/bootstrap.sh"
 fi
 

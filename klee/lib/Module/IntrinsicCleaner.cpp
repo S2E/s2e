@@ -96,6 +96,17 @@ static Value *LowerBSWAP(LLVMContext &Context, Value *V, Instruction *IP) {
             V = Builder.CreateOr(Tmp8, Tmp4, "bswap.i64");
             break;
         }
+
+        case 128: {
+            // Swap each half, then exchange them
+            Type *Half = Type::getInt64Ty(Context);
+            Value *Low = Builder.CreateTrunc(V, Half);
+            Value *High = Builder.CreateTrunc(Builder.CreateLShr(V, 64), Half);
+            Low = Builder.CreateZExt(LowerBSWAP(Context, Low, IP), V->getType());
+            High = Builder.CreateZExt(LowerBSWAP(Context, High, IP), V->getType());
+            V = Builder.CreateOr(Builder.CreateShl(Low, 64), High, "bswap.i128");
+            break;
+        }
     }
     return V;
 }
@@ -577,13 +588,20 @@ bool IntrinsicCleanerPass::runOnBasicBlock(BasicBlock &b, Module &M) {
                     break;
                 }
 
+                // LowerIntrinsicCall does not support 128-bit integers. Clang emits
+                // these for 128-bit loads and stores on AArch64.
+                case Intrinsic::bswap:
+                    ii->replaceAllUsesWith(LowerBSWAP(ii->getContext(), ii->getArgOperand(0), ii));
+                    ii->eraseFromParent();
+                    dirty = true;
+                    break;
+
                 // The following intrinsics are currently handled by LowerIntrinsicCall
                 // (Invoking LowerIntrinsicCall with any intrinsics not on this
                 // list throws an exception.)
                 case Intrinsic::addressofreturnaddress:
                 case Intrinsic::annotation:
                 case Intrinsic::assume:
-                case Intrinsic::bswap:
                 case Intrinsic::ceil:
                 case Intrinsic::copysign:
                 case Intrinsic::cos:

@@ -791,7 +791,7 @@ uint32_t PEFile::computeChecksum() {
         return 0;
     }
 
-    __off_t sz = stats.st_size;
+    off_t sz = stats.st_size;
 
     uint64_t checksum = 0;
     long remainder = sz % sizeof(uint32_t);

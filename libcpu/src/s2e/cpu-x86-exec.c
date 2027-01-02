@@ -32,8 +32,8 @@ int cpu_x86_exec(CPUX86State *env) {
     CPUState *cpu = env_cpu(env);
     int ret;
 
-    libcpu_log_mask(CPU_LOG_EXEC, "cpu_loop enter eflags=%#lx hf1=%#x hf2=%#x\n", (uint64_t) env->eflags, env->hflags,
-                    env->hflags2);
+    libcpu_log_mask(CPU_LOG_EXEC, "cpu_loop enter eflags=%#" PRIx64 " hf1=%#x hf2=%#x\n", (uint64_t) env->eflags,
+                    env->hflags, env->hflags2);
 
     for (;;) {
         // cpu_exec() delivers any exception_index that is not negative. The
@@ -56,6 +56,6 @@ int cpu_x86_exec(CPUX86State *env) {
     // halt retry above.
     cpu->exit_request = 0;
 
-    libcpu_log_mask(CPU_LOG_EXEC, "cpu_loop exit ret=%#x eip=%#lx\n", ret, (uint64_t) env->eip);
+    libcpu_log_mask(CPU_LOG_EXEC, "cpu_loop exit ret=%#x eip=%#" PRIx64 "\n", ret, (uint64_t) env->eip);
     return ret;
 }

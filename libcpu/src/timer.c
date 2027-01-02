@@ -272,29 +272,44 @@ int64_t libcpu_get_next_timer_delay_ns(void) {
 int use_rt_clock;
 
 static void __attribute__((constructor)) init_get_clock(void) {
+    struct timespec ts;
+
     use_rt_clock = 0;
-#if defined(__linux__) || (defined(__FreeBSD__) && __FreeBSD_version >= 500000) || defined(__DragonFly__) || \
-    defined(__FreeBSD_kernel__) || defined(__OpenBSD__)
-    {
-        struct timespec ts;
-        if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
-            use_rt_clock = 1;
-        }
+    if (clock_gettime(HOST_MONOTONIC_CLOCK, &ts) == 0) {
+        use_rt_clock = 1;
     }
-#endif
 }
 
 /* TSC handling */
 
 /*
- * S2E: the TSC comes from the ticks and the TSC base of timers_state, which are
- * saved with each S2E state. The TSC thus stops and slows down together with
- * the virtual clock of the active state, which drives the guest timers.
+ * S2E: the TSC comes from the virtual clock and from the TSC frequency and base
+ * of timers_state, which are saved with each S2E state. The TSC thus stops and
+ * slows down together with the virtual clock of the active state, which drives
+ * the guest timers.
+ *
+ * The TSC does not use the cycle counter of the host. A guest measures the
+ * frequency of its TSC once, when it boots, and keeps the result in snapshots. A
+ * snapshot may run on a host that has another frequency, or no cycle counter.
  */
+static uint64_t get_tsc_ticks(void) {
+    return (unsigned __int128) cpu_get_clock() * timers_state.cpu_tsc_khz / SCALE_MS;
+}
+
 uint64_t cpu_get_tsc(struct CPUX86State *env) {
-    return (uint64_t) cpu_get_ticks() + timers_state.cpu_tsc_base;
+    return get_tsc_ticks() + timers_state.cpu_tsc_base;
 }
 
 void cpu_set_tsc(uint64_t tsc) {
-    timers_state.cpu_tsc_base = tsc - (uint64_t) cpu_get_ticks();
+    timers_state.cpu_tsc_base = tsc - get_tsc_ticks();
+}
+
+int64_t cpu_get_tsc_khz(void) {
+    return timers_state.cpu_tsc_khz;
+}
+
+void cpu_set_tsc_khz(int64_t tsc_khz) {
+    uint64_t tsc = cpu_get_tsc(NULL);
+    timers_state.cpu_tsc_khz = tsc_khz ? tsc_khz : DEFAULT_TSC_KHZ;
+    cpu_set_tsc(tsc);
 }

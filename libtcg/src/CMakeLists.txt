@@ -72,6 +72,14 @@ MESSAGE( STATUS "WITH_SYMBEX_MP: " ${WITH_SYMBEX_MP} )
 
 if (WITH_SYMBEX)
 
+# KLEE runs the bitcode in the host process, so it has the architecture of the
+# host. It must only use the baseline instruction set.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
+    set(BC_ARCH_FLAGS -march=armv8-a)
+else()
+    set(BC_ARCH_FLAGS -march=x86-64)
+endif()
+
 get_property(dirs TARGET tcg PROPERTY INCLUDE_DIRECTORIES)
 foreach(dir ${dirs})
   message(STATUS "dir='${dir}'")
@@ -84,7 +92,7 @@ separate_arguments(BC_INC_DIRS)
 # would otherwise call a libm function, while KLEE can run the builtin version.
 add_custom_target(
     softfloat_bc ALL
-    clang-19 ${CMAKE_CURRENT_SOURCE_DIR}/fpu/softfloat.c -c ${CARGS_LIST} -I${LIBTCG_INCLUDE_DIR} ${BC_INC_DIRS} -Wno-unused-function -Oz -U__OPTIMIZE_SIZE__ -mllvm -inline-threshold=50 -DSYMBEX_LLVM_LIB -march=x86-64 -emit-llvm -o ${CMAKE_CURRENT_BINARY_DIR}/softfloat.bc ${BC_INC_DIRS} -fno-slp-vectorize -fno-tree-vectorize
+    ${CMAKE_C_COMPILER} ${CMAKE_CURRENT_SOURCE_DIR}/fpu/softfloat.c -c ${CARGS_LIST} -I${LIBTCG_INCLUDE_DIR} ${BC_INC_DIRS} -Wno-unused-function -Oz -U__OPTIMIZE_SIZE__ -mllvm -inline-threshold=50 -fmath-errno -DSYMBEX_LLVM_LIB ${BC_ARCH_FLAGS} -emit-llvm -o ${CMAKE_CURRENT_BINARY_DIR}/softfloat.bc ${BC_INC_DIRS} -fno-slp-vectorize -fno-tree-vectorize
     DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/fpu/softfloat.c
 )
 
@@ -95,11 +103,11 @@ add_custom_target(
 # that tcg.h needs.
 separate_arguments(TCG_RUNTIME_BC_FLAGS UNIX_COMMAND "${COMMON_FLAGS}")
 set(TCG_RUNTIME_BC_FLAGS ${TCG_RUNTIME_BC_FLAGS} ${BC_INC_DIRS} -Wno-unused-function -Oz
-    -mllvm -inline-threshold=50 -DSYMBEX_LLVM_LIB -march=x86-64 -emit-llvm -fno-slp-vectorize -fno-tree-vectorize)
+    -mllvm -inline-threshold=50 -fmath-errno -DSYMBEX_LLVM_LIB ${BC_ARCH_FLAGS} -emit-llvm -fno-slp-vectorize -fno-tree-vectorize)
 add_custom_target(
     tcg_runtime_bc ALL
-    clang-19 ${CMAKE_CURRENT_SOURCE_DIR}/tcg-rt/tcg-runtime.c -c ${TCG_RUNTIME_BC_FLAGS} -o ${CMAKE_CURRENT_BINARY_DIR}/tcg-runtime.bc
-    COMMAND clang-19 ${CMAKE_CURRENT_SOURCE_DIR}/tcg-rt/tcg-runtime-gvec.c -c ${TCG_RUNTIME_BC_FLAGS} -o ${CMAKE_CURRENT_BINARY_DIR}/tcg-runtime-gvec.bc
+    ${CMAKE_C_COMPILER} ${CMAKE_CURRENT_SOURCE_DIR}/tcg-rt/tcg-runtime.c -c ${TCG_RUNTIME_BC_FLAGS} -o ${CMAKE_CURRENT_BINARY_DIR}/tcg-runtime.bc
+    COMMAND ${CMAKE_C_COMPILER} ${CMAKE_CURRENT_SOURCE_DIR}/tcg-rt/tcg-runtime-gvec.c -c ${TCG_RUNTIME_BC_FLAGS} -o ${CMAKE_CURRENT_BINARY_DIR}/tcg-runtime-gvec.bc
     DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tcg-rt/tcg-runtime.c ${CMAKE_CURRENT_SOURCE_DIR}/tcg-rt/tcg-runtime-gvec.c
 )
 
@@ -109,7 +117,7 @@ add_custom_target(
 set(TEST_HELPERS_BC ${CMAKE_CURRENT_BINARY_DIR}/check-tcg-llvm-helpers.bc)
 add_custom_command(
     OUTPUT ${TEST_HELPERS_BC}
-    COMMAND clang-19 -c -emit-llvm -O1 -DTARGET_LONG_BITS=${TARGET_LONG_BITS}
+    COMMAND ${CMAKE_C_COMPILER} -c -emit-llvm -O1 -DTARGET_LONG_BITS=${TARGET_LONG_BITS}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/check-tcg-llvm-helpers.c -o ${TEST_HELPERS_BC}
     DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/check-tcg-llvm-helpers.c
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/check-tcg-llvm.h

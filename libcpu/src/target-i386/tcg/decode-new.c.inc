@@ -2568,6 +2568,14 @@ static bool validate_vex(DisasContext *s, X86DecodedInsn *decode) {
                 if (!(s->flags & HF_AVX_EN_MASK)) {
                     goto illegal;
                 }
+                /*
+                 * S2E: MMX instructions have no VEX encoding. Without this check,
+                 * the operands would mix MMX and XMM registers, which fails the
+                 * assertion of gen_pinsr().
+                 */
+                if (e->special == X86_SPECIAL_MMX && !(s->prefix & (PREFIX_REPZ | PREFIX_REPNZ | PREFIX_DATA))) {
+                    goto illegal;
+                }
             } else if (e->special != X86_SPECIAL_MMX || (s->prefix & (PREFIX_REPZ | PREFIX_REPNZ | PREFIX_DATA))) {
                 if (!(s->flags & HF_OSFXSR_MASK)) {
                     goto illegal;

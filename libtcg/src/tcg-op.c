@@ -1780,7 +1780,9 @@ void tcg_gen_ctpop_i64(TCGv_i64 ret, TCGv_i64 arg1) {
 void tcg_gen_rotl_i64(TCGv_i64 ret, TCGv_i64 arg1, TCGv_i64 arg2) {
     if (tcg_op_supported(INDEX_op_rotl, TCG_TYPE_I64, 0)) {
         tcg_gen_op3_i64(INDEX_op_rotl, ret, arg1, arg2);
-    } else if (tcg_op_supported(INDEX_op_rotl, TCG_TYPE_I64, 0)) {
+    } else if (tcg_op_supported(INDEX_op_rotr, TCG_TYPE_I64, 0)) {
+        // S2E: upstream tests rotl again here, so it uses the pair of shifts below on hosts
+        // that only have rotr. One count of that pair is out of range, which is undefined in LLVM.
         TCGv_i64 t0 = tcg_temp_ebb_new_i64();
         tcg_gen_neg_i64(t0, arg2);
         tcg_gen_op3_i64(INDEX_op_rotr, ret, arg1, t0);
